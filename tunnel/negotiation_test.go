@@ -59,7 +59,7 @@ func TestNegotiateSessionConfigRejectsInvalidOffers(t *testing.T) {
 	}{
 		{name: "protocol mismatch", client: func() sessionConfigOffer { o:=valid; o.ProtocolVersion++; return o }(), server: valid},
 		{name: "invalid chunk", client: func() sessionConfigOffer { o:=valid; o.ChunkSizeBytes=1; return o }(), server: valid},
-		{name: "invalid window", client: func() sessionConfigOffer { o:=valid; o.WindowSizeBytes=0; return o }(), server: valid},
+		{name: "invalid window", client: func() sessionConfigOffer { o:=valid; o.WindowSizeBytes=-1; return o }(), server: valid},
 		{name: "invalid workers", client: func() sessionConfigOffer { o:=valid; o.MaxPollWorkers=1; return o }(), server: valid},
 		{name: "no common mode", client: offer(256,8,8,5*time.Second,"stream"), server: offer(256,8,8,5*time.Second,"poll")},
 	}
@@ -106,4 +106,11 @@ func TestUnmarshalSessionOfferRejectsMalformedAndNonCanonicalValues(t *testing.T
 			if _, err := unmarshalSessionOffer(value); err == nil { t.Fatalf("expected malformed offer rejection for %q", value) }
 		})
 	}
+}
+
+func TestValidateSessionOfferRejectsDuplicateModesAndSubsecondTimeout(t *testing.T) {
+	duplicate := offer(256, 8, 8, 5*time.Second, "poll", "poll")
+	if err := validateSessionOffer(duplicate); err == nil { t.Fatal("duplicate modes must be rejected") }
+	subsecond := offer(256, 8, 8, 500*time.Millisecond, "poll")
+	if err := validateSessionOffer(subsecond); err == nil { t.Fatal("sub-second long-poll timeout must be rejected") }
 }
