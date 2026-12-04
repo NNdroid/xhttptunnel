@@ -387,16 +387,15 @@ func TestPollPaddingFollowsThePeerRatherThanLatching(t *testing.T) {
 		round("after the strip")
 	}
 
-	// The bounded downlink prefetch requests already in flight when the
-	// capability disappeared were built before the answer arrived, so up to
-	// maxIdlePollers bodies may carry the old shape. What must not happen is
-	// staying there: bodies built after the client sees the missing capability
-	// have to carry their pad in the frame again.
+	// The bounded downlink prefetch requests and the permanent uplink worker
+	// can already have requests in flight when the capability disappears.
+	// Those bodies were built before the answer arrived; later bodies must
+	// switch back to frame-level padding after the missing capability is seen.
 	//
 	// The two shapes are measured differently on purpose: a padded body is the
 	// wire object, so the band applies to len(body); a bare body is a run of
 	// frames the frame layer padded, so the band applies to each frame.
-	inFlight := idlePollerLimit(pollWorkerLimit(0))
+	inFlight := idlePollerLimit(pollWorkerLimit(0)) + 1
 	var requests, fromTransport, fromFrame int
 	for _, b := range rec.recordedSince(mark) {
 		if b.isReply {
