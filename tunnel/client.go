@@ -1468,7 +1468,9 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						pollMu.Lock()
 						for i, parked := range pollSlots {
 							if parked == handle {
-								pollSlots = append(pollSlots[:i], pollSlots[i+1:]...)
+								copy(pollSlots[i:], pollSlots[i+1:])
+								pollSlots[len(pollSlots)-1] = nil
+								pollSlots = pollSlots[:len(pollSlots)-1]
 								break
 							}
 						}
