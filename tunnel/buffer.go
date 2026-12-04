@@ -627,8 +627,8 @@ type meekVirtualConn struct {
 	// while completely idle. Read releases the array when the buffer has been
 	// drained and quiet for readBufIdleGrace. Guarded by readCond.L.
 	readBufBusyAt time.Time
-	maxReadBytes  int // in-order receive budget, guarded by readCond.L
-	maxOOOBytes   int // out-of-order receive budget, guarded by readCond.L
+	maxReadBytes  int       // in-order receive budget, guarded by readCond.L
+	maxOOOBytes   int       // out-of-order receive budget, guarded by readCond.L
 	readDeadline  time.Time // guarded by readCond.L
 	readTimer     *time.Timer
 	nextReadSeq   uint64            // next Seq we expect to receive
