@@ -680,7 +680,7 @@ type meekVirtualConn struct {
 	downWriter  atomic.Pointer[downWriterTicket]
 	downPeerAck atomic.Uint64 // peer's ack of our downlink stream (client-reported)
 	uploads     atomic.Int32  // admitted bounded poll producers
-	streamUp    atomic.Int32  // retained for compatibility with existing alignment tests
+	streamUp     atomic.Int32 // retained for compatibility with existing alignment tests
 	streamUplink atomic.Pointer[streamUplinkTicket]
 	streamReady chan struct{} // initial stream POST passed authentication/admission
 	streamOnce  sync.Once
