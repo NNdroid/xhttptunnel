@@ -609,8 +609,13 @@ func (rb *reliableBuffer) setWriteDeadline(t time.Time) error {
 
 type meekVirtualConn struct {
 	sessionID string
-	local     net.Addr
-	remote    net.Addr
+	// sessionConfig is installed before this connection is published in the
+	// server registry and is immutable thereafter. It is zero-valued for
+	// sessions created by peers that do not implement config negotiation.
+	sessionConfig    negotiatedSessionConfig
+	hasSessionConfig bool
+	local            net.Addr
+	remote           net.Addr
 
 	// namer resolves this session's protocol header names. Only the client uses
 	// this field: it is set once at dial time. The server deliberately keeps no

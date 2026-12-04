@@ -986,17 +986,50 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 
 	rt, ownTransport := selectTransport(protocol, cfg, nextProtos, isTLS, hostPort)
 
+	modeKey := cfg.streamModeKey(protocol, hostPort)
+	streamEnabled := cfg.streamDownlinkEnabled(modeKey)
+	negotiationCfg := cfg
+	if (strings.EqualFold(strings.TrimSpace(cfg.StreamMode), "") || strings.EqualFold(strings.TrimSpace(cfg.StreamMode), "auto")) && !streamEnabled {
+		// A cached path downgrade is already a transport decision. Do not tell
+		// the server that stream is preferred when this dial will start in poll.
+		dialCopy := *cfg
+		dialCopy.StreamMode = "poll"
+		negotiationCfg = &dialCopy
+	}
+
+	// Negotiate once per session before either transport can allocate a
+	// server-side Session. The exchange uses a dedicated child path, so an
+	// older server falls through to its camouflage/404 path without creating a
+	// phantom session; absent a capability answer, legacy parameters remain in
+	// force. Never mutate cfg: Client instances share it across concurrent dials.
+	dialCfg := cfg
+	sessionChunkSize := currentMaxSendBufSize()
+	if cfg.ChunkSizeKB != 0 {
+		sessionChunkSize = chunkSizeBytes(cfg.ChunkSizeKB)
+	}
+	if negotiated, supported, nerr := negotiateSessionConfigHTTP(ctx, &http.Client{
+		Transport: rt, Timeout: sessionConfigNegotiationTimeout + time.Second,
+	}, reqURL, negotiationCfg, sessionID, namer); nerr != nil {
+		return nil, nerr
+	} else if supported {
+		dialCopy := *cfg
+		dialCopy.sessionConfig = &negotiated
+		dialCopy.WindowSizeMB = int(negotiated.WindowSizeBytes >> 20)
+		dialCopy.ChunkSizeKB = negotiated.ChunkSizeBytes / 1000
+		dialCopy.MaxPollWorkers = negotiated.MaxPollWorkers
+		dialCfg = &dialCopy
+		window = int(negotiated.WindowSizeBytes)
+		sessionChunkSize = negotiated.ChunkSizeBytes
+	}
+
 	// Stream mode: one persistent GET carrying the downlink plus long POSTs
 	// carrying the uplink. Falls back to the poll pump below when the
 	// negotiation concludes the path cannot stream (see stream_client.go).
-	modeKey := cfg.streamModeKey(protocol, hostPort)
-	if cfg.streamDownlinkEnabled(modeKey) {
+	if streamEnabled && (dialCfg.sessionConfig == nil || dialCfg.sessionConfig.Mode == "stream") {
 		uploadChunk := currentMaxSendBufSize()
-		if cfg.ChunkSizeKB != 0 {
-			uploadChunk = chunkSizeBytes(cfg.ChunkSizeKB)
-		}
+		uploadChunk = sessionChunkSize
 		conn, serr := dialStreamMode(ctx, modeKey, streamDialArgs{
-			ctx: ctx, cfg: cfg, rt: rt, ownTransport: ownTransport,
+			ctx: ctx, cfg: dialCfg, rt: rt, ownTransport: ownTransport,
 			client: &http.Client{Transport: rt},
 			reqURL: reqURL, sessionID: sessionID, key: modeKey,
 			targetAddr: targetAddr, network: network,
@@ -1029,15 +1062,13 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 	virtualConn.writeBuf = newReliableBuffer(window)
 	virtualConn.setReceiveWindow(window)
 	uploadChunkSize := currentMaxSendBufSize()
-	if cfg.ChunkSizeKB != 0 {
-		uploadChunkSize = chunkSizeBytes(cfg.ChunkSizeKB)
-	}
+	uploadChunkSize = sessionChunkSize
 	var uploadChunkSizeAtomic atomic.Int64
 	uploadChunkSizeAtomic.Store(int64(uploadChunkSize))
 	// The per-session poll-worker ceiling. workers × chunk is the uplink's
 	// bandwidth-delay product in poll mode, so a high-BDP path needs this
 	// raised together with the server's max_poll_workers, which admits them.
-	maxWorkers := pollWorkerLimit(cfg.MaxPollWorkers)
+	maxWorkers := pollWorkerLimit(dialCfg.MaxPollWorkers)
 
 	pumpCtx, pumpCancel := context.WithCancel(ctx)
 	pumpDone := make(chan struct{})
@@ -1425,7 +1456,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						target:    targetAddr,
 						method:    method,
 						proto:     offeredProtoVersion,
-						caps:      CapPadBody,
+						caps:      sessionPadCapability(dialCfg),
 						seq:       strconv.FormatUint(currentSeq, 10),
 						ack:       strconv.FormatUint(myAck, 10),
 						// A poll body is bounded, so it is signed whole —
@@ -1443,6 +1474,16 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							cancelDeadline()
 						}
 						virtualConn.setCloseErr(fmt.Errorf("tunnel: could not generate a nonce: %w", authErr))
+						virtualConn.Close()
+						pumpCancel()
+						return
+					}
+					if confirmErr := setSessionConfigConfirmation(req, dialCfg, sessionID, namer); confirmErr != nil {
+						logger.Error("❌ [Pump] could not confirm negotiated session config", zap.String("session", sessionID), zap.Error(confirmErr))
+						if cancelDeadline != nil {
+							cancelDeadline()
+						}
+						virtualConn.setCloseErr(confirmErr)
 						virtualConn.Close()
 						pumpCancel()
 						return
@@ -1867,7 +1908,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						)
 					}
 
-					readSize := currentMaxSendBufSize()
+					readSize := sessionChunkSize
 					if chunk := int(uploadChunkSizeAtomic.Load()); chunk > readSize {
 						readSize = chunk
 					}
@@ -2258,6 +2299,10 @@ type DialConfig struct {
 	// watchdog, cached per endpoint), "poll" forces the legacy long-poll
 	// mode, "stream" forces the streaming downlink. See README.
 	StreamMode string
+	// sessionConfig is the authenticated, immutable result of the pre-session
+	// exchange. It is set on a per-dial copy of DialConfig, never on the shared
+	// Client configuration.
+	sessionConfig *negotiatedSessionConfig
 	// Brutal configures TCP Brutal on this client's TCP tunnel sockets, and
 	// with it the bandwidth exchange that lets each side advertise how fast
 	// it can ingest. ClientConfig.Brutal in the SDK path.

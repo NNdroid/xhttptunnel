@@ -344,7 +344,11 @@ type serverState struct {
 	bufferBudget    *bufferBudget
 	sessionsMu      sync.RWMutex
 	sessions        map[string]*meekVirtualConn
-	maxSessions     int
+	// pendingSessionConfigs holds authenticated negotiation results until the
+	// first data request creates the corresponding session. Guarded by
+	// sessionsMu and bounded/expired on insertion.
+	pendingSessionConfigs map[string]pendingSessionConfig
+	maxSessions           int
 	// maxPerIP bounds sessions from one client address (0 = unlimited). The
 	// global cap alone lets a single PSK holder — or one compromised machine —
 	// starve everyone else out of the registry.
@@ -458,15 +462,16 @@ func newServerState(maxSessions int) *serverState {
 		maxSessions = defaultMaxSessions
 	}
 	return &serverState{
-		sessions:             make(map[string]*meekVirtualConn),
-		perIP:                make(map[string]int),
-		maxSessions:          maxSessions,
-		maxUploadsPerSession: maxPumpWorkers,
-		nonces:               newNonceWindow(),
-		brutalRates:          make(map[uint64]uint64),
-		brutalConns:          make(map[uint64]net.Conn),
-		brutalConnIDs:        make(map[net.Conn]uint64),
-		stopCleaner:          make(chan struct{}),
+		sessions:              make(map[string]*meekVirtualConn),
+		pendingSessionConfigs: make(map[string]pendingSessionConfig),
+		perIP:                 make(map[string]int),
+		maxSessions:           maxSessions,
+		maxUploadsPerSession:  maxPumpWorkers,
+		nonces:                newNonceWindow(),
+		brutalRates:           make(map[uint64]uint64),
+		brutalConns:           make(map[uint64]net.Conn),
+		brutalConnIDs:         make(map[net.Conn]uint64),
+		stopCleaner:           make(chan struct{}),
 	}
 }
 

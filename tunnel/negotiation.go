@@ -134,3 +134,126 @@ func negotiateSessionConfig(client, server sessionConfigOffer) (negotiatedSessio
 		PadBody:         client.PadBody && server.PadBody,
 	}, nil
 }
+
+const (
+	// sessionConfigPendingTTL bounds how long a completed pre-session exchange
+	// may reserve state while the client starts its first data request.
+	sessionConfigPendingTTL = 2 * time.Minute
+)
+
+type pendingSessionConfig struct {
+	config    negotiatedSessionConfig
+	expiresAt time.Time
+	confirmed bool
+}
+
+// serverSessionOffer returns the capabilities this server can actually honor.
+// Chunk size, window, worker and timeout limits come from this server
+// instance's effective transport settings.
+func (st *serverState) serverSessionOffer() sessionConfigOffer {
+	window := st.windowSize
+	if window == 0 {
+		window = defaultWindowBytes
+	}
+	workers := st.maxUploadsPerSession
+	if workers == 0 {
+		workers = maxPumpWorkers
+	}
+	timeout := st.longPollTimeout
+	if timeout <= 0 {
+		timeout = longPollTimeout
+	}
+	// The wire offer intentionally rejects sub-second waits. ServerConfig
+	// historically permits them, so negotiated sessions round that setting up
+	// to the protocol minimum and use the same value for both the response hint
+	// and the actual server-side wait.
+	if timeout < time.Second {
+		timeout = time.Second
+	}
+	if remainder := timeout % time.Millisecond; remainder != 0 {
+		timeout += time.Millisecond - remainder
+	}
+	return sessionConfigOffer{
+		ProtocolVersion: offeredProtoVersion,
+		ChunkSizeBytes:  currentMaxSendBufSize(),
+		WindowSizeBytes: int64(window),
+		MaxPollWorkers:  workers,
+		LongPollTimeout: timeout,
+		Modes:           []string{"stream", "poll"},
+		PadBody:         true,
+	}
+}
+
+// rememberPendingSessionConfig publishes a negotiated result before the first
+// data request. The map is protected by sessionsMu, expires stale entries and
+// is bounded relative to the configured active-session limit.
+func (st *serverState) rememberPendingSessionConfig(sessionID string, config negotiatedSessionConfig) bool {
+	st.sessionsMu.Lock()
+	defer st.sessionsMu.Unlock()
+	if current := st.sessions[sessionID]; current != nil {
+		return current.hasSessionConfig && current.sessionConfig == config
+	}
+	now := time.Now()
+	for id, pending := range st.pendingSessionConfigs {
+		if !pending.expiresAt.After(now) {
+			delete(st.pendingSessionConfigs, id)
+		}
+	}
+	if existing, ok := st.pendingSessionConfigs[sessionID]; ok {
+		return existing.expiresAt.After(now) && existing.config == config
+	}
+	limit := st.maxSessions * 2
+	if limit < 1 {
+		limit = 1
+	}
+	if len(st.pendingSessionConfigs) >= limit {
+		return false
+	}
+	st.pendingSessionConfigs[sessionID] = pendingSessionConfig{
+		config: config, expiresAt: now.Add(sessionConfigPendingTTL),
+	}
+	return true
+}
+
+// pendingSessionConfigLocked peeks at the one-shot result while the caller
+// holds sessionsMu. It is consumed only after admission succeeds, so a full
+// buffer budget cannot silently downgrade a retry to legacy defaults.
+func (st *serverState) pendingSessionConfigLocked(sessionID string) (negotiatedSessionConfig, bool) {
+	pending, ok := st.pendingSessionConfigs[sessionID]
+	if !ok {
+		return negotiatedSessionConfig{}, false
+	}
+	if !pending.expiresAt.After(time.Now()) {
+		delete(st.pendingSessionConfigs, sessionID)
+		return negotiatedSessionConfig{}, false
+	}
+	if !pending.confirmed {
+		return negotiatedSessionConfig{}, false
+	}
+	return pending.config, true
+}
+
+func (st *serverState) consumePendingSessionConfigLocked(sessionID string) {
+	delete(st.pendingSessionConfigs, sessionID)
+}
+
+func (c *meekVirtualConn) sessionChunkSize() int {
+	if c.hasSessionConfig && c.sessionConfig.ChunkSizeBytes > 0 {
+		return c.sessionConfig.ChunkSizeBytes
+	}
+	return currentMaxSendBufSize()
+}
+
+func (c *meekVirtualConn) sessionPollTimeout(fallback time.Duration) time.Duration {
+	if c.hasSessionConfig && c.sessionConfig.LongPollTimeout > 0 {
+		return c.sessionConfig.LongPollTimeout
+	}
+	return fallback
+}
+
+func (c *meekVirtualConn) sessionPollWorkers(fallback int) int {
+	if c.hasSessionConfig && c.sessionConfig.MaxPollWorkers > 0 {
+		return c.sessionConfig.MaxPollWorkers
+	}
+	return fallback
+}

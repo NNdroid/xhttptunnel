@@ -557,8 +557,27 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 			_ = json.NewEncoder(w).Encode(st.snapshot())
 		})
 	}
+	sessionConfigPath := strings.TrimRight(path, "/") + "/.well-known/session-config"
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		clientIP := st.getClientIP(r)
+		if r.URL.Path == sessionConfigPath {
+			xl.RequestCount.Add(1)
+			st.stats.requests.Add(1)
+			sessionID := sessionIDFromRequest(r, token)
+			if sessionID == "" {
+				nginxError(w, http.StatusBadRequest)
+				return
+			}
+			namer, cred, ok := st.authorize(r, token, sessionID)
+			if !ok {
+				st.events.emit(AuthRejected{Remote: r.RemoteAddr, Path: r.URL.Path})
+				nginxError(w, http.StatusProxyAuthRequired)
+				return
+			}
+			w.Header().Set(namer.name(slotProto), strconv.Itoa(tunnelProtoVersion))
+			st.handleSessionConfigNegotiation(w, r, sessionID, cred, namer)
+			return
+		}
 		// Per-request hot path: level-check first so the Field slice and the
 		// redaction are skipped when debug logging is off. The session id is
 		// read only for the tunnel path, below — the fallback branch does not
@@ -710,6 +729,14 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 			return
 		}
 
+		// Require the client to echo the authenticated answer before consuming
+		// a pending config and allocating buffers. If an intermediary strips
+		// this confirmation, fail closed instead of pairing different limits.
+		if status := st.confirmSessionConfig(sessionID, r, cred, namer); status != 0 {
+			nginxError(w, status)
+			return
+		}
+
 		// Lookup, policy check and registration must be atomic: the pump's
 		// workers fire their first polls concurrently, and without one
 		// critical section two of them could both miss the lookup and both
@@ -722,6 +749,7 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 			nginxError(w, status)
 			return
 		}
+		w.Header().Set(namer.name(slotPollTimeout), strconv.Itoa(int(vConn.sessionPollTimeout(st.longPollTimeout).Seconds())))
 
 		// The pad-body capability belongs to the session, not to one request:
 		// whichever request announces it first settles where padding lives for
@@ -768,7 +796,7 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 		// window. The client's max_poll_workers is what produces these; this
 		// ceiling must admit what a matching client sends (both ends are
 		// raised together, the way chunk_size_kb is).
-		if vConn.uploads.Add(1) > int32(st.maxUploadsPerSession) {
+		if vConn.uploads.Add(1) > int32(vConn.sessionPollWorkers(st.maxUploadsPerSession)) {
 			vConn.uploads.Add(-1)
 			nginxError(w, http.StatusTooManyRequests)
 			return
@@ -948,7 +976,7 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 				vConn.downDispatchSeq = cAck
 			}
 
-			downData, myDownSeq, downBufPtr = vConn.writeBuf.GetSlice(cAck, vConn.downDispatchSeq, currentMaxSendBufSize())
+			downData, myDownSeq, downBufPtr = vConn.writeBuf.GetSlice(cAck, vConn.downDispatchSeq, vConn.sessionChunkSize())
 
 			if len(downData) > 0 {
 				vConn.downDispatchSeq = myDownSeq + uint64(len(downData))
@@ -987,7 +1015,7 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 		} else if totalUpBytes > 0 {
 			fetchDownData()
 		} else if !fetchDownData() && !vConn.isClosed() {
-			vConn.writeBuf.waitLongPoll(r.Context(), st.longPollTimeout)
+			vConn.writeBuf.waitLongPoll(r.Context(), vConn.sessionPollTimeout(st.longPollTimeout))
 			fetchDownData()
 		}
 

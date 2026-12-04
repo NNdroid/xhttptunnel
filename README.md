@@ -349,7 +349,7 @@ journalctl -u xhttptunnel -f   # View live logs
 | `max_sessions` | `int` | `2000` | Server max concurrent sessions. `0` selects the engine default of 2000. |
 | `max_sessions_per_ip` | `int` | `0` | Server: cap concurrent sessions from one client address; `0` (engine default) = unlimited. The installer and sample configs ship 50. Bounds one PSK holder's blast radius against the shared registry. Counts the TCP peer address unless `trust_proxy_headers` is on. |
 | `max_conns` | `int` | `2000` | Client max concurrent local connections / sessions. `0` selects the engine default of 2000; the installer and the sample configs ship 512. |
-| `chunk_size_kb` | `int` | `256` | Upstream payload per poll request (clamped 16–900). Must match on both ends. |
+| `chunk_size_kb` | `int` | `256` | Upstream payload per poll request (clamped 16–900). Current peers negotiate the smaller effective limit per session; keep values equal when mixing with builds that predate session-config negotiation. |
 | `padding` | `string` | `"400-600"` | Padding rule for outgoing traffic. `MIN-MAX` pads objects that would reach the wire shorter than `MIN` up into `[MIN,MAX]` and sends longer ones bare; `BELOW:MIN-MAX` sets the threshold explicitly; a comma-separated list is an ordered band list; `off` disables padding. Local egress policy: the peer strips whatever pad arrives, so the ends need not match, and a peer that understands `pad-body` lets the pad move from the frame to the transport so the wire object lands inside the band. Invalid rules fail startup. See [Frame padding](#frame-padding). |
 | `idle_timeout` | `int` | `900` | Client: drop a local connection after this many seconds of silence. |
 | `allowed_targets` | `[]string` | `[]` | Server: restrict client-requested targets. Each entry is `host:port`, `:port`, `host:`, `[host]` or `*` — an unbracketed IPv6 literal is rejected because its colons are ambiguous, so write `[::1]:22` or `[::1]` — optionally prefixed `tcp://` / `udp://` to admit only that protocol (`udp://:53` = UDP DNS on any host; `tcp://192.168.1.10:` = TCP on any port of that host; a scheme-less `127.0.0.1:` admits either; the prefix is a protocol gate only and is never part of the address that gets dialed). An entry that cannot be parsed matches nothing rather than widening the policy. Enforcement runs at session creation, so a custom `Handler` sees only allowlisted targets too. Empty = allow all. |
@@ -359,6 +359,19 @@ journalctl -u xhttptunnel -f   # View live logs
 | `brutal` | object | `{enabled: false}` | Cap the send rate of the tunnel's **TCP** sockets with [TCP Brutal](https://github.com/beef92/tcp-brutal) (a Linux kernel module; inert on other platforms). See [TCP Brutal & bandwidth exchange](#tcp-brutal--bandwidth-exchange). |
 
 For a direct TLS deployment, `:8443` (or `tcp+udp://:8443`) starts HTTPS and HTTP/3 on the same port. Use `tcp://127.0.0.1:8443` for a cleartext CDN origin; without a certificate/key the server intentionally does not bind UDP or advertise HTTP/3.
+
+### Per-session transport configuration
+
+Current clients and servers perform an authenticated config exchange on the
+configured tunnel path's `/.well-known/session-config` child path before the
+first data request. It does not allocate a tunnel session. The server returns a
+PSK-authenticated answer; the first data request must echo that answer before
+the server consumes the pending config and allocates the session. This keeps
+chunk size, reliable window, poll-worker limit, long-poll timeout, transport
+mode and body-padding capability fixed for that session. Chunk/window/worker
+limits use the smaller offer, the server controls the long-poll timeout, and
+transport mode follows the client's preference. If an older server does not
+advertise this exchange, the client falls back to the legacy data path.
 
 Size the send window from the bandwidth-delay product, with headroom for ACK
 delivery: a 1 Gbit/s path at 100 ms RTT has about 12 MB in flight, so 16 MiB is

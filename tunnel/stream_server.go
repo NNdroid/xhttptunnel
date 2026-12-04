@@ -123,7 +123,11 @@ func (st *serverState) attachOrCreateSession(xl *XHTTPListener, sessionID, targe
 			return nil, false, http.StatusServiceUnavailable
 		}
 	}
+	config, hasConfig := st.pendingSessionConfigLocked(sessionID)
 	window := st.windowSize
+	if hasConfig && config.WindowSizeBytes > 0 {
+		window = int(config.WindowSizeBytes)
+	}
 	if window == 0 {
 		window = defaultWindowBytes
 	}
@@ -134,7 +138,14 @@ func (st *serverState) attachOrCreateSession(xl *XHTTPListener, sessionID, targe
 		st.events.emit(SessionLimitRejected{SessionID: sessionID, Remote: remoteAddr})
 		return nil, false, http.StatusServiceUnavailable
 	}
+	if hasConfig {
+		st.consumePendingSessionConfigLocked(sessionID)
+	}
 	vConn = newMeekVirtualConn(sessionID, stringAddr(host), stringAddr(remoteAddr), st.lg())
+	if hasConfig {
+		vConn.sessionConfig = config
+		vConn.hasSessionConfig = true
+	}
 	vConn.writeBuf = newReliableBuffer(window)
 	vConn.setReceiveWindow(window)
 	vConn.budget, vConn.reservation = st.bufferBudget, reservation
@@ -172,6 +183,11 @@ func (st *serverState) attachOrCreateSession(xl *XHTTPListener, sessionID, targe
 	default:
 		st.removeSession(sessionID)
 		vConn.Close()
+		if hasConfig {
+			// Admission failed after the pending config was consumed. Restore it
+			// so a retry cannot silently fall back to default session limits.
+			st.rememberPendingSessionConfig(sessionID, config)
+		}
 		lg.Warn("❌ [Server] session queue full, refusing new session", zap.String("session", sessionID), zap.String("remote", remoteAddr))
 		return nil, false, http.StatusServiceUnavailable
 	}
@@ -257,7 +273,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 	// The same long-poll window the poll path advertises. The streaming
 	// client runs the same recovery machinery, so it needs the same way to
 	// tell "the path is gone" from "the server had nothing to say".
-	h.Set(namer.name(slotPollTimeout), strconv.Itoa(int(st.longPollTimeout.Seconds())))
+	h.Set(namer.name(slotPollTimeout), strconv.Itoa(int(vConn.sessionPollTimeout(st.longPollTimeout).Seconds())))
 	w.WriteHeader(http.StatusOK)
 
 	rc := http.NewResponseController(w)
@@ -385,7 +401,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 		} else {
 			scratch = sendScratch
 		}
-		frame, myDownSeq, err := vConn.writeBuf.getStreamFrame(vConn.downPeerAck.Load(), vConn.downDispatchSeq, ack, currentMaxSendBufSize(), scratch)
+		frame, myDownSeq, err := vConn.writeBuf.getStreamFrame(vConn.downPeerAck.Load(), vConn.downDispatchSeq, ack, vConn.sessionChunkSize(), scratch)
 		if len(frame) > 0 {
 			vConn.downDispatchSeq = myDownSeq + uint64(binary.BigEndian.Uint32(frame[16:20]))
 		} else {

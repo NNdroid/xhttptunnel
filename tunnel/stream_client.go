@@ -1138,7 +1138,7 @@ func applyStreamRequestHeaders(req *http.Request, cfg *DialConfig, targetAddr, n
 		target:    targetAddr,
 		method:    req.Method,
 		proto:     offeredProtoVersion,
-		caps:      CapPadBody,
+		caps:      sessionPadCapability(cfg),
 		ack:       ack,
 		pad:       strconv.Itoa(pad),
 		bodyKind:  bodyKindFor(req),
@@ -1146,7 +1146,8 @@ func applyStreamRequestHeaders(req *http.Request, cfg *DialConfig, targetAddr, n
 	}, namer); err != nil {
 		return fmt.Errorf("tunnel: could not generate a nonce: %w", err)
 	}
-	// The capability is written by the signer too, since it is signed: an
-	// origin that ignores the header keeps the old shape.
+	if err := setSessionConfigConfirmation(req, cfg, sessionID, namer); err != nil {
+		return fmt.Errorf("tunnel: could not confirm session config: %w", err)
+	}
 	return nil
 }
