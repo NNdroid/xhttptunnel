@@ -67,7 +67,7 @@ var (
 	// and still covers this pool with room to spare.
 	sendBuf = sync.Pool{
 		New: func() interface{} {
-			b := make([]byte, currentMaxSendBufSize())
+			b := make([]byte, currentMaxSendBufSize()+framePaddingBudget)
 			return &b
 		},
 	}
@@ -111,6 +111,23 @@ func currentMaxSendBufSize() int {
 
 func currentMaxFrameSize() int {
 	return currentMaxSendBufSize() + framePaddingBudget
+}
+
+// getSendBuf returns a pooled receive buffer with at least minSize bytes.
+// Pool entries may predate a runtime chunk-size change, and per-client chunk
+// sizes intentionally do not mutate the process-wide setting, so capacity
+// must be checked on every checkout rather than trusted from sync.Pool.
+func getSendBuf(minSize int) *[]byte {
+	if minSize < currentMaxSendBufSize() {
+		minSize = currentMaxSendBufSize()
+	}
+	ptr := sendBuf.Get().(*[]byte)
+	if cap(*ptr) < minSize {
+		*ptr = make([]byte, minSize)
+	} else {
+		*ptr = (*ptr)[:minSize]
+	}
+	return ptr
 }
 
 func safelyPutSendBuf(bufPtr *[]byte) {

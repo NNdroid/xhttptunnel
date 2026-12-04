@@ -46,7 +46,7 @@ const (
 	streamWatchdogTimeout = 30 * time.Second
 	// streamUplinkKeepalive is how often an idle uplink writes an ack-only
 	// frame so the server's downlink buffer keeps freeing.
-	streamUplinkKeepalive = 25 * time.Second
+	streamUplinkKeepalive = 10 * time.Second
 	// streamModeCacheTTL is how long a negotiated decision stays cached per
 	// endpoint before the next session re-probes.
 	streamModeCacheTTL = 5 * time.Minute

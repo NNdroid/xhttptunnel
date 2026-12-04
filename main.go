@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -123,6 +125,8 @@ type FileConfig struct {
 	Padding        string `json:"padding"`
 	WindowSizeMB   int    `json:"window_size_mb"`
 	BufferBudgetMB int    `json:"buffer_budget_mb"`
+	// LongPollTimeout is the server's empty-poll wait in seconds (0 = 5s default).
+	LongPollTimeout int `json:"long_poll_timeout"`
 	// IdleTimeout (client) drops a local connection after this many seconds
 	// without traffic. Default 900. Idle SSH sessions need keepalives below it.
 	IdleTimeout int `json:"idle_timeout"`
@@ -425,9 +429,33 @@ func applyServerDefaults(cfg *FileConfig, configPath string) error {
 				return fmt.Errorf("generate self-signed certificate: %w", err)
 			}
 		}
-		// A complete pair already exists, so it is reused as-is. Regenerating
-		// on every boot would change the certificate and break a client that
-		// pins it by fingerprint.
+		// A complete pair already exists, so verify the requested identity before
+		// reusing it. Regenerating on every boot would change a pinned
+		// fingerprint; silently reusing a different CN is equally misleading.
+		if !missing(certPath) && !missing(keyPath) {
+			certPEM, err := os.ReadFile(certPath)
+			if err != nil {
+				return fmt.Errorf("read existing self-signed certificate %s: %w", certPath, err)
+			}
+			block, _ := pem.Decode(certPEM)
+			if block == nil {
+				return fmt.Errorf("existing self-signed certificate %s is not PEM; replace the pair or disable selfsign", certPath)
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return fmt.Errorf("parse existing self-signed certificate %s: %w", certPath, err)
+			}
+			matches := cert.Subject.CommonName == cn
+			for _, name := range cert.DNSNames {
+				if name == cn {
+					matches = true
+					break
+				}
+			}
+			if !matches {
+				return fmt.Errorf("existing self-signed certificate identity does not match selfsign_cn %q (certificate CN is %q); remove %s and %s to regenerate, or restore the original selfsign_cn", cn, cert.Subject.CommonName, certPath, keyPath)
+			}
+		}
 		cfg.Cert, cfg.Key = certPath, keyPath
 	}
 	return nil
@@ -456,6 +484,15 @@ func loadConfigFile(path string) (*FileConfig, error) {
 		return nil, err
 	}
 	applyEnvOverrides(&cfg)
+	if mode := strings.ToLower(strings.TrimSpace(cfg.Mode)); mode != "server" && mode != "client" {
+		return nil, fmt.Errorf("mode must be exactly \"server\" or \"client\", got %q", cfg.Mode)
+	}
+	if err := tunnel.ValidateChunkSizeKB(cfg.ChunkSizeKB); err != nil {
+		return nil, err
+	}
+	if cfg.LongPollTimeout < 0 || cfg.LongPollTimeout > 75 {
+		return nil, fmt.Errorf("long_poll_timeout must be 0-75 seconds")
+	}
 	if err := tunnel.ValidatePadding(cfg.Padding); err != nil {
 		return nil, err
 	}
@@ -636,6 +673,7 @@ func startServer(ctx context.Context, cfg *FileConfig) {
 		HealthPath:           cfg.HealthPath,
 		MinProtoVersion:      cfg.MinProtoVersion,
 		MaxUploadsPerSession: cfg.MaxPollWorkers,
+		LongPollTimeout:      time.Duration(cfg.LongPollTimeout) * time.Second,
 		Dump:                 cfg.Dump,
 		Brutal:               cfg.Brutal,
 	})

@@ -817,7 +817,7 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 		// payload.
 		clientPadsBody := hasCapValue(r.Header.Get(namer.name(slotCaps)), CapPadBody)
 
-		bufPtr := sendBuf.Get().(*[]byte)
+		bufPtr := getSendBuf(currentMaxSendBufSize() + framePaddingBudget)
 		readChunk := *bufPtr
 		var totalUpBytes int
 		var errBody error

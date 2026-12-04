@@ -394,7 +394,7 @@ func serverPollWaitFromHeader(v string) time.Duration {
 	// Anything beyond a minute is not a long poll this protocol knows about,
 	// and believing it would mean waiting that long before noticing a dead
 	// path. Treat it as not advertised.
-	if secs > 60 {
+	if secs > 75 {
 		return 0
 	}
 	return time.Duration(secs) * time.Second
@@ -588,7 +588,10 @@ func probeHTTP3(ctx context.Context, hostPort, sni string, timeout time.Duration
 func detectProtocol(ctx context.Context, cfg *DialConfig, nextProtos []string, isTLS bool, hostPort string) (string, error) {
 	logger := cfg.lg()
 	if !isTLS {
-		if slices.Contains(nextProtos, "h2") {
+		// ALPN is a TLS extension. For cleartext origins, "auto" must not
+		// infer h2c merely because the TLS preference list contains h2:
+		// most HTTP reverse proxies speak HTTP/1.1 unless h2c is explicit.
+		if strings.EqualFold(strings.TrimSpace(cfg.ALPN), "h2") {
 			return "h2", nil
 		}
 		return "http/1.1", nil
@@ -758,7 +761,11 @@ func (p *dialParams) dial(ctx context.Context, network, addr string) (net.Conn, 
 // handshake on every dial.
 func selectTransport(protocol string, cfg *DialConfig, nextProtos []string, isTLS bool, hostPort string) (http.RoundTripper, bool) {
 	logger := cfg.lg()
-	key := protocol + "|" + hostPort + "|" + cfg.SNI + "|" + cfg.CertificateFingerprint + "|" + strings.Join(nextProtos, ",") + "|" + cfg.TransportKey
+	idlePoolKey := ""
+	if protocol == "http/1.1" {
+		idlePoolKey = strconv.Itoa(cfg.MaxIdleConnsPerHost)
+	}
+	key := protocol + "|" + hostPort + "|" + cfg.SNI + "|" + cfg.CertificateFingerprint + "|" + strings.Join(nextProtos, ",") + "|" + cfg.TransportKey + "|" + idlePoolKey
 
 	transportMu.Lock()
 	if rt, ok := transportCache[key]; ok {
@@ -898,6 +905,9 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 	// establish.
 	if cfg.Password == "" {
 		return nil, fmt.Errorf("tunnel: a PSK is required (open/unauthenticated mode is not allowed)")
+	}
+	if err := ValidateChunkSizeKB(cfg.ChunkSizeKB); err != nil {
+		return nil, err
 	}
 	window, err := windowBytes(cfg.WindowSizeMB)
 	if err != nil {
@@ -1076,6 +1086,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 			}
 
 			var consecutiveErrors int32
+			roundCtx, roundCancel := context.WithCancel(pumpCtx)
 			var wg sync.WaitGroup
 
 			// active is the live worker count, nextWorkerID the id handed to
@@ -1096,7 +1107,16 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 			worker := func(id int) {
 				defer wg.Done()
 				defer atomic.AddInt32(&active, -1)
-				for !virtualConn.isClosed() {
+				defer func() {
+					if id < minPumpWorkers {
+						// A permanent worker owns the round's liveness. If it exits,
+						// cancel sibling requests and wake workers parked on the
+						// write buffer so the whole pump can restart together.
+						roundCancel()
+						virtualConn.writeBuf.broadcast()
+					}
+				}()
+				for !virtualConn.isClosed() && roundCtx.Err() == nil {
 					scaleUp()
 					windowMu.Lock()
 					currentAck := ackedByServer.Load()
@@ -1118,12 +1138,11 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							windowMu.Unlock()
 							return
 						}
-						if atomic.LoadInt32(&emptyPollers) >= 1 {
+						if !atomic.CompareAndSwapInt32(&emptyPollers, 0, 1) {
 							windowMu.Unlock()
 							virtualConn.writeBuf.wait()
 							continue
 						}
-						atomic.AddInt32(&emptyPollers, 1)
 						dispatchSeq = currentSeq
 					} else {
 						dispatchSeq = currentSeq + uint64(len(upData))
@@ -1209,14 +1228,14 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 					// the server parks them for the full longPollTimeout when
 					// no downlink exists, and the only thing they carry is
 					// padding, so aborting one at close time is lossless. A
-					// poll with data stays on pumpCtx: its body carries uplink
+					// poll with data stays on roundCtx: its body carries uplink
 					// bytes the server may already have consumed, so it has to
 					// be allowed to finish.
-					reqCtx := pumpCtx
+					reqCtx := roundCtx
 					var handle *pollHandle
 					if len(upData) == 0 {
 						var cancelReq context.CancelFunc
-						reqCtx, cancelReq = context.WithCancel(pumpCtx)
+						reqCtx, cancelReq = context.WithCancel(roundCtx)
 						handle = &pollHandle{cancel: cancelReq}
 						pollMu.Lock()
 						pollSlot = handle
@@ -1446,13 +1465,13 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							// to consume, so release the idle-poll request
 							// context now. Every path that does have a body
 							// cancels it after the body is closed; skipping the
-							// cancel here would leave one child of pumpCtx
+							// cancel here would leave one child of roundCtx
 							// behind per failed poll, and a link that fails in
 							// bursts would accumulate them for the pump's
 							// lifetime.
 							handle.cancel()
 						}
-						if pumpCtx.Err() != nil {
+						if roundCtx.Err() != nil {
 							logger.Debug("🛑 [Pump] context cancelled, worker exiting", zap.Int("worker", id))
 							break
 						}
@@ -1483,7 +1502,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						}
 						// Interruptible: a teardown during the backoff must not
 						// leave the worker parked for the full interval.
-						if !sleepCtx(pumpCtx, 300*time.Millisecond) {
+						if !sleepCtx(roundCtx, 300*time.Millisecond) {
 							break
 						}
 						continue
@@ -1648,7 +1667,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							// Retry-After above is the recovery — so it does not
 							// count toward the failure budget.
 							atomic.StoreInt32(&consecutiveErrors, 0)
-							if !sleepCtx(pumpCtx, retryAfter) {
+							if !sleepCtx(roundCtx, retryAfter) {
 								break
 							}
 							continue
@@ -1676,7 +1695,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							)
 							break
 						}
-						if !sleepCtx(pumpCtx, 1*time.Second) {
+						if !sleepCtx(roundCtx, 1*time.Second) {
 							break
 						}
 						continue
@@ -1700,7 +1719,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						dispatchSeq = ackedByServer.Load()
 						windowMu.Unlock()
 						atomic.StoreInt32(&triggerRetry, 1)
-						if !sleepCtx(pumpCtx, 300*time.Millisecond) {
+						if !sleepCtx(roundCtx, 300*time.Millisecond) {
 							break
 						}
 						continue
@@ -1757,7 +1776,11 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						)
 					}
 
-					bufPtr := sendBuf.Get().(*[]byte)
+					readSize := currentMaxSendBufSize()
+					if uploadChunkSize > readSize {
+						readSize = uploadChunkSize
+					}
+					bufPtr := getSendBuf(readSize + framePaddingBudget)
 					readChunk := *bufPtr
 					var totalDownBytes int
 					var errBody error
@@ -1810,7 +1833,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							if splitErr != nil {
 								errBody = splitErr
 							} else {
-								_, errBody = virtualConn.PutReadDataContext(pumpCtx, downSeq, frames)
+								_, errBody = virtualConn.PutReadDataContext(roundCtx, downSeq, frames)
 								totalDownBytes = len(frames)
 							}
 						}
@@ -1831,7 +1854,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							dispatchSeq = ackedByServer.Load()
 							windowMu.Unlock()
 							atomic.StoreInt32(&triggerRetry, 1)
-							if !sleepCtx(pumpCtx, 300*time.Millisecond) {
+							if !sleepCtx(roundCtx, 300*time.Millisecond) {
 								break
 							}
 							continue
@@ -1840,7 +1863,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						for {
 							n, err := frameReader.Read(readChunk)
 							if n > 0 {
-								_, errBody = virtualConn.PutReadDataContext(pumpCtx, downSeq, readChunk[:n])
+								_, errBody = virtualConn.PutReadDataContext(roundCtx, downSeq, readChunk[:n])
 								if errBody != nil {
 									break
 								}
@@ -1881,7 +1904,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						dispatchSeq = ackedByServer.Load()
 						windowMu.Unlock()
 						atomic.StoreInt32(&triggerRetry, 1)
-						if !sleepCtx(pumpCtx, 300*time.Millisecond) {
+						if !sleepCtx(roundCtx, 300*time.Millisecond) {
 							break
 						}
 						continue
@@ -1915,7 +1938,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 					if len(upData) == 0 && totalDownBytes == 0 && virtualConn.writeBuf.Len() == 0 {
 						// Idle anti-spin pause. Interruptible so a closing
 						// session does not wait out the full 100ms.
-						if !sleepCtx(pumpCtx, 100*time.Millisecond) {
+						if !sleepCtx(roundCtx, 100*time.Millisecond) {
 							break
 						}
 					}
@@ -1954,6 +1977,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 			}
 
 			wg.Wait()
+			roundCancel()
 			restartCount.Add(1)
 		}
 
@@ -2999,7 +3023,7 @@ func (c *Client) serveUDP(ctx context.Context, hostPort string) error {
 				now := time.Now().Unix()
 				mu.Lock()
 				for addr, sess := range sessionMap {
-					if now-sess.lastActive.Load() > 30 {
+					if time.Since(time.Unix(sess.lastActive.Load(), 0)) > c.idleTimeout {
 						logger.Debug("🧹 [UDP] reclaiming a long-idle local UDP session", zap.String("client", addr))
 						sess.conn.Close()
 						delete(sessionMap, addr)
