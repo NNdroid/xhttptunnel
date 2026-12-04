@@ -27,7 +27,7 @@ func TestIdlePollerLimit(t *testing.T) {
 }
 
 func TestReserveIdlePollerIsBoundedUnderConcurrency(t *testing.T) {
-	const limit = 4
+	const limit = maxIdlePollers
 	var count int32
 	var accepted atomic.Int32
 	var wg sync.WaitGroup

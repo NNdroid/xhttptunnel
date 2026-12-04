@@ -1139,7 +1139,8 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 			// Add/Wait race the docs warn about cannot happen.
 			var active int32
 			var nextWorkerID int32
-			var spawn func()
+			var prefetchActive atomic.Bool
+			var spawn func(prefetch bool) bool
 
 			// scaleUp keeps enough senders in flight to drain the backlog
 			// without pinning idle long polls against the CDN. It runs at the
@@ -1148,9 +1149,12 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 			// one loop, instead of up to longPollTimeout later.
 			var scaleUp func()
 
-			worker := func(id int) {
+			worker := func(id int, prefetch bool) {
 				defer wg.Done()
 				defer atomic.AddInt32(&active, -1)
+				if prefetch {
+					defer prefetchActive.Store(false)
+				}
 				defer func() {
 					if id < minPumpWorkers {
 						// A permanent worker owns the round's liveness. If it exits,
@@ -2003,6 +2007,29 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						virtualConn.PutReadData(sSeq, nil)
 					}
 
+					// A prefetch worker is speculative: if the peer has no
+					// downlink data ready, retire it and leave the permanent
+					// poller in place. This avoids keeping extra empty POSTs
+					// alive during ordinary small-packet traffic.
+					if prefetch && len(upData) == 0 && totalDownBytes == 0 {
+						return
+					}
+
+					// The permanent poller opens one speculative sibling only
+					// after a substantial downlink response. Small echo/control
+					// traffic stays single-poll; bulk downloads get RTT overlap.
+					if id == 0 && totalDownBytes > 0 && errBody == nil {
+						threshold := int(uploadChunkSizeAtomic.Load()) / 2
+						if threshold < 64*1024 {
+							threshold = 64 * 1024
+						}
+						if totalDownBytes >= threshold && prefetchActive.CompareAndSwap(false, true) {
+							if !spawn(true) {
+								prefetchActive.Store(false)
+							}
+						}
+					}
+
 					// Graceful shutdown: once everything buffered has been
 					// handed to the peer there is nothing left for this
 					// worker to do, so stop instead of opening a new poll.
@@ -2025,11 +2052,20 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 				}
 			}
 
-			spawn = func() {
+			spawn = func(prefetch bool) bool {
+				for {
+					current := atomic.LoadInt32(&active)
+					if current >= int32(maxWorkers) {
+						return false
+					}
+					if atomic.CompareAndSwapInt32(&active, current, current+1) {
+						break
+					}
+				}
 				id := int(atomic.AddInt32(&nextWorkerID, 1)) - 1
-				atomic.AddInt32(&active, 1)
 				wg.Add(1)
-				go worker(id)
+				go worker(id, prefetch)
+				return true
 			}
 
 			scaleUp = func() {
@@ -2047,16 +2083,19 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 				}
 				for atomic.LoadInt32(&active) < want &&
 					!virtualConn.isClosed() && !virtualConn.closePending() {
-					spawn()
+					if !spawn(false) {
+						break
+					}
 				}
 			}
 
-			// Start the permanent workers; scaleUp adds elastic ones as
-			// soon as there is a backlog worth parallelising.
-			// Start the bounded downlink prefetch pipeline immediately, while
-			// retaining one permanent worker for latency-sensitive uplink.
-			for i := 0; i < idlePollerLimit(maxWorkers)+1; i++ {
-				spawn()
+			// Start only the two permanent workers: one keeps uplink latency low,
+			// the other holds a single idle downlink poll. A second downlink
+			// poll is spawned only after a response carries a large payload.
+			for i := 0; i < minPumpWorkers; i++ {
+				if !spawn(false) {
+					break
+				}
 			}
 
 			wg.Wait()
