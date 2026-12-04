@@ -484,11 +484,6 @@ func loadConfigFile(path string) (*FileConfig, error) {
 		return nil, err
 	}
 	applyEnvOverrides(&cfg)
-	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
-	if mode != "server" && mode != "client" {
-		return nil, fmt.Errorf("mode must be exactly \"server\" or \"client\", got %q", cfg.Mode)
-	}
-	cfg.Mode = mode
 	if err := tunnel.ValidateChunkSizeKB(cfg.ChunkSizeKB); err != nil {
 		return nil, err
 	}
@@ -693,6 +688,12 @@ func runFromConfig(path string) {
 		fmt.Fprintf(os.Stderr, "Failed to read config file %s: %v\n", path, err)
 		os.Exit(1)
 	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if mode != "server" && mode != "client" {
+		fmt.Fprintf(os.Stderr, "Invalid mode %q in %s: expected \"server\" or \"client\"\n", cfg.Mode, path)
+		os.Exit(1)
+	}
+	cfg.Mode = mode
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
