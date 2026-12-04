@@ -69,3 +69,41 @@ func TestNegotiateSessionConfigRejectsInvalidOffers(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionConfigOfferRoundTripAndAuthentication(t *testing.T) {
+	original := offer(384, 16, 12, 7*time.Second, "stream", "poll")
+	payload, err := marshalSessionOffer(original)
+	if err != nil { t.Fatalf("marshalSessionOffer: %v", err) }
+	decoded, err := unmarshalSessionOffer(payload)
+	if err != nil { t.Fatalf("unmarshalSessionOffer: %v", err) }
+	if len(decoded.Modes) != len(original.Modes) || decoded.Modes[0] != original.Modes[0] || decoded.Modes[1] != original.Modes[1] {
+		t.Fatalf("mode preference order changed: got %v want %v", decoded.Modes, original.Modes)
+	}
+	if decoded.ChunkSizeBytes != original.ChunkSizeBytes || decoded.WindowSizeBytes != original.WindowSizeBytes ||
+		decoded.MaxPollWorkers != original.MaxPollWorkers || decoded.LongPollTimeout != original.LongPollTimeout || decoded.PadBody != original.PadBody {
+		t.Fatalf("round-trip changed offer: got %+v want %+v", decoded, original)
+	}
+	sig := sessionConfigMAC("unit-test-psk", "session-123", payload)
+	if !verifySessionConfigMAC("unit-test-psk", "session-123", payload, sig) {
+		t.Fatal("valid session config MAC was rejected")
+	}
+	if verifySessionConfigMAC("wrong-psk", "session-123", payload, sig) {
+		t.Fatal("MAC verified with wrong PSK")
+	}
+	if verifySessionConfigMAC("unit-test-psk", "other-session", payload, sig) {
+		t.Fatal("MAC verified for a different session")
+	}
+	if verifySessionConfigMAC("unit-test-psk", "session-123", payload+"A", sig) {
+		t.Fatal("MAC verified after offer tampering")
+	}
+}
+
+func TestUnmarshalSessionOfferRejectsMalformedAndNonCanonicalValues(t *testing.T) {
+	valid, err := marshalSessionOffer(offer(256, 8, 8, 5*time.Second, "poll"))
+	if err != nil { t.Fatal(err) }
+	for _, value := range []string{"", "!", valid + "A", "eA", string(make([]byte, 513))} {
+		t.Run(value, func(t *testing.T) {
+			if _, err := unmarshalSessionOffer(value); err == nil { t.Fatalf("expected malformed offer rejection for %q", value) }
+		})
+	}
+}
