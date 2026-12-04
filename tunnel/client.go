@@ -1175,9 +1175,8 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							windowMu.Unlock()
 							break
 						}
-						// Extra workers exist only to drain a backlog.
-						// Once it is gone they retire; the permanent ones
-						// stay to keep the tunnel alive.
+						// Elastic workers drain uplink backlog or maintain the bounded
+						// downlink prefetch pipeline; they retire when its slots are full.
 						// Keep one permanent worker parked on the local write buffer so new
 						// uplink data is sent immediately even while downlink polls wait.
 						if id == minPumpWorkers-1 {
