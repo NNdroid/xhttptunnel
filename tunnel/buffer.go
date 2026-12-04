@@ -688,8 +688,6 @@ type meekVirtualConn struct {
 	streamReady  chan struct{} // initial stream POST passed authentication/admission
 	streamOnce   sync.Once
 
-	// closeErr records why the session died, for XHTTPConn.Err(). Written
-	// once before the close signal fires; read-only afterwards.
 	budget      *bufferBudget
 	reservation int64
 }
