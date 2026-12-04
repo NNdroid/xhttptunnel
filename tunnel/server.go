@@ -818,7 +818,10 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 		// payload.
 		clientPadsBody := hasCapValue(r.Header.Get(namer.name(slotCaps)), CapPadBody)
 
-		bufPtr := getSendBuf(currentMaxSendBufSize() + framePaddingBudget)
+		// Inbound peers may legitimately use a larger per-client chunk than
+		// this server's outbound chunk setting. Accept the protocol maximum;
+		// the body remains bounded below the common 1MiB proxy limit.
+		bufPtr := getSendBuf(chunkSizeBytes(900) + framePaddingBudget)
 		readChunk := *bufPtr
 		var totalUpBytes int
 		var errBody error
