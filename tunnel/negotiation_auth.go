@@ -55,7 +55,7 @@ func unmarshalSessionOffer(value string) (sessionConfigOffer, error) {
 	o.MaxPollWorkers, e4 := strconv.Atoi(fields[4])
 	timeoutMS, e5 := strconv.ParseInt(fields[5], 10, 64)
 	pad, e6 := strconv.ParseBool(fields[7])
-	if e1 != nil || e2 != nil || e3 != nil || e4 != nil || e5 != nil || e6 != nil {
+	if e0 != nil || e1 != nil || e2 != nil || e3 != nil || e4 != nil || e5 != nil || e6 != nil {
 		return sessionConfigOffer{}, fmt.Errorf("invalid numeric or boolean session config field")
 	}
 	if version != sessionConfigWireVersion {
