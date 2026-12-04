@@ -2019,7 +2019,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 					// after a substantial downlink response. Small echo/control
 					// traffic stays single-poll; bulk downloads get RTT overlap.
 					if id == 0 && totalDownBytes > 0 && errBody == nil {
-						threshold := int(uploadChunkSizeAtomic.Load()) / 2
+						threshold := int(uploadChunkSizeAtomic.Load())
 						if threshold < 64*1024 {
 							threshold = 64 * 1024
 						}
