@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"crypto/x509"
-	"encoding/pem"
 	"encoding/json"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"net"
@@ -484,9 +484,11 @@ func loadConfigFile(path string) (*FileConfig, error) {
 		return nil, err
 	}
 	applyEnvOverrides(&cfg)
-	if mode := strings.ToLower(strings.TrimSpace(cfg.Mode)); mode != "server" && mode != "client" {
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if mode != "server" && mode != "client" {
 		return nil, fmt.Errorf("mode must be exactly \"server\" or \"client\", got %q", cfg.Mode)
 	}
+	cfg.Mode = mode
 	if err := tunnel.ValidateChunkSizeKB(cfg.ChunkSizeKB); err != nil {
 		return nil, err
 	}

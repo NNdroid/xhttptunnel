@@ -391,9 +391,9 @@ func serverPollWaitFromHeader(v string) time.Duration {
 	if err != nil || secs <= 0 {
 		return 0
 	}
-	// Anything beyond a minute is not a long poll this protocol knows about,
-	// and believing it would mean waiting that long before noticing a dead
-	// path. Treat it as not advertised.
+	// Anything beyond 75 seconds would exceed the client's 90-second
+	// request deadline once the round-trip grace is added. Treat it as
+	// not advertised.
 	if secs > 75 {
 		return 0
 	}
@@ -3020,7 +3020,6 @@ func (c *Client) serveUDP(ctx context.Context, hostPort string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				now := time.Now().Unix()
 				mu.Lock()
 				for addr, sess := range sessionMap {
 					if time.Since(time.Unix(sess.lastActive.Load(), 0)) > c.idleTimeout {

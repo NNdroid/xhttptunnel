@@ -28,12 +28,23 @@ func TestDetectProtocolPlainHTTPExplicitH2UsesH2C(t *testing.T) {
 }
 
 func TestGetSendBufResizesAndIncludesPaddingHeadroom(t *testing.T) {
-	want := currentMaxSendBufSize() + framePaddingBudget
+	want := currentMaxSendBufSize() + framePaddingBudget + 512*1000
 	p := getSendBuf(want)
 	if len(*p) < want || cap(*p) < want {
 		t.Fatalf("receive buffer len/cap = %d/%d, want at least %d", len(*p), cap(*p), want)
 	}
 	safelyPutSendBuf(p)
+}
+
+func TestNewClientRejectsOutOfRangeChunkSize(t *testing.T) {
+	_, err := NewClient(ClientConfig{
+		ServerURL:   "http://127.0.0.1:8080/stream",
+		PSK:         "regression-test-psk",
+		ChunkSizeKB: 901,
+	})
+	if err == nil {
+		t.Fatal("NewClient accepted chunk_size_kb=901")
+	}
 }
 
 func TestValidateChunkSizeKB(t *testing.T) {
