@@ -39,13 +39,13 @@ const (
 	// whose target has stalled can grow it without limit — one slow session
 	// was enough to take the whole process down.
 	defaultMaxReassemblyBytes = 4 * 1024 * 1024
-	maxReassemblyBytes = defaultMaxReassemblyBytes // default/test compatibility
+	maxReassemblyBytes        = defaultMaxReassemblyBytes // default/test compatibility
 
 	// maxOutOfOrderBytes caps the total size of the out-of-order cache.
 	// Counting chunks alone is not a bound: a single chunk can be hundreds
 	// of KB, so 1024 of them would be ~350MB per session.
 	defaultMaxOutOfOrderBytes = 4 * 1024 * 1024
-	maxOutOfOrderBytes = defaultMaxOutOfOrderBytes // default/test compatibility
+	maxOutOfOrderBytes        = defaultMaxOutOfOrderBytes // default/test compatibility
 
 	// readBufShrinkThreshold is the reassembly buffer capacity above which an
 	// idle session is worth releasing. Freeing anything smaller costs more in

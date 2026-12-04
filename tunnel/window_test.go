@@ -117,7 +117,6 @@ func TestStreamReconnectBackoffBounds(t *testing.T) {
 	}
 }
 
-
 func TestReceiveBufferLimitTracksWindow(t *testing.T) {
 	for _, tc := range []struct {
 		window int
