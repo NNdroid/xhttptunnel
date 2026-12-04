@@ -123,8 +123,8 @@ type FileConfig struct {
 	// what it sends, so the peer does not have to match; an invalid rule fails
 	// startup instead of silently falling back.
 	Padding        string `json:"padding"`
-	WindowSizeMB    int `json:"window_size_mb"`
-	BufferBudgetMB  int `json:"buffer_budget_mb"`
+	WindowSizeMB   int    `json:"window_size_mb"`
+	BufferBudgetMB int    `json:"buffer_budget_mb"`
 	// LongPollTimeout is the server's empty-poll wait in seconds (0 = 5s default).
 	LongPollTimeout int `json:"long_poll_timeout"`
 	// IdleTimeout (client) drops a local connection after this many seconds

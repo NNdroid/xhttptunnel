@@ -677,13 +677,13 @@ type meekVirtualConn struct {
 	// owner and rewinds the cursor to the peer's last acknowledged byte, so
 	// nothing the old owner had in flight can be lost (the peer dedups
 	// re-sent bytes by sequence number).
-	downWriter  atomic.Pointer[downWriterTicket]
-	downPeerAck atomic.Uint64 // peer's ack of our downlink stream (client-reported)
-	uploads     atomic.Int32  // admitted bounded poll producers
-	streamUp     atomic.Int32 // retained for compatibility with existing alignment tests
+	downWriter   atomic.Pointer[downWriterTicket]
+	downPeerAck  atomic.Uint64 // peer's ack of our downlink stream (client-reported)
+	uploads      atomic.Int32  // admitted bounded poll producers
+	streamUp     atomic.Int32  // retained for compatibility with existing alignment tests
 	streamUplink atomic.Pointer[streamUplinkTicket]
-	streamReady chan struct{} // initial stream POST passed authentication/admission
-	streamOnce  sync.Once
+	streamReady  chan struct{} // initial stream POST passed authentication/admission
+	streamOnce   sync.Once
 
 	// closeErr records why the session died, for XHTTPConn.Err(). Written
 	// once before the close signal fires; read-only afterwards.
