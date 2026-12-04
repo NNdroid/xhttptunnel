@@ -1020,6 +1020,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 	virtualConn := newMeekVirtualConn(sessionID, localAddr, remoteAddr, logger)
 	virtualConn.namer = namer
 	virtualConn.writeBuf = newReliableBuffer(window)
+	virtualConn.setReceiveWindow(window)
 	uploadChunkSize := currentMaxSendBufSize()
 	if cfg.ChunkSizeKB != 0 {
 		uploadChunkSize = chunkSizeBytes(cfg.ChunkSizeKB)

@@ -348,6 +348,7 @@ func dialXHTTPStream(a streamDialArgs) (net.Conn, error) {
 		return nil, err
 	}
 	virtualConn.writeBuf = newReliableBuffer(window)
+	virtualConn.setReceiveWindow(window)
 	pumpCtx, pumpCancel := context.WithCancel(a.ctx)
 	pumpDone := make(chan struct{})
 	ready := make(chan error, 1)

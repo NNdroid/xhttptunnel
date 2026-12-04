@@ -136,6 +136,7 @@ func (st *serverState) attachOrCreateSession(xl *XHTTPListener, sessionID, targe
 	}
 	vConn = newMeekVirtualConn(sessionID, stringAddr(host), stringAddr(remoteAddr), st.lg())
 	vConn.writeBuf = newReliableBuffer(window)
+	vConn.setReceiveWindow(window)
 	vConn.budget, vConn.reservation = st.bufferBudget, reservation
 	st.sessions[sessionID] = vConn
 	if st.perIP != nil {

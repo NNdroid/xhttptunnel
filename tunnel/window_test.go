@@ -116,3 +116,38 @@ func TestStreamReconnectBackoffBounds(t *testing.T) {
 		}
 	}
 }
+
+
+func TestReceiveBufferLimitTracksWindow(t *testing.T) {
+	for _, tc := range []struct {
+		window int
+		want   int
+	}{
+		{window: 1 << 20, want: defaultMaxReassemblyBytes},
+		{window: 8 << 20, want: defaultMaxReassemblyBytes},
+		{window: 16 << 20, want: 8 << 20},
+		{window: 64 << 20, want: 32 << 20},
+	} {
+		if got := receiveBufferLimit(tc.window); got != tc.want {
+			t.Errorf("receiveBufferLimit(%d) = %d, want %d", tc.window, got, tc.want)
+		}
+	}
+}
+
+func TestVirtualConnReceiveWindowConfiguresBothBounds(t *testing.T) {
+	vc := newMeekVirtualConn("receive-window", nil, nil, nil)
+	defer vc.Close()
+	vc.setReceiveWindow(32 << 20)
+	vc.readCond.L.Lock()
+	gotRead, gotOOO := vc.maxReadBytes, vc.maxOOOBytes
+	vc.readCond.L.Unlock()
+	if gotRead != 16<<20 || gotOOO != 16<<20 {
+		t.Fatalf("receive limits = %d/%d, want 16 MiB each", gotRead, gotOOO)
+	}
+}
+
+func TestBufferReservationScalesWithReceiveWindow(t *testing.T) {
+	if got, base := bufferReservation(64<<20), bufferReservation(8<<20); got <= base {
+		t.Fatalf("64 MiB window reservation %d did not exceed 8 MiB reservation %d", got, base)
+	}
+}

@@ -38,12 +38,14 @@ const (
 	// reassembly buffer waiting for the local reader. Without a cap a peer
 	// whose target has stalled can grow it without limit — one slow session
 	// was enough to take the whole process down.
-	maxReassemblyBytes = 4 * 1024 * 1024
+	defaultMaxReassemblyBytes = 4 * 1024 * 1024
+	maxReassemblyBytes = defaultMaxReassemblyBytes // default/test compatibility
 
 	// maxOutOfOrderBytes caps the total size of the out-of-order cache.
 	// Counting chunks alone is not a bound: a single chunk can be hundreds
 	// of KB, so 1024 of them would be ~350MB per session.
-	maxOutOfOrderBytes = 4 * 1024 * 1024
+	defaultMaxOutOfOrderBytes = 4 * 1024 * 1024
+	maxOutOfOrderBytes = defaultMaxOutOfOrderBytes // default/test compatibility
 
 	// readBufShrinkThreshold is the reassembly buffer capacity above which an
 	// idle session is worth releasing. Freeing anything smaller costs more in
@@ -625,6 +627,8 @@ type meekVirtualConn struct {
 	// while completely idle. Read releases the array when the buffer has been
 	// drained and quiet for readBufIdleGrace. Guarded by readCond.L.
 	readBufBusyAt time.Time
+	maxReadBytes  int // in-order receive budget, guarded by readCond.L
+	maxOOOBytes   int // out-of-order receive budget, guarded by readCond.L
 	readDeadline  time.Time // guarded by readCond.L
 	readTimer     *time.Timer
 	nextReadSeq   uint64            // next Seq we expect to receive
@@ -790,9 +794,22 @@ func newMeekVirtualConn(sessionID string, local, remote net.Addr, lg *zap.Logger
 		readCond:       sync.NewCond(&sync.Mutex{}),
 		writeBuf:       newReliableBuffer(defaultWindowBytes),
 		oooBuf:         make(map[uint64][]byte),
+		maxReadBytes:   defaultMaxReassemblyBytes,
+		maxOOOBytes:    defaultMaxOutOfOrderBytes,
 	}
 	c.lastActive.Store(time.Now().Unix())
 	return c
+}
+
+// setReceiveWindow scales bounded receive reassembly with the local window.
+// Each direction remains independently backpressured; the 4 MiB floor keeps
+// default and small-window sessions compatible with the historical limits.
+func (c *meekVirtualConn) setReceiveWindow(window int) {
+	limit := receiveBufferLimit(window)
+	c.readCond.L.Lock()
+	c.maxReadBytes = limit
+	c.maxOOOBytes = limit
+	c.readCond.L.Unlock()
 }
 
 func (c *meekVirtualConn) signalStreamReady() {
@@ -940,7 +957,7 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 			c.notifyReceive()
 		}
 	}()
-	if uint64(len(data)) > ^uint64(0)-seq || len(data) > maxReassemblyBytes {
+	if uint64(len(data)) > ^uint64(0)-seq || len(data) > c.maxReadBytes {
 		return c.nextReadSeq, fmt.Errorf("invalid receive sequence or payload size")
 	}
 	// Register a wakeup only on the slow path; normal ingestion needs no
@@ -970,7 +987,7 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 			return c.nextReadSeq, nil
 		}
 		switch {
-		case seq == c.nextReadSeq && c.readBuf.Len()+len(data) <= maxReassemblyBytes:
+		case seq == c.nextReadSeq && c.readBuf.Len()+len(data) <= c.maxReadBytes:
 			c.readBuf.Write(data)
 			c.readBufBusyAt = time.Now()
 			c.nextReadSeq += uint64(len(data))
@@ -985,7 +1002,7 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 			// drainContiguous — called by Read and by the next
 			// successful write — moves it to readBuf when capacity
 			// returns.
-			if len(c.oooBuf) < maxOutOfOrderChunks && c.oooBytes+len(data) <= maxOutOfOrderBytes {
+			if len(c.oooBuf) < maxOutOfOrderChunks && c.oooBytes+len(data) <= c.maxOOOBytes {
 				dataCopy := bytes.Clone(data)
 				c.oooBuf[seq] = dataCopy
 				c.oooBytes += len(dataCopy)
@@ -1007,7 +1024,7 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 					return c.nextReadSeq, nil
 				}
 				growth := len(data) - len(existing)
-				if c.oooBytes+growth <= maxOutOfOrderBytes {
+				if c.oooBytes+growth <= c.maxOOOBytes {
 					extended := make([]byte, len(data))
 					copy(extended, existing)
 					copy(extended[len(existing):], data[len(existing):])
@@ -1019,7 +1036,7 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 				// its cumulative ACK asks the sender for any remaining suffix.
 				return c.nextReadSeq, nil
 			}
-			if len(c.oooBuf) < maxOutOfOrderChunks && c.oooBytes+len(data) <= maxOutOfOrderBytes {
+			if len(c.oooBuf) < maxOutOfOrderChunks && c.oooBytes+len(data) <= c.maxOOOBytes {
 				dataCopy := bytes.Clone(data)
 				c.oooBuf[seq] = dataCopy
 				c.oooBytes += len(dataCopy)
@@ -1110,7 +1127,7 @@ func (c *meekVirtualConn) drainContiguous() {
 		}
 		// Never wait while draining: readers must be able to consume the
 		// prefix just appended. Read resumes draining when capacity returns.
-		if c.isClosed() || c.readBuf.Len()+len(nextData) > maxReassemblyBytes {
+		if c.isClosed() || c.readBuf.Len()+len(nextData) > c.maxReadBytes {
 			return
 		}
 		// Dropping the smallest key invalidates the cached minimum: the next
