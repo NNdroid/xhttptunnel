@@ -219,10 +219,20 @@ func generateRandomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// ValidateChunkSizeKB rejects values outside the supported wire range.
+// Zero selects the package default; non-zero values must be 16-900 KB.
+func ValidateChunkSizeKB(kb int) error {
+	if kb == 0 {
+		return nil
+	}
+	if kb < 16 || kb > 900 {
+		return fmt.Errorf("chunk_size_kb must be 0 or 16-900")
+	}
+	return nil
+}
+
 // SetChunkSizeKB caps the upstream payload carried by one poll request, in
-// kilobytes. Values are clamped to [16, 900]: 16KB is the smallest useful
-// block and 900KB keeps a frame safely under the 1MB body limit that nginx
-// and many CDN/WAF tiers enforce. 0 restores the 256KB default.
+// kilobytes. Values are clamped to [16, 900]. 0 restores the 256KB default.
 // ClientConfig.ChunkSizeKB overrides this default for one client.
 func SetChunkSizeKB(kb int) {
 	maxsendBufSize.Store(int64(chunkSizeBytes(kb)))

@@ -79,10 +79,6 @@ const (
 	protoCacheTTL = 5 * time.Minute
 	// h3ProbeTimeout bounds the QUIC handshake probe.
 	h3ProbeTimeout = 1800 * time.Millisecond
-	// closeFlushTimeout is how long Close() lets the pump ship a queued close
-	// frame before tearing the session down. It has to exceed the server's
-	// long-poll timeout so a worker parked in a poll still gets to deliver it.
-	closeFlushTimeout = longPollTimeout + time.Second
 	// dialTimeout bounds establishing the underlying TCP connection.
 	dialTimeout = 10 * time.Second
 	// bwExchangeTimeout bounds one bandwidth exchange attempt. It is a fraction
@@ -106,12 +102,56 @@ const (
 	// worker is one in-flight POST against the CDN, so the ceiling keeps a
 	// misconfiguration from turning one session into a request storm.
 	maxPollWorkersLimit = 32
+	// maxIdlePollers bounds the downlink prefetch pipeline independently of
+	// the uplink sender, avoiding an idle request storm on every session.
+	maxIdlePollers = 2
 )
+
+// reducedChunkSize halves a rejected poll body while retaining the protocol's
+// 16KB minimum. Values are bytes.
+func reducedChunkSize(current int) int {
+	const minimum = 16 * 1000
+	if current <= minimum {
+		return current
+	}
+	next := current / 2
+	if next < minimum {
+		return minimum
+	}
+	return next
+}
 
 // pollWorkerLimit resolves the per-session poll-worker ceiling: 0 selects the
 // default, and an explicit value is clamped into the sane range. Hand-built
 // DialConfigs bypass NewClient's validation, so the clamp is what keeps a
 // bad value out of scaleUp even then.
+
+// idlePollerLimit returns the number of idle downlink prefetch requests.
+// One worker is always kept available to send newly-arrived uplink data.
+func idlePollerLimit(maxWorkers int) int {
+	if maxWorkers <= minPumpWorkers {
+		return 1
+	}
+	limit := maxWorkers - 1
+	if limit > maxIdlePollers {
+		limit = maxIdlePollers
+	}
+	return limit
+}
+
+// reserveIdlePoller atomically reserves one of the bounded idle-poll slots.
+func reserveIdlePoller(count *int32, limit int) bool {
+	for {
+		current := atomic.LoadInt32(count)
+		if current >= int32(limit) {
+			return false
+		}
+		if atomic.CompareAndSwapInt32(count, current, current+1) {
+			return true
+		}
+	}
+}
+
 func pollWorkerLimit(n int) int {
 	switch {
 	case n <= 0:
@@ -364,6 +404,17 @@ func pollRestartBackoff(restarts int) time.Duration {
 // A window of zero means the server did not say, which is the case for an
 // older origin or a hop that stripped the header. Then the client keeps its
 // own conservative bound: a wrong guess here costs latency, not correctness.
+// pollCloseFlushTimeout gives a queued close frame enough time to be sent
+// using the server-advertised poll window. Older servers and intermediaries
+// that strip the hint retain the historical default. The protocol caps the
+// advertised server wait at 60 seconds.
+func pollCloseFlushTimeout(serverWait time.Duration) time.Duration {
+	if serverWait <= 0 || serverWait > 60*time.Second {
+		serverWait = longPollTimeout
+	}
+	return serverWait + time.Second
+}
+
 func pollRequestTimeout(serverWait time.Duration) time.Duration {
 	if serverWait <= 0 {
 		return clientRequestTimeout
@@ -391,9 +442,8 @@ func serverPollWaitFromHeader(v string) time.Duration {
 	if err != nil || secs <= 0 {
 		return 0
 	}
-	// Anything beyond a minute is not a long poll this protocol knows about,
-	// and believing it would mean waiting that long before noticing a dead
-	// path. Treat it as not advertised.
+	// Anything beyond 60 seconds exceeds the protocol's maximum advertised
+	// long-poll window and leaves no safe margin for the request deadline.
 	if secs > 60 {
 		return 0
 	}
@@ -588,7 +638,10 @@ func probeHTTP3(ctx context.Context, hostPort, sni string, timeout time.Duration
 func detectProtocol(ctx context.Context, cfg *DialConfig, nextProtos []string, isTLS bool, hostPort string) (string, error) {
 	logger := cfg.lg()
 	if !isTLS {
-		if slices.Contains(nextProtos, "h2") {
+		// ALPN is a TLS extension. For cleartext origins, "auto" must not
+		// infer h2c merely because the TLS preference list contains h2:
+		// most HTTP reverse proxies speak HTTP/1.1 unless h2c is explicit.
+		if strings.EqualFold(strings.TrimSpace(cfg.ALPN), "h2") {
 			return "h2", nil
 		}
 		return "http/1.1", nil
@@ -758,7 +811,11 @@ func (p *dialParams) dial(ctx context.Context, network, addr string) (net.Conn, 
 // handshake on every dial.
 func selectTransport(protocol string, cfg *DialConfig, nextProtos []string, isTLS bool, hostPort string) (http.RoundTripper, bool) {
 	logger := cfg.lg()
-	key := protocol + "|" + hostPort + "|" + cfg.SNI + "|" + cfg.CertificateFingerprint + "|" + strings.Join(nextProtos, ",") + "|" + cfg.TransportKey
+	idlePoolKey := ""
+	if protocol == "http/1.1" {
+		idlePoolKey = strconv.Itoa(cfg.MaxIdleConnsPerHost)
+	}
+	key := protocol + "|" + hostPort + "|" + cfg.SNI + "|" + cfg.CertificateFingerprint + "|" + strings.Join(nextProtos, ",") + "|" + cfg.TransportKey + "|" + idlePoolKey
 
 	transportMu.Lock()
 	if rt, ok := transportCache[key]; ok {
@@ -899,6 +956,9 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 	if cfg.Password == "" {
 		return nil, fmt.Errorf("tunnel: a PSK is required (open/unauthenticated mode is not allowed)")
 	}
+	if err := ValidateChunkSizeKB(cfg.ChunkSizeKB); err != nil {
+		return nil, err
+	}
 	window, err := windowBytes(cfg.WindowSizeMB)
 	if err != nil {
 		return nil, err
@@ -967,10 +1027,13 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 	virtualConn := newMeekVirtualConn(sessionID, localAddr, remoteAddr, logger)
 	virtualConn.namer = namer
 	virtualConn.writeBuf = newReliableBuffer(window)
+	virtualConn.setReceiveWindow(window)
 	uploadChunkSize := currentMaxSendBufSize()
 	if cfg.ChunkSizeKB != 0 {
 		uploadChunkSize = chunkSizeBytes(cfg.ChunkSizeKB)
 	}
+	var uploadChunkSizeAtomic atomic.Int64
+	uploadChunkSizeAtomic.Store(int64(uploadChunkSize))
 	// The per-session poll-worker ceiling. workers × chunk is the uplink's
 	// bandwidth-delay product in poll mode, so a high-BDP path needs this
 	// raised together with the server's max_poll_workers, which admits them.
@@ -978,12 +1041,13 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 
 	pumpCtx, pumpCancel := context.WithCancel(ctx)
 	pumpDone := make(chan struct{})
-	// pollSlot identifies the worker currently parked in an empty GET long
-	// poll (the server holds it for the full longPollTimeout). The closer
-	// cancels it to skip the pointless wait; slots are pointers so the
-	// returning worker can tell whether its slot is still the live one.
+	// pollSlots tracks every parked empty poll. A downlink prefetch pipeline
+	// may have several requests in flight; Close must cancel all of them.
 	var pollMu sync.Mutex
-	var pollSlot *pollHandle
+	var pollSlots []*pollHandle
+	// Shared with the closer so its flush grace follows the peer's configured
+	// long-poll window rather than a compile-time default.
+	var serverPollWait atomic.Int64
 	// restartCount counts the recovery rounds this pump has been through. It
 	// lives outside the goroutine so the death event below can report it.
 	var restartCount atomic.Int32
@@ -1045,8 +1109,6 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 		// what turns "the request timed out" into "the path is gone", which
 		// is the difference between recovering in seconds and recovering in
 		// minutes.
-		var serverPollWait atomic.Int64
-
 		for !virtualConn.isClosed() && !virtualConn.closePending() {
 			round := int(restartCount.Load())
 			if round > 0 {
@@ -1076,6 +1138,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 			}
 
 			var consecutiveErrors int32
+			roundCtx, roundCancel := context.WithCancel(pumpCtx)
 			var wg sync.WaitGroup
 
 			// active is the live worker count, nextWorkerID the id handed to
@@ -1084,7 +1147,8 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 			// Add/Wait race the docs warn about cannot happen.
 			var active int32
 			var nextWorkerID int32
-			var spawn func()
+			var prefetchActive atomic.Bool
+			var spawn func(prefetch bool) bool
 
 			// scaleUp keeps enough senders in flight to drain the backlog
 			// without pinning idle long polls against the CDN. It runs at the
@@ -1093,17 +1157,29 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 			// one loop, instead of up to longPollTimeout later.
 			var scaleUp func()
 
-			worker := func(id int) {
+			worker := func(id int, prefetch bool) {
 				defer wg.Done()
 				defer atomic.AddInt32(&active, -1)
-				for !virtualConn.isClosed() {
+				if prefetch {
+					defer prefetchActive.Store(false)
+				}
+				defer func() {
+					if id < minPumpWorkers {
+						// A permanent worker owns the round's liveness. If it exits,
+						// cancel sibling requests and wake workers parked on the
+						// write buffer so the whole pump can restart together.
+						roundCancel()
+						virtualConn.writeBuf.broadcast()
+					}
+				}()
+				for !virtualConn.isClosed() && roundCtx.Err() == nil {
 					scaleUp()
 					windowMu.Lock()
 					currentAck := ackedByServer.Load()
 					if dispatchSeq < currentAck {
 						dispatchSeq = currentAck
 					}
-					upData, currentSeq, upBufPtr := virtualConn.writeBuf.GetSlice(currentAck, dispatchSeq, uploadChunkSize)
+					upData, currentSeq, upBufPtr := virtualConn.writeBuf.GetSlice(currentAck, dispatchSeq, int(uploadChunkSizeAtomic.Load()))
 					if len(upData) == 0 {
 						// Shutting down and nothing left to hand over:
 						// leave instead of parking on a long poll.
@@ -1111,19 +1187,24 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							windowMu.Unlock()
 							break
 						}
-						// Extra workers exist only to drain a backlog.
-						// Once it is gone they retire; the permanent ones
-						// stay to keep the tunnel alive.
+						// Elastic workers drain uplink backlog or maintain the bounded
+						// downlink prefetch pipeline; they retire when its slots are full.
+						// The two permanent workers share one empty-poll slot: when one
+						// is waiting on the peer, the other stays available for uplink.
+						// Elastic/prefetch workers may use a second slot for bulk downlink.
+						idleLimit := 1
 						if id >= minPumpWorkers {
+							idleLimit = idlePollerLimit(maxWorkers)
+						}
+						if id >= minPumpWorkers && atomic.LoadInt32(&emptyPollers) >= int32(idleLimit) {
 							windowMu.Unlock()
 							return
 						}
-						if atomic.LoadInt32(&emptyPollers) >= 1 {
+						if !reserveIdlePoller(&emptyPollers, idleLimit) {
 							windowMu.Unlock()
 							virtualConn.writeBuf.wait()
 							continue
 						}
-						atomic.AddInt32(&emptyPollers, 1)
 						dispatchSeq = currentSeq
 					} else {
 						dispatchSeq = currentSeq + uint64(len(upData))
@@ -1209,17 +1290,17 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 					// the server parks them for the full longPollTimeout when
 					// no downlink exists, and the only thing they carry is
 					// padding, so aborting one at close time is lossless. A
-					// poll with data stays on pumpCtx: its body carries uplink
+					// poll with data stays on roundCtx: its body carries uplink
 					// bytes the server may already have consumed, so it has to
 					// be allowed to finish.
-					reqCtx := pumpCtx
+					reqCtx := roundCtx
 					var handle *pollHandle
 					if len(upData) == 0 {
 						var cancelReq context.CancelFunc
-						reqCtx, cancelReq = context.WithCancel(pumpCtx)
+						reqCtx, cancelReq = context.WithCancel(roundCtx)
 						handle = &pollHandle{cancel: cancelReq}
 						pollMu.Lock()
-						pollSlot = handle
+						pollSlots = append(pollSlots, handle)
 						pollMu.Unlock()
 						if virtualConn.closePending() {
 							cancelReq()
@@ -1395,8 +1476,13 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						// stream mid-body. handle.cancel() runs after each
 						// resp.Body.Close() instead.
 						pollMu.Lock()
-						if pollSlot == handle {
-							pollSlot = nil
+						for i, parked := range pollSlots {
+							if parked == handle {
+								copy(pollSlots[i:], pollSlots[i+1:])
+								pollSlots[len(pollSlots)-1] = nil
+								pollSlots = pollSlots[:len(pollSlots)-1]
+								break
+							}
 						}
 						pollMu.Unlock()
 					}
@@ -1446,13 +1532,13 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							// to consume, so release the idle-poll request
 							// context now. Every path that does have a body
 							// cancels it after the body is closed; skipping the
-							// cancel here would leave one child of pumpCtx
+							// cancel here would leave one child of roundCtx
 							// behind per failed poll, and a link that fails in
 							// bursts would accumulate them for the pump's
 							// lifetime.
 							handle.cancel()
 						}
-						if pumpCtx.Err() != nil {
+						if roundCtx.Err() != nil {
 							logger.Debug("🛑 [Pump] context cancelled, worker exiting", zap.Int("worker", id))
 							break
 						}
@@ -1483,7 +1569,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						}
 						// Interruptible: a teardown during the backoff must not
 						// leave the worker parked for the full interval.
-						if !sleepCtx(pumpCtx, 300*time.Millisecond) {
+						if !sleepCtx(roundCtx, 300*time.Millisecond) {
 							break
 						}
 						continue
@@ -1564,6 +1650,30 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						dispatchSeq = ackedByServer.Load()
 						windowMu.Unlock()
 						atomic.StoreInt32(&triggerRetry, 1)
+
+						// A 413 is an explicit body-size limit from an intermediary. Retry the
+						// rejected sequence with a smaller per-session chunk rather than
+						// restarting forever with the same request size.
+						if resp.StatusCode == http.StatusRequestEntityTooLarge {
+							current := int(uploadChunkSizeAtomic.Load())
+							next := reducedChunkSize(current)
+							if next < current {
+								uploadChunkSizeAtomic.Store(int64(next))
+								windowMu.Lock()
+								dispatchSeq = currentSeq
+								windowMu.Unlock()
+								bytesBufPool.Put(downBuf)
+								logger.Warn("⚠️ [Pump] intermediary rejected request body with HTTP 413; reducing chunk size and retrying",
+									zap.Int("previous_chunk_bytes", current),
+									zap.Int("next_chunk_bytes", next),
+								)
+								atomic.StoreInt32(&consecutiveErrors, 0)
+								if !sleepCtx(roundCtx, 100*time.Millisecond) {
+									break
+								}
+								continue
+							}
+						}
 
 						// Credential and policy rejections will not fix themselves on a
 						// retry. The 403 belongs here too: the allowlist runs before a
@@ -1648,7 +1758,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							// Retry-After above is the recovery — so it does not
 							// count toward the failure budget.
 							atomic.StoreInt32(&consecutiveErrors, 0)
-							if !sleepCtx(pumpCtx, retryAfter) {
+							if !sleepCtx(roundCtx, retryAfter) {
 								break
 							}
 							continue
@@ -1676,7 +1786,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							)
 							break
 						}
-						if !sleepCtx(pumpCtx, 1*time.Second) {
+						if !sleepCtx(roundCtx, 1*time.Second) {
 							break
 						}
 						continue
@@ -1700,7 +1810,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						dispatchSeq = ackedByServer.Load()
 						windowMu.Unlock()
 						atomic.StoreInt32(&triggerRetry, 1)
-						if !sleepCtx(pumpCtx, 300*time.Millisecond) {
+						if !sleepCtx(roundCtx, 300*time.Millisecond) {
 							break
 						}
 						continue
@@ -1757,7 +1867,11 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						)
 					}
 
-					bufPtr := sendBuf.Get().(*[]byte)
+					readSize := currentMaxSendBufSize()
+					if chunk := int(uploadChunkSizeAtomic.Load()); chunk > readSize {
+						readSize = chunk
+					}
+					bufPtr := getSendBuf(readSize + framePaddingBudget)
 					readChunk := *bufPtr
 					var totalDownBytes int
 					var errBody error
@@ -1810,7 +1924,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							if splitErr != nil {
 								errBody = splitErr
 							} else {
-								_, errBody = virtualConn.PutReadDataContext(pumpCtx, downSeq, frames)
+								_, errBody = virtualConn.PutReadDataContext(roundCtx, downSeq, frames)
 								totalDownBytes = len(frames)
 							}
 						}
@@ -1831,7 +1945,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 							dispatchSeq = ackedByServer.Load()
 							windowMu.Unlock()
 							atomic.StoreInt32(&triggerRetry, 1)
-							if !sleepCtx(pumpCtx, 300*time.Millisecond) {
+							if !sleepCtx(roundCtx, 300*time.Millisecond) {
 								break
 							}
 							continue
@@ -1840,7 +1954,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						for {
 							n, err := frameReader.Read(readChunk)
 							if n > 0 {
-								_, errBody = virtualConn.PutReadDataContext(pumpCtx, downSeq, readChunk[:n])
+								_, errBody = virtualConn.PutReadDataContext(roundCtx, downSeq, readChunk[:n])
 								if errBody != nil {
 									break
 								}
@@ -1881,7 +1995,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						dispatchSeq = ackedByServer.Load()
 						windowMu.Unlock()
 						atomic.StoreInt32(&triggerRetry, 1)
-						if !sleepCtx(pumpCtx, 300*time.Millisecond) {
+						if !sleepCtx(roundCtx, 300*time.Millisecond) {
 							break
 						}
 						continue
@@ -1900,6 +2014,29 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						virtualConn.PutReadData(sSeq, nil)
 					}
 
+					// A prefetch worker is speculative: if the peer has no
+					// downlink data ready, retire it and leave the permanent
+					// poller in place. This avoids keeping extra empty POSTs
+					// alive during ordinary small-packet traffic.
+					if prefetch && len(upData) == 0 && totalDownBytes == 0 {
+						return
+					}
+
+					// The permanent poller opens one speculative sibling only
+					// after a substantial downlink response. Small echo/control
+					// traffic stays single-poll; bulk downloads get RTT overlap.
+					if id == 0 && totalDownBytes > 0 && errBody == nil {
+						threshold := int(uploadChunkSizeAtomic.Load())
+						if threshold < 64*1024 {
+							threshold = 64 * 1024
+						}
+						if totalDownBytes >= threshold && prefetchActive.CompareAndSwap(false, true) {
+							if !spawn(true) {
+								prefetchActive.Store(false)
+							}
+						}
+					}
+
 					// Graceful shutdown: once everything buffered has been
 					// handed to the peer there is nothing left for this
 					// worker to do, so stop instead of opening a new poll.
@@ -1915,18 +2052,27 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 					if len(upData) == 0 && totalDownBytes == 0 && virtualConn.writeBuf.Len() == 0 {
 						// Idle anti-spin pause. Interruptible so a closing
 						// session does not wait out the full 100ms.
-						if !sleepCtx(pumpCtx, 100*time.Millisecond) {
+						if !sleepCtx(roundCtx, 100*time.Millisecond) {
 							break
 						}
 					}
 				}
 			}
 
-			spawn = func() {
+			spawn = func(prefetch bool) bool {
+				for {
+					current := atomic.LoadInt32(&active)
+					if current >= int32(maxWorkers) {
+						return false
+					}
+					if atomic.CompareAndSwapInt32(&active, current, current+1) {
+						break
+					}
+				}
 				id := int(atomic.AddInt32(&nextWorkerID, 1)) - 1
-				atomic.AddInt32(&active, 1)
 				wg.Add(1)
-				go worker(id)
+				go worker(id, prefetch)
+				return true
 			}
 
 			scaleUp = func() {
@@ -1935,25 +2081,32 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 				windowMu.Unlock()
 
 				want := int32(minPumpWorkers)
-				if pending > uploadChunkSize {
-					want += int32(pending / uploadChunkSize)
+				chunkSize := int(uploadChunkSizeAtomic.Load())
+				if chunkSize > 0 && pending > chunkSize {
+					want += int32(pending / chunkSize)
 				}
 				if want > int32(maxWorkers) {
 					want = int32(maxWorkers)
 				}
 				for atomic.LoadInt32(&active) < want &&
 					!virtualConn.isClosed() && !virtualConn.closePending() {
-					spawn()
+					if !spawn(false) {
+						break
+					}
 				}
 			}
 
-			// Start the permanent workers; scaleUp adds elastic ones as
-			// soon as there is a backlog worth parallelising.
+			// Start only the two permanent workers: one keeps uplink latency low,
+			// the other holds a single idle downlink poll. A second downlink
+			// poll is spawned only after a response carries a large payload.
 			for i := 0; i < minPumpWorkers; i++ {
-				spawn()
+				if !spawn(false) {
+					break
+				}
 			}
 
 			wg.Wait()
+			roundCancel()
 			restartCount.Add(1)
 		}
 
@@ -1980,9 +2133,9 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 		// downlink, and it carries nothing, so waiting it out stalls every
 		// Close by exactly that long. The close frame rides a POST instead.
 		pollMu.Lock()
-		handle := pollSlot
+		handles := append([]*pollHandle(nil), pollSlots...)
 		pollMu.Unlock()
-		if handle != nil {
+		for _, handle := range handles {
 			handle.cancel()
 		}
 
@@ -1991,7 +2144,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 		} else {
 			select {
 			case <-pumpDone:
-			case <-time.After(closeFlushTimeout):
+			case <-time.After(pollCloseFlushTimeout(time.Duration(serverPollWait.Load()))):
 				logger.Debug("⏱️ [Pump] close-frame flush timed out, force-cancelling the data pump", zap.String("session", sessionID))
 				pumpCancel()
 			}
@@ -2284,6 +2437,9 @@ type Client struct {
 // network connection; transports are established lazily on the first dial.
 func NewClient(cfg ClientConfig) (*Client, error) {
 	if _, err := windowBytes(cfg.WindowSizeMB); err != nil {
+		return nil, err
+	}
+	if err := ValidateChunkSizeKB(cfg.ChunkSizeKB); err != nil {
 		return nil, err
 	}
 	// No open mode: the tunnel is authenticated, and the header names are
@@ -2996,10 +3152,9 @@ func (c *Client) serveUDP(ctx context.Context, hostPort string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				now := time.Now().Unix()
 				mu.Lock()
 				for addr, sess := range sessionMap {
-					if now-sess.lastActive.Load() > 30 {
+					if time.Since(time.Unix(sess.lastActive.Load(), 0)) > c.idleTimeout {
 						logger.Debug("🧹 [UDP] reclaiming a long-idle local UDP session", zap.String("client", addr))
 						sess.conn.Close()
 						delete(sessionMap, addr)

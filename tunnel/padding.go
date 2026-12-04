@@ -2,7 +2,7 @@ package tunnel
 
 import (
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"sync"
@@ -215,7 +215,7 @@ func (p *paddingPolicy) padLen(n int) int {
 		if n >= b.below {
 			continue
 		}
-		target := b.min + rand.Intn(b.max-b.min+1)
+		target := b.min + rand.IntN(b.max-b.min+1)
 		if target <= n {
 			// Unreachable for a validated band; keep a bad spec from emitting
 			// a negative pad, which would slice a frame buffer backwards. The

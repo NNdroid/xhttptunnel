@@ -17,6 +17,19 @@ func windowBytes(mb int) (int, error) {
 	return mb << 20, nil
 }
 
+// receiveBufferLimit keeps the historical 4 MiB floor while scaling each
+// receive-side reassembly budget to half the local send window.
+func receiveBufferLimit(window int) int {
+	if window <= 0 {
+		window = defaultWindowBytes
+	}
+	limit := window / 2
+	if limit < defaultMaxReassemblyBytes {
+		limit = defaultMaxReassemblyBytes
+	}
+	return limit
+}
+
 // Admission reserves the configured send window and conservative receive
 // capacity (bytes.Buffer can retain more than its logical length), plus frame
 // scratch. This bounds admitted tunnel buffers, not total process RSS/TLS/QUIC.
@@ -24,7 +37,8 @@ func bufferReservation(window int) int64 {
 	// Use the largest permitted chunk so later SetChunkSizeKB calls cannot
 	// increase an admitted session's scratch capacity beyond its reservation.
 	maxFrame := chunkSizeBytes(900) + framePaddingBudget
-	return int64(window) + 2*maxReassemblyBytes + maxOutOfOrderBytes + 12*int64(maxFrame)
+	recv := int64(receiveBufferLimit(window))
+	return int64(window) + 3*recv + 12*int64(maxFrame)
 }
 
 // ValidateBufferLimits checks window sizes and server admission feasibility

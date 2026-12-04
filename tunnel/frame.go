@@ -354,6 +354,8 @@ func readStreamFrame(r io.Reader) (streamFrame, error) {
 
 // The payload is borrowed until the next call. PutReadData copies accepted
 // data into its bounded reassembly storage before that call occurs.
+const maxStreamFramePayload = 900*1000 + framePaddingBudget
+
 func readStreamFrameInto(r io.Reader, scratch *[]byte) (streamFrame, error) {
 	var meta [streamEnvelopeHeader]byte
 	if _, err := io.ReadFull(r, meta[:]); err != nil {
@@ -366,7 +368,7 @@ func readStreamFrameInto(r io.Reader, scratch *[]byte) (streamFrame, error) {
 	}
 	padLen := int(binary.BigEndian.Uint16(meta[20:22]))
 	payloadLen := binary.BigEndian.Uint32(meta[16:20])
-	if !f.closed && payloadLen > uint32(currentMaxFrameSize()*4) {
+	if !f.closed && payloadLen > uint32(maxStreamFramePayload) {
 		return f, fmt.Errorf("%w: payloadLen=%d", errCorruptStreamFrame, payloadLen)
 	}
 	if padLen > 0 {

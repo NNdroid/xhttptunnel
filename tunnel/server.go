@@ -751,13 +751,14 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 		// the tunnel, so it must run before the bounded-body poll path.
 		if r.Header.Get("Content-Type") == streamContentType {
 			// A stream frame can retain the full 4 MiB receive window while
-			// blocked. Admit only one such producer per session so authenticated
-			// request fan-out cannot multiply that retained heap by 16.
-			if !vConn.streamUp.CompareAndSwap(0, 1) {
-				nginxError(w, http.StatusTooManyRequests)
-				return
-			}
-			defer vConn.streamUp.Store(0)
+			// blocked. Admit one active producer, but let a reconnect take over
+			// its predecessor: cancel its request context and close its body so
+			// it cannot hold the session hostage until the read watchdog expires.
+			upCtx, upCancel := context.WithCancel(r.Context())
+			ticket := vConn.AcquireStreamUplink(r.Body, upCancel)
+			defer upCancel()
+			defer vConn.ReleaseStreamUplink(ticket)
+			r = r.WithContext(upCtx)
 			vConn.signalStreamReady()
 			serveStreamUplink(w, r, st, vConn, sessionID, namer)
 			return
@@ -817,7 +818,10 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 		// payload.
 		clientPadsBody := hasCapValue(r.Header.Get(namer.name(slotCaps)), CapPadBody)
 
-		bufPtr := sendBuf.Get().(*[]byte)
+		// Inbound peers may legitimately use a larger per-client chunk than
+		// this server's outbound chunk setting. Accept the protocol maximum;
+		// the body remains bounded below the common 1MiB proxy limit.
+		bufPtr := getSendBuf(chunkSizeBytes(900) + framePaddingBudget)
 		readChunk := *bufPtr
 		var totalUpBytes int
 		var errBody error
@@ -1552,6 +1556,9 @@ type Server struct {
 func NewServer(cfg ServerConfig) (*Server, error) {
 	if err := ValidateBufferLimits(cfg.WindowSizeMB, cfg.BufferBudgetMB); err != nil {
 		return nil, err
+	}
+	if cfg.LongPollTimeout < 0 || cfg.LongPollTimeout > 60*time.Second {
+		return nil, fmt.Errorf("tunnel: LongPollTimeout must be between 0 and 60 seconds")
 	}
 	// No open mode: the tunnel must be authenticated, and the header names are
 	// derived from the PSK, so an empty one would leave nothing to derive from
