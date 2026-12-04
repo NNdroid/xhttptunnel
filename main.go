@@ -487,8 +487,8 @@ func loadConfigFile(path string) (*FileConfig, error) {
 	if err := tunnel.ValidateChunkSizeKB(cfg.ChunkSizeKB); err != nil {
 		return nil, err
 	}
-	if cfg.LongPollTimeout < 0 || cfg.LongPollTimeout > 75 {
-		return nil, fmt.Errorf("long_poll_timeout must be 0-75 seconds")
+	if cfg.LongPollTimeout < 0 || cfg.LongPollTimeout > 60 {
+		return nil, fmt.Errorf("long_poll_timeout must be 0-60 seconds")
 	}
 	if err := tunnel.ValidatePadding(cfg.Padding); err != nil {
 		return nil, err

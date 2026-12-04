@@ -664,6 +664,9 @@ type meekVirtualConn struct {
 	// "unaligned 64-bit atomic operation". atomic.Int64 carries the
 	// compiler's align64 marker, so it is 8-byte aligned wherever placed.
 	lastActive atomic.Int64
+	// closeErr is kept next to the aligned atomic state so its offset also
+	// remains 8-byte aligned on 32-bit targets.
+	closeErr atomic.Pointer[closeErrValue]
 	// upConsumed mirrors nextReadSeq for lock-free reads. It is updated
 	// (under readCond.L) whenever nextReadSeq advances, so the stream
 	// downlink dispatch loop can read it without contending with the
@@ -687,7 +690,6 @@ type meekVirtualConn struct {
 
 	// closeErr records why the session died, for XHTTPConn.Err(). Written
 	// once before the close signal fires; read-only afterwards.
-	closeErr    atomic.Pointer[closeErrValue]
 	budget      *bufferBudget
 	reservation int64
 }

@@ -1557,6 +1557,9 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if err := ValidateBufferLimits(cfg.WindowSizeMB, cfg.BufferBudgetMB); err != nil {
 		return nil, err
 	}
+	if cfg.LongPollTimeout < 0 || cfg.LongPollTimeout > 60*time.Second {
+		return nil, fmt.Errorf("tunnel: LongPollTimeout must be between 0 and 60 seconds")
+	}
 	// No open mode: the tunnel must be authenticated, and the header names are
 	// derived from the PSK, so an empty one would leave nothing to derive from
 	// and nothing to authenticate against.

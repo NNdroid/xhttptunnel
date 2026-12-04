@@ -435,10 +435,9 @@ func serverPollWaitFromHeader(v string) time.Duration {
 	if err != nil || secs <= 0 {
 		return 0
 	}
-	// Anything beyond 75 seconds would exceed the client's 90-second
-	// request deadline once the round-trip grace is added. Treat it as
-	// not advertised.
-	if secs > 75 {
+	// Anything beyond 60 seconds exceeds the protocol's maximum advertised
+	// long-poll window and leaves no safe margin for the request deadline.
+	if secs > 60 {
 		return 0
 	}
 	return time.Duration(secs) * time.Second
@@ -2391,6 +2390,9 @@ type Client struct {
 // network connection; transports are established lazily on the first dial.
 func NewClient(cfg ClientConfig) (*Client, error) {
 	if _, err := windowBytes(cfg.WindowSizeMB); err != nil {
+		return nil, err
+	}
+	if err := ValidateChunkSizeKB(cfg.ChunkSizeKB); err != nil {
 		return nil, err
 	}
 	// No open mode: the tunnel is authenticated, and the header names are
