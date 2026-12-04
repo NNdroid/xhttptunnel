@@ -8,45 +8,65 @@ import (
 func offer(chunkKB, windowMB, workers int, timeout time.Duration, modes ...string) sessionConfigOffer {
 	return sessionConfigOffer{
 		ProtocolVersion: offeredProtoVersion,
-		ChunkSizeBytes: chunkKB * 1000,
+		ChunkSizeBytes:  chunkKB * 1000,
 		WindowSizeBytes: int64(windowMB) << 20,
-		MaxPollWorkers: workers,
+		MaxPollWorkers:  workers,
 		LongPollTimeout: timeout,
-		Modes: modes,
-		PadBody: true,
+		Modes:           modes,
+		PadBody:         true,
 	}
 }
 
 func TestNegotiateSessionConfig(t *testing.T) {
 	tests := []struct {
-		name string
+		name           string
 		client, server sessionConfigOffer
-		want negotiatedSessionConfig
+		want           negotiatedSessionConfig
 	}{
 		{
-			name: "client chunk larger",
+			name:   "client chunk larger",
 			client: offer(256, 16, 16, 10*time.Second, "stream", "poll"),
 			server: offer(128, 8, 8, 5*time.Second, "stream", "poll"),
-			want: negotiatedSessionConfig{ProtocolVersion: offeredProtoVersion, ChunkSizeBytes: 128000, WindowSizeBytes: 8 << 20, MaxPollWorkers: 8, LongPollTimeout: 5*time.Second, Mode: "stream", PadBody: true},
+			want: negotiatedSessionConfig{
+				ProtocolVersion: offeredProtoVersion, ChunkSizeBytes: 128000,
+				WindowSizeBytes: 8 << 20, MaxPollWorkers: 8,
+				LongPollTimeout: 5 * time.Second, Mode: "stream", PadBody: true,
+			},
 		},
 		{
-			name: "server chunk larger",
+			name:   "server chunk larger",
 			client: offer(128, 8, 8, 10*time.Second, "poll", "stream"),
 			server: offer(256, 16, 16, 3*time.Second, "stream", "poll"),
-			want: negotiatedSessionConfig{ProtocolVersion: offeredProtoVersion, ChunkSizeBytes: 128000, WindowSizeBytes: 8 << 20, MaxPollWorkers: 8, LongPollTimeout: 3*time.Second, Mode: "poll", PadBody: true},
+			want: negotiatedSessionConfig{
+				ProtocolVersion: offeredProtoVersion, ChunkSizeBytes: 128000,
+				WindowSizeBytes: 8 << 20, MaxPollWorkers: 8,
+				LongPollTimeout: 3 * time.Second, Mode: "poll", PadBody: true,
+			},
 		},
 		{
-			name: "padding requires both peers",
+			name:   "padding requires both peers",
 			client: offer(256, 8, 8, 5*time.Second, "poll"),
-			server: func() sessionConfigOffer { o := offer(256, 8, 8, 5*time.Second, "poll"); o.PadBody = false; return o }(),
-			want: negotiatedSessionConfig{ProtocolVersion: offeredProtoVersion, ChunkSizeBytes: 256000, WindowSizeBytes: 8 << 20, MaxPollWorkers: 8, LongPollTimeout: 5*time.Second, Mode: "poll", PadBody: false},
+			server: func() sessionConfigOffer {
+				o := offer(256, 8, 8, 5*time.Second, "poll")
+				o.PadBody = false
+				return o
+			}(),
+			want: negotiatedSessionConfig{
+				ProtocolVersion: offeredProtoVersion, ChunkSizeBytes: 256000,
+				WindowSizeBytes: 8 << 20, MaxPollWorkers: 8,
+				LongPollTimeout: 5 * time.Second, Mode: "poll", PadBody: false,
+			},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := negotiateSessionConfig(tt.client, tt.server)
-			if err != nil { t.Fatalf("negotiateSessionConfig: %v", err) }
-			if got != tt.want { t.Fatalf("negotiated config = %+v, want %+v", got, tt.want) }
+			if err != nil {
+				t.Fatalf("negotiateSessionConfig: %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("negotiated config = %+v, want %+v", got, tt.want)
+			}
 		})
 	}
 }
@@ -54,18 +74,56 @@ func TestNegotiateSessionConfig(t *testing.T) {
 func TestNegotiateSessionConfigRejectsInvalidOffers(t *testing.T) {
 	valid := offer(256, 8, 8, 5*time.Second, "stream", "poll")
 	tests := []struct {
-		name string
+		name           string
 		client, server sessionConfigOffer
 	}{
-		{name: "protocol mismatch", client: func() sessionConfigOffer { o:=valid; o.ProtocolVersion++; return o }(), server: valid},
-		{name: "invalid chunk", client: func() sessionConfigOffer { o:=valid; o.ChunkSizeBytes=1; return o }(), server: valid},
-		{name: "invalid window", client: func() sessionConfigOffer { o:=valid; o.WindowSizeBytes=-1; return o }(), server: valid},
-		{name: "invalid workers", client: func() sessionConfigOffer { o:=valid; o.MaxPollWorkers=1; return o }(), server: valid},
-		{name: "no common mode", client: offer(256,8,8,5*time.Second,"stream"), server: offer(256,8,8,5*time.Second,"poll")},
+		{
+			name: "protocol mismatch",
+			client: func() sessionConfigOffer {
+				o := valid
+				o.ProtocolVersion++
+				return o
+			}(),
+			server: valid,
+		},
+		{
+			name: "invalid chunk",
+			client: func() sessionConfigOffer {
+				o := valid
+				o.ChunkSizeBytes = 1
+				return o
+			}(),
+			server: valid,
+		},
+		{
+			name: "invalid window",
+			client: func() sessionConfigOffer {
+				o := valid
+				o.WindowSizeBytes = -1
+				return o
+			}(),
+			server: valid,
+		},
+		{
+			name: "invalid workers",
+			client: func() sessionConfigOffer {
+				o := valid
+				o.MaxPollWorkers = 1
+				return o
+			}(),
+			server: valid,
+		},
+		{
+			name:   "no common mode",
+			client: offer(256, 8, 8, 5*time.Second, "stream"),
+			server: offer(256, 8, 8, 5*time.Second, "poll"),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := negotiateSessionConfig(tt.client, tt.server); err == nil { t.Fatal("expected negotiation error") }
+			if _, err := negotiateSessionConfig(tt.client, tt.server); err == nil {
+				t.Fatal("expected negotiation error")
+			}
 		})
 	}
 }
@@ -73,9 +131,13 @@ func TestNegotiateSessionConfigRejectsInvalidOffers(t *testing.T) {
 func TestSessionConfigOfferRoundTripAndAuthentication(t *testing.T) {
 	original := offer(384, 16, 12, 7*time.Second, "stream", "poll")
 	payload, err := marshalSessionOffer(original)
-	if err != nil { t.Fatalf("marshalSessionOffer: %v", err) }
+	if err != nil {
+		t.Fatalf("marshalSessionOffer: %v", err)
+	}
 	decoded, err := unmarshalSessionOffer(payload)
-	if err != nil { t.Fatalf("unmarshalSessionOffer: %v", err) }
+	if err != nil {
+		t.Fatalf("unmarshalSessionOffer: %v", err)
+	}
 	if len(decoded.Modes) != len(original.Modes) || decoded.Modes[0] != original.Modes[0] || decoded.Modes[1] != original.Modes[1] {
 		t.Fatalf("mode preference order changed: got %v want %v", decoded.Modes, original.Modes)
 	}
@@ -100,17 +162,25 @@ func TestSessionConfigOfferRoundTripAndAuthentication(t *testing.T) {
 
 func TestUnmarshalSessionOfferRejectsMalformedAndNonCanonicalValues(t *testing.T) {
 	valid, err := marshalSessionOffer(offer(256, 8, 8, 5*time.Second, "poll"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, value := range []string{"", "!", valid + "A", "eA", string(make([]byte, 513))} {
 		t.Run(value, func(t *testing.T) {
-			if _, err := unmarshalSessionOffer(value); err == nil { t.Fatalf("expected malformed offer rejection for %q", value) }
+			if _, err := unmarshalSessionOffer(value); err == nil {
+				t.Fatalf("expected malformed offer rejection for %q", value)
+			}
 		})
 	}
 }
 
 func TestValidateSessionOfferRejectsDuplicateModesAndSubsecondTimeout(t *testing.T) {
 	duplicate := offer(256, 8, 8, 5*time.Second, "poll", "poll")
-	if err := validateSessionOffer(duplicate); err == nil { t.Fatal("duplicate modes must be rejected") }
+	if err := validateSessionOffer(duplicate); err == nil {
+		t.Fatal("duplicate modes must be rejected")
+	}
 	subsecond := offer(256, 8, 8, 500*time.Millisecond, "poll")
-	if err := validateSessionOffer(subsecond); err == nil { t.Fatal("sub-second long-poll timeout must be rejected") }
+	if err := validateSessionOffer(subsecond); err == nil {
+		t.Fatal("sub-second long-poll timeout must be rejected")
+	}
 }
