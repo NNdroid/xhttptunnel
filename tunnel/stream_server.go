@@ -30,6 +30,10 @@ const streamKeepaliveInterval = 5 * time.Second
 
 const streamAckInterval = 10 * time.Millisecond
 
+// streamFlushBytes batches bulk downlink writes while the queue remains
+// non-empty. Queue-drained writes still flush immediately for latency.
+const streamFlushBytes = 128 * 1024
+
 // H2 deadline changes are messages to its shared connection scheduler. Refresh
 // at most once per second so bulk frames do not flood that control queue.
 func refreshStreamDeadline(last *time.Time, set func(time.Time) error) {
@@ -438,7 +442,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 		endSeq := myDownSeq + uint64(binary.BigEndian.Uint32(frame[16:20]))
 		// Batch only data already queued: interactive traffic flushes as soon
 		// as the queue drains, while bulk traffic flushes at 128 KiB.
-		if unflushedBytes >= ackCoalesceBytes || vConn.writeBuf.undispatched(endSeq) == 0 {
+		if unflushedBytes >= streamFlushBytes || vConn.writeBuf.undispatched(endSeq) == 0 {
 			if err := rc.Flush(); err != nil {
 				return
 			}

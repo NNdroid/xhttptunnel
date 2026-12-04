@@ -82,7 +82,7 @@ var (
 	// and the server target bridge. Above io.Copy's 32 KB default: fewer ring
 	// writes, frame headers and lock round trips per byte, at a memory cost
 	// the pool bounds by concurrency rather than by session count.
-	relayCopyBufferSize = 64 * 1024
+	relayCopyBufferSize = 128 * 1024
 )
 
 // relayBufPool recycles the bulk copy buffers used by the client's local
