@@ -396,7 +396,7 @@ func TestPollPaddingFollowsThePeerRatherThanLatching(t *testing.T) {
 	// The two shapes are measured differently on purpose: a padded body is the
 	// wire object, so the band applies to len(body); a bare body is a run of
 	// frames the frame layer padded, so the band applies to each frame.
-	const inFlight = maxIdlePollers
+	inFlight := idlePollerLimit(pollWorkerLimit(0))
 	var requests, fromTransport, fromFrame int
 	for _, b := range rec.recordedSince(mark) {
 		if b.isReply {

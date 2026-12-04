@@ -1,12 +1,24 @@
 package tunnel
 
 import (
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 )
 
 func TestIdlePollerLimit(t *testing.T) {
+	maxLimit := maxIdlePollers
+	if strconv.IntSize == 32 {
+		maxLimit = 2
+	}
+	want3, want4 := 2, 3
+	if maxLimit < 3 {
+		want4 = maxLimit
+	}
+	if maxLimit < 2 {
+		want3 = maxLimit
+	}
 	for _, tc := range []struct {
 		workers int
 		want    int
@@ -14,11 +26,11 @@ func TestIdlePollerLimit(t *testing.T) {
 		{workers: 0, want: 1},
 		{workers: 1, want: 1},
 		{workers: 2, want: 1},
-		{workers: 3, want: 2},
-		{workers: 4, want: 3},
-		{workers: 5, want: 4},
-		{workers: 8, want: 4},
-		{workers: 32, want: 4},
+		{workers: 3, want: want3},
+		{workers: 4, want: want4},
+		{workers: 5, want: maxLimit},
+		{workers: 8, want: maxLimit},
+		{workers: 32, want: maxLimit},
 	} {
 		if got := idlePollerLimit(tc.workers); got != tc.want {
 			t.Errorf("idlePollerLimit(%d) = %d, want %d", tc.workers, got, tc.want)

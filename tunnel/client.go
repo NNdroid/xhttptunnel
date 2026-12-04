@@ -140,6 +140,12 @@ func idlePollerLimit(maxWorkers int) int {
 	if limit > maxIdlePollers {
 		limit = maxIdlePollers
 	}
+	// The 32-bit benchmark shows that four simultaneous idle HTTP requests
+	// cost more scheduling and memory bandwidth than they recover. Keep two
+	// prefetches on 32-bit targets; 64-bit targets retain the four-request cap.
+	if strconv.IntSize == 32 && limit > 2 {
+		limit = 2
+	}
 	return limit
 }
 
