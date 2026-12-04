@@ -108,10 +108,6 @@ const (
 	maxPollWorkersLimit = 32
 )
 
-// pollWorkerLimit resolves the per-session poll-worker ceiling: 0 selects the
-// default, and an explicit value is clamped into the sane range. Hand-built
-// DialConfigs bypass NewClient's validation, so the clamp is what keeps a
-// bad value out of scaleUp even then.
 // reducedChunkSize halves a rejected poll body while retaining the protocol's
 // 16KB minimum. Values are bytes.
 func reducedChunkSize(current int) int {
@@ -126,6 +122,10 @@ func reducedChunkSize(current int) int {
 	return next
 }
 
+// pollWorkerLimit resolves the per-session poll-worker ceiling: 0 selects the
+// default, and an explicit value is clamped into the sane range. Hand-built
+// DialConfigs bypass NewClient's validation, so the clamp is what keeps a
+// bad value out of scaleUp even then.
 func pollWorkerLimit(n int) int {
 	switch {
 	case n <= 0:

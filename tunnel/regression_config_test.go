@@ -78,7 +78,7 @@ func TestAcquireStreamUplinkPreemptsPreviousRequest(t *testing.T) {
 	oldBody := &closeSignalBody{}
 	oldTicket := vc.AcquireStreamUplink(oldBody, oldCancel)
 
-	newCtx, newCancel := context.WithCancel(context.Background())
+	_, newCancel := context.WithCancel(context.Background())
 	defer newCancel()
 	newTicket := vc.AcquireStreamUplink(&closeSignalBody{}, newCancel)
 
