@@ -7,7 +7,6 @@ import (
 )
 
 func TestIdlePollerLimit(t *testing.T) {
-	
 	for _, tc := range []struct {
 		workers int
 		want    int
