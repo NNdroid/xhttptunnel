@@ -108,7 +108,7 @@ const (
 	maxPollWorkersLimit = 32
 	// maxIdlePollers bounds the downlink prefetch pipeline independently of
 	// the uplink sender, avoiding an idle request storm on every session.
-	maxIdlePollers = 4
+	maxIdlePollers = 2
 )
 
 // reducedChunkSize halves a rejected poll body while retaining the protocol's
@@ -139,12 +139,6 @@ func idlePollerLimit(maxWorkers int) int {
 	limit := maxWorkers - 1
 	if limit > maxIdlePollers {
 		limit = maxIdlePollers
-	}
-	// The 32-bit benchmark shows that four simultaneous idle HTTP requests
-	// cost more scheduling and memory bandwidth than they recover. Keep two
-	// prefetches on 32-bit targets; 64-bit targets retain the four-request cap.
-	if strconv.IntSize == 32 && limit > 2 {
-		limit = 2
 	}
 	return limit
 }
