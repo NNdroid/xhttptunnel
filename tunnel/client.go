@@ -79,10 +79,6 @@ const (
 	protoCacheTTL = 5 * time.Minute
 	// h3ProbeTimeout bounds the QUIC handshake probe.
 	h3ProbeTimeout = 1800 * time.Millisecond
-	// closeFlushTimeout is how long Close() lets the pump ship a queued close
-	// frame before tearing the session down. It has to exceed the server's
-	// long-poll timeout so a worker parked in a poll still gets to deliver it.
-	closeFlushTimeout = longPollTimeout + time.Second
 	// dialTimeout bounds establishing the underlying TCP connection.
 	dialTimeout = 10 * time.Second
 	// bwExchangeTimeout bounds one bandwidth exchange attempt. It is a fraction
@@ -408,6 +404,17 @@ func pollRestartBackoff(restarts int) time.Duration {
 // A window of zero means the server did not say, which is the case for an
 // older origin or a hop that stripped the header. Then the client keeps its
 // own conservative bound: a wrong guess here costs latency, not correctness.
+// pollCloseFlushTimeout gives a queued close frame enough time to be sent
+// using the server-advertised poll window. Older servers and intermediaries
+// that strip the hint retain the historical default. The protocol caps the
+// advertised server wait at 60 seconds.
+func pollCloseFlushTimeout(serverWait time.Duration) time.Duration {
+	if serverWait <= 0 || serverWait > 60*time.Second {
+		serverWait = longPollTimeout
+	}
+	return serverWait + time.Second
+}
+
 func pollRequestTimeout(serverWait time.Duration) time.Duration {
 	if serverWait <= 0 {
 		return clientRequestTimeout
@@ -1038,6 +1045,9 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 	// may have several requests in flight; Close must cancel all of them.
 	var pollMu sync.Mutex
 	var pollSlots []*pollHandle
+	// Shared with the closer so its flush grace follows the peer's configured
+	// long-poll window rather than a compile-time default.
+	var serverPollWait atomic.Int64
 	// restartCount counts the recovery rounds this pump has been through. It
 	// lives outside the goroutine so the death event below can report it.
 	var restartCount atomic.Int32
@@ -1099,8 +1109,6 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 		// what turns "the request timed out" into "the path is gone", which
 		// is the difference between recovering in seconds and recovering in
 		// minutes.
-		var serverPollWait atomic.Int64
-
 		for !virtualConn.isClosed() && !virtualConn.closePending() {
 			round := int(restartCount.Load())
 			if round > 0 {
@@ -2136,7 +2144,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 		} else {
 			select {
 			case <-pumpDone:
-			case <-time.After(closeFlushTimeout):
+			case <-time.After(pollCloseFlushTimeout(time.Duration(serverPollWait.Load()))):
 				logger.Debug("⏱️ [Pump] close-frame flush timed out, force-cancelling the data pump", zap.String("session", sessionID))
 				pumpCancel()
 			}
