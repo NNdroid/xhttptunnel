@@ -1181,14 +1181,13 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						}
 						// Elastic workers drain uplink backlog or maintain the bounded
 						// downlink prefetch pipeline; they retire when its slots are full.
-						// Keep one permanent worker parked on the local write buffer so new
-						// uplink data is sent immediately even while downlink polls wait.
-						if id == minPumpWorkers-1 {
-							windowMu.Unlock()
-							virtualConn.writeBuf.wait()
-							continue
+						// The two permanent workers share one empty-poll slot: when one
+						// is waiting on the peer, the other stays available for uplink.
+						// Elastic/prefetch workers may use a second slot for bulk downlink.
+						idleLimit := 1
+						if id >= minPumpWorkers {
+							idleLimit = idlePollerLimit(maxWorkers)
 						}
-						idleLimit := idlePollerLimit(maxWorkers)
 						if id >= minPumpWorkers && atomic.LoadInt32(&emptyPollers) >= int32(idleLimit) {
 							windowMu.Unlock()
 							return
