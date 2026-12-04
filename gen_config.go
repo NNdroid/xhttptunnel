@@ -75,6 +75,7 @@ type genSpec struct {
 	Padding          string
 	WindowSizeMB     int
 	BufferBudgetMB   int
+	LongPollTimeout  int
 	MaxConns         int
 	IdleTimeout      int
 	MaxIdleConns     int
@@ -228,6 +229,7 @@ func (s *genSpec) build() (*FileConfig, error) {
 		Padding:             s.Padding,
 		WindowSizeMB:        s.WindowSizeMB,
 		BufferBudgetMB:      s.BufferBudgetMB,
+		LongPollTimeout:     s.LongPollTimeout,
 		MaxConns:            s.MaxConns,
 		IdleTimeout:         s.IdleTimeout,
 		MaxIdleConnsPerHost: s.MaxIdleConns,
@@ -455,6 +457,9 @@ func checkConfig(cfg *FileConfig, explicitPSK bool) *configCheck {
 	}
 	if err := tunnel.ValidateBufferLimits(cfg.WindowSizeMB, cfg.BufferBudgetMB); err != nil {
 		c.fail("%s", err)
+	}
+	if cfg.LongPollTimeout < 0 || cfg.LongPollTimeout > 60 {
+		c.fail("long_poll_timeout must be 0-60 seconds")
 	}
 	// Shared with the runtime, so the generator can never emit a file the
 	// binary refuses. Validate also normalises cwnd_gain and bw_interval, so
@@ -701,6 +706,7 @@ func renderServerConfig(cfg *FileConfig, withDocs bool) ([]byte, error) {
 		jsonLine{key: "max_sessions", val: cfg.MaxSessions},
 		jsonLine{key: "window_size_mb", val: cfg.WindowSizeMB},
 		jsonLine{key: "buffer_budget_mb", val: cfg.BufferBudgetMB},
+		jsonLine{key: "long_poll_timeout", val: cfg.LongPollTimeout},
 		jsonLine{key: "max_sessions_per_ip", val: cfg.MaxSessionsPerIP},
 		jsonLine{key: "health_path", val: cfg.HealthPath},
 		jsonLine{key: "min_proto_version", val: cfg.MinProtoVersion},
@@ -775,6 +781,7 @@ func serverFieldDocs() []stringDoc {
 		{"fallback", "Decoy URL to transparently proxy unauthorized requests to (e.g. https://www.bing.com). Empty returns an nginx-style 404."},
 		{"allowed_targets", "Restrict which targets clients may request. Each entry may be prefixed with 'tcp://' or 'udp://' to restrict the protocol, and is otherwise one of: 'host:port' (exact), ':port' (any host on that port), 'host:' (any port on that host), '[host]' (an IPv6 literal on any port) or '*' (anything). An unbracketed IPv6 literal is rejected because its colons are ambiguous, so write '[::1]:22' or '[::1]' instead. So 'tcp://192.168.1.10:' admits only TCP to that host, 'udp://:53' only UDP DNS, and a bare '127.0.0.1:' admits either protocol. Checked at session creation, so a custom Handler only ever sees allowlisted targets. Empty = allow all, including non-loopback hosts."},
 		{"buffer_budget_mb", "Server admission budget for active tunnel buffers in MiB (0 = disabled). Reserves the send window, receive capacity and scratch; excludes HTTP/TLS/QUIC and total process RSS."},
+		{"long_poll_timeout", "How long an empty poll waits for downlink data in seconds (0 = 5s default, explicit 1-60). Keep below the proxy's idle timeout."},
 		{"max_sessions", "Maximum concurrent tunnel sessions allowed on server (0 = default 2000)"},
 		{"max_sessions_per_ip", "Cap concurrent sessions from a single client address (0 = unlimited). Bounds one PSK holder's blast radius; counts the TCP peer address unless trust_proxy_headers is on."},
 		{"health_path", "When set (e.g. /healthz), expose an unauthenticated JSON stats endpoint on the tunnel listener. Empty = disabled. Keep off on a public listener."},
@@ -896,6 +903,7 @@ func bindGenConfigFlags(cmd *flag.FlagSet, s *genSpec) {
 	cmd.StringVar(&s.Padding, "padding", "", `Frame padding rule: "off", "MIN-MAX" or "BELOW:MIN-MAX" bands (default 400-600)`)
 	cmd.IntVar(&s.WindowSizeMB, "window-size-mb", 0, "Reliable send window per session in MiB, 1-64 (0 = 8)")
 	cmd.IntVar(&s.BufferBudgetMB, "buffer-budget-mb", 0, "Server admission budget for tunnel buffers in MiB (0 = disabled)")
+	cmd.IntVar(&s.LongPollTimeout, "long-poll-timeout", 0, "Server empty-poll wait in seconds, 0-60 (0 = 5)")
 	cmd.IntVar(&s.MaxConns, "max-conns", 0, "Client max concurrent connections (0 = 512)")
 	cmd.IntVar(&s.IdleTimeout, "idle-timeout", 0, "Client seconds of silence before dropping a connection (0 = 900)")
 	cmd.StringVar(&s.AllowedTargets, "allowed-targets", "", "loopback (default), all, or a comma-separated list of host:port / :port / host: / [host] / *, each optionally prefixed tcp:// or udp:// to restrict the protocol")

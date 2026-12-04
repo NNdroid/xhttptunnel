@@ -12,7 +12,8 @@
     "key": "Optional path to custom TLS private key file",
     "fallback": "Decoy URL to transparently proxy unauthorized requests to (e.g. https://www.bing.com). Empty returns an nginx-style 404.",
     "allowed_targets": "Restrict which targets clients may request. Each entry may be prefixed with 'tcp://' or 'udp://' to restrict the protocol, and is otherwise one of: 'host:port' (exact), ':port' (any host on that port), 'host:' (any port on that host), '[host]' (an IPv6 literal on any port) or '*' (anything). An unbracketed IPv6 literal is rejected because its colons are ambiguous, so write '[::1]:22' or '[::1]' instead. So 'tcp://192.168.1.10:' admits only TCP to that host, 'udp://:53' only UDP DNS, and a bare '127.0.0.1:' admits either protocol. A typo matches nothing rather than widening the policy. Checked at session creation, so a custom Handler only ever sees allowlisted targets. Empty = allow all, including non-loopback hosts.",
-    "buffer_budget_mb": "Server admission budget for active tunnel buffers in MiB (0 = disabled). Excludes HTTP/TLS/QUIC and total process RSS.",
+    "buffer_budget_mb": "Server admission budget for active tunnel buffers in MiB (0 = disabled). Reserves the send window, receive capacity and scratch; excludes HTTP/TLS/QUIC and total process RSS.",
+    "long_poll_timeout": "How long an empty poll waits for downlink data in seconds (0 = 5s default, explicit 1-60). Keep below the proxy's idle timeout.",
     "max_sessions": "Maximum concurrent tunnel sessions allowed on server (0 = default 2000)",
     "max_sessions_per_ip": "Cap concurrent sessions from a single client address (0 = unlimited). Bounds one PSK holder's blast radius; counts the TCP peer address unless trust_proxy_headers is on.",
     "health_path": "When set (e.g. /healthz), expose an unauthenticated JSON stats endpoint on the tunnel listener. Empty = disabled. Keep off on a public listener.",
@@ -43,6 +44,7 @@
     "udp://localhost:"
   ],
   "buffer_budget_mb": 0,
+  "long_poll_timeout": 0,
   "max_sessions": 2000,
   "max_sessions_per_ip": 50,
   "health_path": "",
