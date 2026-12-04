@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"sync/atomic"
@@ -109,5 +110,24 @@ func TestReducedChunkSize(t *testing.T) {
 		if got := reducedChunkSize(tc.current); got != tc.want {
 			t.Errorf("reducedChunkSize(%d) = %d, want %d", tc.current, got, tc.want)
 		}
+	}
+}
+
+func TestStreamFrameLimitAcceptsLargeChunkWithSmallLocalDefault(t *testing.T) {
+	old := maxsendBufSize.Load()
+	defer maxsendBufSize.Store(old)
+	SetChunkSizeKB(16)
+
+	payload := make([]byte, 512*1000)
+	wire, err := streamFrameBytesInto(nil, 0, 0, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := readStreamFrame(bytes.NewReader(wire))
+	if err != nil {
+		t.Fatalf("readStreamFrame rejected a supported 512KB chunk: %v", err)
+	}
+	if len(frame.data) != len(payload) {
+		t.Fatalf("decoded payload length = %d, want %d", len(frame.data), len(payload))
 	}
 }

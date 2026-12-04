@@ -1082,6 +1082,12 @@ func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *mee
 // parameters but not the connection pool — reconnect rounds never touch the
 // pooled sockets the previous round's POST is still draining on.
 func (a streamDialArgs) isolatedClient() *http.Client {
+	// A reconnect should not inherit an idle socket that may have gone stale.
+	// This interface is implemented by the standard HTTP/1.1 and HTTP/2
+	// transports and by HTTP/3 transports that expose idle-connection cleanup.
+	if closer, ok := a.rt.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 	if base, ok := a.rt.(*http.Transport); ok {
 		clone := base.Clone()
 		clone.DisableKeepAlives = true
