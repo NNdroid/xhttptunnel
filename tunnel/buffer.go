@@ -680,7 +680,8 @@ type meekVirtualConn struct {
 	downWriter  atomic.Pointer[downWriterTicket]
 	downPeerAck atomic.Uint64 // peer's ack of our downlink stream (client-reported)
 	uploads     atomic.Int32  // admitted bounded poll producers
-	streamUp    atomic.Int32  // at most one retained stream frame per session
+	streamUp    atomic.Int32  // retained for compatibility with existing alignment tests
+	streamUplink atomic.Pointer[streamUplinkTicket]
 	streamReady chan struct{} // initial stream POST passed authentication/admission
 	streamOnce  sync.Once
 
@@ -710,6 +711,42 @@ func (c *meekVirtualConn) getCloseErr() error {
 // downWriterTicket identifies one downlink writer. Pointer identity lets a
 // returning writer detect that a newer one replaced it.
 type downWriterTicket struct{ identity byte }
+
+// streamUplinkTicket identifies one active stream-mode uplink request. The
+// cancel function interrupts any PutReadDataContext blocked on backpressure;
+// closing the body unblocks a goroutine waiting for the next frame from the
+// old HTTP request.
+type streamUplinkTicket struct {
+	body   io.ReadCloser
+	cancel context.CancelFunc
+}
+
+// AcquireStreamUplink atomically takes uplink ownership. A reconnecting POST
+// replaces the previous request instead of receiving HTTP 429 while that
+// request is still blocked on a half-open body.
+func (c *meekVirtualConn) AcquireStreamUplink(body io.ReadCloser, cancel context.CancelFunc) *streamUplinkTicket {
+	t := &streamUplinkTicket{body: body, cancel: cancel}
+	previous := c.streamUplink.Swap(t)
+	if previous != nil {
+		if previous.cancel != nil {
+			previous.cancel()
+		}
+		if previous.body != nil {
+			_ = previous.body.Close()
+		}
+	}
+	return t
+}
+
+// ReleaseStreamUplink releases ownership only if t is still the active
+// request. A displaced handler cannot clear the replacement's ticket.
+func (c *meekVirtualConn) ReleaseStreamUplink(t *streamUplinkTicket) {
+	c.streamUplink.CompareAndSwap(t, nil)
+}
+
+func (c *meekVirtualConn) holdsStreamUplink(t *streamUplinkTicket) bool {
+	return c.streamUplink.Load() == t
+}
 
 // AcquireDownWriter evicts any previous downlink writer and takes ownership.
 // The cursor is rewound to the peer's acknowledged byte so bytes the evicted

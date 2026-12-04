@@ -112,6 +112,20 @@ const (
 // default, and an explicit value is clamped into the sane range. Hand-built
 // DialConfigs bypass NewClient's validation, so the clamp is what keeps a
 // bad value out of scaleUp even then.
+// reducedChunkSize halves a rejected poll body while retaining the protocol's
+// 16KB minimum. Values are bytes.
+func reducedChunkSize(current int) int {
+	const minimum = 16 * 1000
+	if current <= minimum {
+		return current
+	}
+	next := current / 2
+	if next < minimum {
+		return minimum
+	}
+	return next
+}
+
 func pollWorkerLimit(n int) int {
 	switch {
 	case n <= 0:
@@ -981,6 +995,8 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 	if cfg.ChunkSizeKB != 0 {
 		uploadChunkSize = chunkSizeBytes(cfg.ChunkSizeKB)
 	}
+	var uploadChunkSizeAtomic atomic.Int64
+	uploadChunkSizeAtomic.Store(int64(uploadChunkSize))
 	// The per-session poll-worker ceiling. workers × chunk is the uplink's
 	// bandwidth-delay product in poll mode, so a high-BDP path needs this
 	// raised together with the server's max_poll_workers, which admits them.
@@ -1123,7 +1139,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 					if dispatchSeq < currentAck {
 						dispatchSeq = currentAck
 					}
-					upData, currentSeq, upBufPtr := virtualConn.writeBuf.GetSlice(currentAck, dispatchSeq, uploadChunkSize)
+					upData, currentSeq, upBufPtr := virtualConn.writeBuf.GetSlice(currentAck, dispatchSeq, int(uploadChunkSizeAtomic.Load()))
 					if len(upData) == 0 {
 						// Shutting down and nothing left to hand over:
 						// leave instead of parking on a long poll.
@@ -1584,6 +1600,30 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 						windowMu.Unlock()
 						atomic.StoreInt32(&triggerRetry, 1)
 
+						// A 413 is an explicit body-size limit from an intermediary. Retry the
+						// rejected sequence with a smaller per-session chunk rather than
+						// restarting forever with the same request size.
+						if resp.StatusCode == http.StatusRequestEntityTooLarge {
+							current := int(uploadChunkSizeAtomic.Load())
+							next := reducedChunkSize(current)
+							if next < current {
+								uploadChunkSizeAtomic.Store(int64(next))
+								windowMu.Lock()
+								dispatchSeq = currentSeq
+								windowMu.Unlock()
+								bytesBufPool.Put(downBuf)
+								logger.Warn("⚠️ [Pump] intermediary rejected request body with HTTP 413; reducing chunk size and retrying",
+									zap.Int("previous_chunk_bytes", current),
+									zap.Int("next_chunk_bytes", next),
+								)
+								atomic.StoreInt32(&consecutiveErrors, 0)
+								if !sleepCtx(roundCtx, 100*time.Millisecond) {
+									break
+								}
+								continue
+							}
+						}
+
 						// Credential and policy rejections will not fix themselves on a
 						// retry. The 403 belongs here too: the allowlist runs before a
 						// session is registered, so there is nothing to poll and every
@@ -1777,8 +1817,8 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 					}
 
 					readSize := currentMaxSendBufSize()
-					if uploadChunkSize > readSize {
-						readSize = uploadChunkSize
+					if chunk := int(uploadChunkSizeAtomic.Load()); chunk > readSize {
+						readSize = chunk
 					}
 					bufPtr := getSendBuf(readSize + framePaddingBudget)
 					readChunk := *bufPtr
@@ -1958,8 +1998,9 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 				windowMu.Unlock()
 
 				want := int32(minPumpWorkers)
-				if pending > uploadChunkSize {
-					want += int32(pending / uploadChunkSize)
+				chunkSize := int(uploadChunkSizeAtomic.Load())
+				if chunkSize > 0 && pending > chunkSize {
+					want += int32(pending / chunkSize)
 				}
 				if want > int32(maxWorkers) {
 					want = int32(maxWorkers)

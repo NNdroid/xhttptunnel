@@ -751,13 +751,14 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 		// the tunnel, so it must run before the bounded-body poll path.
 		if r.Header.Get("Content-Type") == streamContentType {
 			// A stream frame can retain the full 4 MiB receive window while
-			// blocked. Admit only one such producer per session so authenticated
-			// request fan-out cannot multiply that retained heap by 16.
-			if !vConn.streamUp.CompareAndSwap(0, 1) {
-				nginxError(w, http.StatusTooManyRequests)
-				return
-			}
-			defer vConn.streamUp.Store(0)
+			// blocked. Admit one active producer, but let a reconnect take over
+			// its predecessor: cancel its request context and close its body so
+			// it cannot hold the session hostage until the read watchdog expires.
+			upCtx, upCancel := context.WithCancel(r.Context())
+			ticket := vConn.AcquireStreamUplink(r.Body, upCancel)
+			defer upCancel()
+			defer vConn.ReleaseStreamUplink(ticket)
+			r = r.WithContext(upCtx)
 			vConn.signalStreamReady()
 			serveStreamUplink(w, r, st, vConn, sessionID, namer)
 			return

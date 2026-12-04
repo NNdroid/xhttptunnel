@@ -2,6 +2,8 @@ package tunnel
 
 import (
 	"context"
+	"io"
+	"sync/atomic"
 	"testing"
 )
 
@@ -56,6 +58,56 @@ func TestValidateChunkSizeKB(t *testing.T) {
 	for _, n := range []int{-1, 1, 15, 901, 1024} {
 		if err := ValidateChunkSizeKB(n); err == nil {
 			t.Errorf("ValidateChunkSizeKB(%d) unexpectedly succeeded", n)
+		}
+	}
+}
+
+type closeSignalBody struct{ closed atomic.Bool }
+
+func (b *closeSignalBody) Read([]byte) (int, error) { return 0, io.EOF }
+func (b *closeSignalBody) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+func TestAcquireStreamUplinkPreemptsPreviousRequest(t *testing.T) {
+	vc := newMeekVirtualConn("uplink-takeover", nil, nil, nil)
+	defer vc.Close()
+
+	oldCtx, oldCancel := context.WithCancel(context.Background())
+	oldBody := &closeSignalBody{}
+	oldTicket := vc.AcquireStreamUplink(oldBody, oldCancel)
+
+	newCtx, newCancel := context.WithCancel(context.Background())
+	defer newCancel()
+	newTicket := vc.AcquireStreamUplink(&closeSignalBody{}, newCancel)
+
+	if oldCtx.Err() == nil {
+		t.Fatal("previous uplink context was not cancelled")
+	}
+	if !oldBody.closed.Load() {
+		t.Fatal("previous uplink request body was not closed")
+	}
+	if !vc.holdsStreamUplink(newTicket) {
+		t.Fatal("replacement uplink does not own the session")
+	}
+	vc.ReleaseStreamUplink(oldTicket)
+	if !vc.holdsStreamUplink(newTicket) {
+		t.Fatal("displaced uplink cleared the replacement ticket")
+	}
+	vc.ReleaseStreamUplink(newTicket)
+}
+
+func TestReducedChunkSize(t *testing.T) {
+	cases := []struct{ current, want int }{
+		{900000, 450000},
+		{32000, 16000},
+		{16000, 16000},
+		{8000, 8000},
+	}
+	for _, tc := range cases {
+		if got := reducedChunkSize(tc.current); got != tc.want {
+			t.Errorf("reducedChunkSize(%d) = %d, want %d", tc.current, got, tc.want)
 		}
 	}
 }
