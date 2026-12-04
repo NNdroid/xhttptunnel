@@ -59,16 +59,21 @@ func validateSessionOffer(o sessionConfigOffer) error {
 	if o.MaxPollWorkers < minPumpWorkers || o.MaxPollWorkers > maxPollWorkersLimit {
 		return fmt.Errorf("poll workers must be between %d and %d", minPumpWorkers, maxPollWorkersLimit)
 	}
-	if o.LongPollTimeout <= 0 || o.LongPollTimeout > 60*time.Second {
-		return fmt.Errorf("long-poll timeout must be between 1ns and 60s")
+	if o.LongPollTimeout < time.Second || o.LongPollTimeout > 60*time.Second || o.LongPollTimeout%time.Millisecond != 0 {
+		return fmt.Errorf("long-poll timeout must be between 1s and 60s in whole milliseconds")
 	}
 	if len(o.Modes) == 0 {
 		return fmt.Errorf("at least one transport mode is required")
 	}
+	seenModes := make(map[string]struct{}, len(o.Modes))
 	for _, mode := range o.Modes {
 		if mode != "stream" && mode != "poll" {
 			return fmt.Errorf("unsupported transport mode %q", mode)
 		}
+		if _, exists := seenModes[mode]; exists {
+			return fmt.Errorf("duplicate transport mode %q", mode)
+		}
+		seenModes[mode] = struct{}{}
 	}
 	return nil
 }
@@ -107,8 +112,18 @@ func negotiateSessionConfig(client, server sessionConfigOffer) (negotiatedSessio
 		return negotiatedSessionConfig{}, fmt.Errorf("client and server have no common transport mode")
 	}
 
-	minInt := func(a, b int) int { if a < b { return a }; return b }
-	minInt64 := func(a, b int64) int64 { if a < b { return a }; return b }
+	minInt := func(a, b int) int {
+		if a < b {
+			return a
+		}
+		return b
+	}
+	minInt64 := func(a, b int64) int64 {
+		if a < b {
+			return a
+		}
+		return b
+	}
 	return negotiatedSessionConfig{
 		ProtocolVersion: client.ProtocolVersion,
 		ChunkSizeBytes:  minInt(client.ChunkSizeBytes, server.ChunkSizeBytes),
