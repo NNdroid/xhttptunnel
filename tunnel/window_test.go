@@ -303,6 +303,57 @@ func TestOutOfOrderOOORetransmissionAccountingAndDrain(t *testing.T) {
 	}
 }
 
+
+func TestOutOfOrderChunkLimitAndCancellation(t *testing.T) {
+	vc := newMeekVirtualConn("ooo-chunk-limit", nil, nil, nil)
+	defer vc.Close()
+
+	vc.readCond.L.Lock()
+	vc.maxReadBytes = 1
+	vc.maxOOOBytes = maxOutOfOrderChunks
+	vc.readCond.L.Unlock()
+
+	if _, err := vc.PutReadDataContext(context.Background(), 0, []byte("x")); err != nil {
+		t.Fatalf("fill read buffer: %v", err)
+	}
+	for i := 0; i < maxOutOfOrderChunks; i++ {
+		seq := uint64(2 + 2*i)
+		if _, err := vc.PutReadDataContext(context.Background(), seq, []byte("x")); err != nil {
+			t.Fatalf("insert OOO chunk %d: %v", i, err)
+		}
+	}
+
+	vc.readCond.L.Lock()
+	entries, reserved := len(vc.oooBuf), vc.oooBytes
+	vc.readCond.L.Unlock()
+	if entries != maxOutOfOrderChunks || reserved != maxOutOfOrderChunks {
+		t.Fatalf("OOO cache = %d entries / %d bytes, want %d / %d",
+			entries, reserved, maxOutOfOrderChunks, maxOutOfOrderChunks)
+	}
+
+	// Retransmitting an existing slot must not wait for a free slot.
+	if _, err := vc.PutReadDataContext(context.Background(), 2, []byte("y")); err != nil {
+		t.Fatalf("same-slot retransmission at capacity: %v", err)
+	}
+
+	// A new slot must wait at the hard chunk limit and be released by
+	// context cancellation without mutating the bounded cache.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := vc.PutReadDataContext(ctx, uint64(2+2*maxOutOfOrderChunks), []byte("z")); err != context.DeadlineExceeded {
+		t.Fatalf("insertion beyond chunk limit error = %v, want context deadline exceeded", err)
+	}
+	vc.readCond.L.Lock()
+	defer vc.readCond.L.Unlock()
+	if len(vc.oooBuf) != maxOutOfOrderChunks || vc.oooBytes != maxOutOfOrderChunks {
+		t.Fatalf("cache changed after cancelled insertion: %d entries / %d bytes",
+			len(vc.oooBuf), vc.oooBytes)
+	}
+	if got := string(vc.oooBuf[2]); got != "y" {
+		t.Fatalf("existing slot after retransmission = %q, want y", got)
+	}
+}
+
 func TestCloseReleasesOutOfOrderReceiveBudget(t *testing.T) {
 	vc := newMeekVirtualConn("ooo-close-release", nil, nil, nil)
 	vc.readCond.L.Lock()
