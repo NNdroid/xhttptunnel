@@ -1024,6 +1024,26 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 			// drainContiguous — called by Read and by the next
 			// successful write — moves it to readBuf when capacity
 			// returns.
+			if existing, dup := c.oooBuf[seq]; dup {
+				// Retransmissions must not reserve the same bytes twice.
+				// Preserve the existing prefix if the retransmission is
+				// shorter; account only for any newly appended suffix.
+				if len(data) <= len(existing) {
+					if len(data) == len(existing) && !bytes.Equal(data, existing) {
+						c.oooBuf[seq] = bytes.Clone(data)
+					}
+					return c.nextReadSeq, nil
+				}
+				growth := len(data) - len(existing)
+				if c.oooBytes+growth <= c.maxOOOBytes {
+					extended := make([]byte, len(data))
+					copy(extended, existing)
+					copy(extended[len(existing):], data[len(existing):])
+					c.oooBuf[seq] = extended
+					c.oooBytes += growth
+				}
+				return c.nextReadSeq, nil
+			}
 			if len(c.oooBuf) < maxOutOfOrderChunks && c.oooBytes+len(data) <= c.maxOOOBytes {
 				dataCopy := bytes.Clone(data)
 				c.oooBuf[seq] = dataCopy

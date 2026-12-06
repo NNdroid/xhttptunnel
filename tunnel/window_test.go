@@ -151,3 +151,51 @@ func TestBufferReservationScalesWithReceiveWindow(t *testing.T) {
 		t.Fatalf("64 MiB window reservation %d did not exceed 8 MiB reservation %d", got, base)
 	}
 }
+func TestInOrderOOORetransmissionDoesNotDoubleCountBytes(t *testing.T) {
+	vc := newMeekVirtualConn("ooo-in-order-retransmit", nil, nil, nil)
+	defer vc.Close()
+
+	vc.readCond.L.Lock()
+	vc.maxReadBytes = 4
+	vc.maxOOOBytes = 5
+	vc.readCond.L.Unlock()
+
+	if _, err := vc.PutReadDataContext(context.Background(), 0, []byte("full")); err != nil {
+		t.Fatalf("fill read buffer: %v", err)
+	}
+	if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("abc")); err != nil {
+		t.Fatalf("cache in-order chunk: %v", err)
+	}
+	if got := vc.oooBytes; got != 3 {
+		t.Fatalf("initial OOO bytes = %d, want 3", got)
+	}
+
+	for i := 0; i < 10; i++ {
+		if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("abc")); err != nil {
+			t.Fatalf("duplicate %d: %v", i, err)
+		}
+	}
+	if got := vc.oooBytes; got != 3 {
+		t.Fatalf("duplicate retransmissions inflated OOO bytes to %d, want 3", got)
+	}
+
+	if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("abcde")); err != nil {
+		t.Fatalf("extend cached chunk: %v", err)
+	}
+	if got := vc.oooBytes; got != 5 {
+		t.Fatalf("extended OOO bytes = %d, want 5", got)
+	}
+	if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("abcde")); err != nil {
+		t.Fatalf("repeat extended chunk: %v", err)
+	}
+	if got := vc.oooBytes; got != 5 {
+		t.Fatalf("repeated extended chunk inflated OOO bytes to %d, want 5", got)
+	}
+	if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("abcdef")); err != nil {
+		t.Fatalf("over-budget extension: %v", err)
+	}
+	if got := vc.oooBytes; got != 5 {
+		t.Fatalf("over-budget extension changed OOO bytes to %d, want 5", got)
+	}
+}
+
