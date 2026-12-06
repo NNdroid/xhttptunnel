@@ -59,6 +59,10 @@ func TestStreamReconnectResetsAfterHealthyRound(t *testing.T) {
 		})
 		defer hub.close()
 		round := 0
+		frameKeys, err := deriveStreamFrameKeys("test-stream-password", "healthy-reset", "tcp", "example.com:443")
+		if err != nil {
+			t.Fatal(err)
+		}
 		rt := streamTestTransport(func(r *http.Request) (*http.Response, error) {
 			if r.Header.Get("Content-Type") == streamContentType {
 				_, err := io.Copy(io.Discard, r.Body)
@@ -75,14 +79,14 @@ func TestStreamReconnectResetsAfterHealthyRound(t *testing.T) {
 			if round > 3 {
 				life = time.Hour
 			}
-			hello, err := streamFrameBytes(0, 0, nil)
+			hello, err := streamFrameBytesAuthenticatedInto(nil, 0, 0, nil, frameKeys.serverToClient)
 			if err != nil {
 				return nil, err
 			}
 			body := &timedStreamBody{ctx: r.Context(), hello: bytes.NewReader(hello), timer: time.NewTimer(life), closed: make(chan struct{})}
-			return &http.Response{StatusCode: 200, Header: http.Header{DownstreamAcceptedHeader: {"1"}, StreamUplinkSyncHeader: {"1"}}, Body: body, Request: r}, nil
+			return &http.Response{StatusCode: 200, Header: http.Header{DownstreamAcceptedHeader: {"1"}, StreamUplinkSyncHeader: {"1"}, "X-Stream-Frame-Auth": {"hmac-sha256-128-v1"}}, Body: body, Request: r}, nil
 		})
-		conn, err := dialXHTTPStream(streamDialArgs{ctx: ctx, cfg: &DialConfig{StreamMode: "stream"}, rt: rt, client: &http.Client{Transport: rt}, reqURL: "http://fixture/stream", sessionID: "healthy-reset", key: "healthy-reset", logger: zap.NewNop(), events: hub})
+		conn, err := dialXHTTPStream(streamDialArgs{ctx: ctx, cfg: &DialConfig{StreamMode: "stream", Password: "test-stream-password"}, rt: rt, client: &http.Client{Transport: rt}, reqURL: "http://fixture/stream", sessionID: "healthy-reset", key: "healthy-reset", targetAddr: "example.com:443", network: "tcp", logger: zap.NewNop(), events: hub})
 		if err != nil {
 			t.Fatal(err)
 		}

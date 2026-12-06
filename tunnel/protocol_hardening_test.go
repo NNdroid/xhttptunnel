@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -122,8 +123,8 @@ func TestProtoVersionEchoAndMin(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status = %d with no salt, want %d (the salt gate answers first)", resp.StatusCode, http.StatusBadRequest)
 	}
-	if got := resp.Header.Get(defaultNamer.name(slotProto)); got != "1" {
-		t.Fatalf("proto echo = %q, want 1", got)
+	if got := resp.Header.Get(defaultNamer.name(slotProto)); got != strconv.Itoa(tunnelProtoVersion) {
+		t.Fatalf("proto echo = %q, want %d", got, tunnelProtoVersion)
 	}
 
 	// A correctly-versioned signed request passes both gates and reaches

@@ -788,7 +788,7 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 			defer vConn.ReleaseStreamUplink(ticket)
 			r = r.WithContext(upCtx)
 			vConn.signalStreamReady()
-			serveStreamUplink(w, r, st, vConn, sessionID, namer)
+			serveStreamUplinkWithCred(w, r, st, vConn, sessionID, cred, namer)
 			return
 		}
 

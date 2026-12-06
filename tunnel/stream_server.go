@@ -211,6 +211,15 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 		return
 	}
 	logger := st.lg()
+	frameAuth := cred.proto >= streamFrameAuthProtoVersion && cred.key != ""
+	var frameKey []byte
+	if frameAuth {
+		keys, err := deriveStreamFrameKeys(cred.key, sessionID, r.Header.Get(namer.name(slotNetwork)), r.Header.Get(namer.name(slotTarget)))
+		if err != nil {
+			return
+		}
+		frameKey = keys.serverToClient
+	}
 	if created {
 		logger.Debug("📡 [Stream] new session established streaming downlink", zap.String("session", sessionID))
 	} else {
@@ -247,10 +256,13 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 	h.Set("Expires", "0")
 	h.Set("X-Accel-Buffering", "no")
 	h.Set("Access-Control-Allow-Origin", st.corsAllowOrigin())
-	h.Set("Access-Control-Expose-Headers", namer.exposeList(
-		[]headerSlot{slotSeq, slotAck, slotSessionID, slotDownstreamAccepted, slotCaps, slotPollTimeout}))
+	exposed := namer.exposeList([]headerSlot{slotSeq, slotAck, slotSessionID, slotDownstreamAccepted, slotCaps, slotPollTimeout})
+	h.Set("Access-Control-Expose-Headers", exposed+", X-Stream-Frame-Auth")
 	h.Set(namer.name(slotDownstreamAccepted), "1")
 	h.Set(namer.name(slotStreamUplinkSync), "1")
+	if frameAuth {
+		h.Set("X-Stream-Frame-Auth", "hmac-sha256-128-v1")
+	}
 	// Echo the pad-body capability the client announced. It means this side
 	// reads the transport-level pad, so padding belongs in the envelope rather
 	// than the frame: with both ends agreed, a streamed frame carries exactly
@@ -317,7 +329,12 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 	vConn.downWindowMu.Lock()
 	helloSeq := vConn.downDispatchSeq
 	vConn.downWindowMu.Unlock()
-	hello, err := streamFrameBytes(helloSeq, vConn.consumedUpSeq(), nil)
+	var hello []byte
+	if frameAuth {
+		hello, err = streamFrameBytesAuthenticatedInto(nil, helloSeq, vConn.consumedUpSeq(), nil, frameKey)
+	} else {
+		hello, err = streamFrameBytes(helloSeq, vConn.consumedUpSeq(), nil)
+	}
 	if err != nil {
 		return
 	}
@@ -335,7 +352,14 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 			vConn.downWindowMu.Lock()
 			byeSeq := vConn.downDispatchSeq
 			vConn.downWindowMu.Unlock()
-			if bye, err := streamCloseFrameBytes(byeSeq, vConn.consumedUpSeq()); err == nil {
+			var bye []byte
+			var err error
+			if frameAuth {
+				bye, err = streamCloseFrameBytesAuthenticated(byeSeq, vConn.consumedUpSeq(), frameKey)
+			} else {
+				bye, err = streamCloseFrameBytes(byeSeq, vConn.consumedUpSeq())
+			}
+			if err == nil {
 				_, _ = w.Write(bye)
 				_ = rc.Flush()
 			}
@@ -371,7 +395,14 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 			vConn.downWindowMu.Lock()
 			byeSeq := vConn.downDispatchSeq
 			vConn.downWindowMu.Unlock()
-			if bye, err := streamCloseFrameBytes(byeSeq, vConn.consumedUpSeq()); err == nil {
+			var bye []byte
+			var err error
+			if frameAuth {
+				bye, err = streamCloseFrameBytesAuthenticated(byeSeq, vConn.consumedUpSeq(), frameKey)
+			} else {
+				bye, err = streamCloseFrameBytes(byeSeq, vConn.consumedUpSeq())
+			}
+			if err == nil {
 				_, _ = w.Write(bye)
 				_ = rc.Flush()
 			}
@@ -401,7 +432,14 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 		} else {
 			scratch = sendScratch
 		}
-		frame, myDownSeq, err := vConn.writeBuf.getStreamFrame(vConn.downPeerAck.Load(), vConn.downDispatchSeq, ack, vConn.sessionChunkSize(), scratch)
+		var frame []byte
+		var myDownSeq uint64
+		var err error
+		if frameAuth {
+			frame, myDownSeq, err = vConn.writeBuf.getAuthenticatedStreamFrame(vConn.downPeerAck.Load(), vConn.downDispatchSeq, ack, vConn.sessionChunkSize(), scratch, frameKey)
+		} else {
+			frame, myDownSeq, err = vConn.writeBuf.getStreamFrame(vConn.downPeerAck.Load(), vConn.downDispatchSeq, ack, vConn.sessionChunkSize(), scratch)
+		}
 		if len(frame) > 0 {
 			vConn.downDispatchSeq = myDownSeq + uint64(binary.BigEndian.Uint32(frame[16:20]))
 		} else {
@@ -426,7 +464,12 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 			// Idle: keepalive frame resets intermediary read timeouts and the
 			// session's idle stamp, then park until data, client departure,
 			// or the next keepalive tick.
-			ka, err := streamFrameBytesInto(scratch, myDownSeq, ack, nil)
+			var ka []byte
+			if frameAuth {
+				ka, err = streamFrameBytesAuthenticatedInto(scratch, myDownSeq, ack, nil, frameKey)
+			} else {
+				ka, err = streamFrameBytesInto(scratch, myDownSeq, ack, nil)
+			}
 			if err != nil {
 				return
 			}
@@ -486,14 +529,34 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 // body is a continuous frame stream. It returns when the client ends the
 // tunnel, so it must run before the bounded-body poll path.
 func serveStreamUplink(w http.ResponseWriter, r *http.Request, st *serverState, vConn *meekVirtualConn, sessionID string, namer headerNamer) {
+	serveStreamUplinkWithCred(w, r, st, vConn, sessionID, requestCred{}, namer)
+}
+
+func serveStreamUplinkWithCred(w http.ResponseWriter, r *http.Request, st *serverState, vConn *meekVirtualConn, sessionID string, cred requestCred, namer headerNamer) {
 	logger := st.lg()
 	defer r.Body.Close()
 	rc := http.NewResponseController(w)
 	var readScratch []byte
 	reader := &streamDeadlineReader{r: r.Body, rc: rc}
+	frameAuth := cred.proto >= streamFrameAuthProtoVersion && cred.key != ""
+	var frameKey []byte
+	if frameAuth {
+		keys, err := deriveStreamFrameKeys(cred.key, sessionID, r.Header.Get(namer.name(slotNetwork)), r.Header.Get(namer.name(slotTarget)))
+		if err != nil {
+			vConn.Close()
+			return
+		}
+		frameKey = keys.clientToServer
+	}
 
 	for {
-		f, err := readStreamFrameInto(reader, &readScratch)
+		var f streamFrame
+		var err error
+		if frameAuth {
+			f, err = readStreamFrameAuthenticatedInto(reader, &readScratch, frameKey)
+		} else {
+			f, err = readStreamFrameInto(reader, &readScratch)
+		}
 		if err != nil {
 			if errors.Is(err, errCorruptStreamFrame) {
 				// A protocol violation, not a transport hiccup. Closing is what

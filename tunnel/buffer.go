@@ -381,6 +381,10 @@ func (rb *reliableBuffer) copyRangeLocked(dst []byte, start int) {
 // getStreamFrame copies from the reliable ring straight into the wire frame,
 // avoiding the intermediate pooled payload and its second bulk copy.
 func (rb *reliableBuffer) getStreamFrame(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte) ([]byte, uint64, error) {
+	return rb.getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack, maxLen, scratch, 0)
+}
+
+func (rb *reliableBuffer) getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte, trailer int) ([]byte, uint64, error) {
 	rb.mu.Lock()
 	seq, length, start := rb.sliceRangeLocked(remoteAck, dispatchSeq, maxLen)
 	if length == 0 {
@@ -390,8 +394,8 @@ func (rb *reliableBuffer) getStreamFrame(remoteAck, dispatchSeq, ack uint64, max
 	// The band measures the wire object, envelope header included: with the
 	// frame layer no longer padding (padInTransport), this is the only pad a
 	// streamed frame carries and it must account for all 22 header bytes.
-	pad := padLenFor(streamEnvelopeHeader + length)
-	frame := streamFrameStorage(scratch, seq, ack, length, pad)
+	pad := padLenFor(streamEnvelopeHeader + length + trailer)
+	frame := streamFrameStorageWithTrailer(scratch, seq, ack, length, pad, trailer)
 	rb.copyRangeLocked(frame[streamEnvelopeHeader+pad:], start)
 	if !rb.pendingBeyond(seq + uint64(length)) {
 		rb.cond.Broadcast()
@@ -400,6 +404,19 @@ func (rb *reliableBuffer) getStreamFrame(remoteAck, dispatchSeq, ack uint64, max
 	_, err := rand.Read(frame[streamEnvelopeHeader : streamEnvelopeHeader+pad])
 	return frame, seq, err
 }
+
+// getAuthenticatedStreamFrame builds a reliable-buffer frame and appends its
+// directional authentication tag. The payload is MACed in place without an
+// intermediate copy; the returned buffer owns both payload and tag.
+func (rb *reliableBuffer) getAuthenticatedStreamFrame(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch, key []byte) ([]byte, uint64, error) {
+	frame, seq, err := rb.getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack, maxLen, scratch, streamFrameAuthTagSize)
+	if err != nil || len(frame) == 0 {
+		return frame, seq, err
+	}
+	frame, err = appendStreamFrameMAC(frame, key)
+	return frame, seq, err
+}
+
 func (rb *reliableBuffer) sliceRangeLocked(remoteAck uint64, dispatchSeq uint64, maxLen int) (uint64, int, int) {
 	// Discard data the peer has already acknowledged (advance the tail cursor)
 	freed := false
