@@ -157,11 +157,11 @@ func TestInOrderOOORetransmissionDoesNotDoubleCountBytes(t *testing.T) {
 	defer vc.Close()
 
 	vc.readCond.L.Lock()
-	vc.maxReadBytes = 4
+	vc.maxReadBytes = 5
 	vc.maxOOOBytes = 5
 	vc.readCond.L.Unlock()
 
-	if _, err := vc.PutReadDataContext(context.Background(), 0, []byte("full")); err != nil {
+	if _, err := vc.PutReadDataContext(context.Background(), 0, []byte("full!")); err != nil {
 		t.Fatalf("fill read buffer: %v", err)
 	}
 	if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("abc")); err != nil {
@@ -199,4 +199,3 @@ func TestInOrderOOORetransmissionDoesNotDoubleCountBytes(t *testing.T) {
 		t.Fatalf("over-budget extension changed OOO bytes to %d, want 5", got)
 	}
 }
-
