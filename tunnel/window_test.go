@@ -353,6 +353,66 @@ func TestOutOfOrderChunkLimitAndCancellation(t *testing.T) {
 	}
 }
 
+func TestOverlappingOOOChunksReconcileBudgetAndDrain(t *testing.T) {
+	vc := newMeekVirtualConn("ooo-overlap-drain", nil, nil, nil)
+	defer vc.Close()
+
+	vc.readCond.L.Lock()
+	vc.maxReadBytes = 6
+	vc.maxOOOBytes = 12
+	vc.readCond.L.Unlock()
+
+	if _, err := vc.PutReadDataContext(context.Background(), 0, []byte("full!")); err != nil {
+		t.Fatalf("fill read buffer: %v", err)
+	}
+	if _, err := vc.PutReadDataContext(context.Background(), 5, []byte("g")); err != nil {
+		t.Fatalf("complete read buffer: %v", err)
+	}
+
+	// Insert the later range first, then a range that overlaps its prefix.
+	// Once the gap closes, the earlier range wins and only the uncovered
+	// suffix of the later range remains queued.
+	if _, err := vc.PutReadDataContext(context.Background(), 8, []byte("uvwxyz")); err != nil {
+		t.Fatalf("insert later OOO range: %v", err)
+	}
+	if _, err := vc.PutReadDataContext(context.Background(), 6, []byte("ABCDEF")); err != nil {
+		t.Fatalf("insert earlier overlapping range: %v", err)
+	}
+
+	vc.readCond.L.Lock()
+	if got := vc.oooBytes; got != 12 {
+		vc.readCond.L.Unlock()
+		t.Fatalf("OOO bytes before drain = %d, want 12", got)
+	}
+	vc.readCond.L.Unlock()
+
+	buf := make([]byte, 6)
+	if n, err := vc.Read(buf); err != nil || n != 6 || string(buf) != "full!g" {
+		t.Fatalf("read prefix = %d, %q, %v; want 6, full!g", n, buf[:n], err)
+	}
+	vc.readCond.L.Lock()
+	remaining, entries := vc.oooBytes, len(vc.oooBuf)
+	vc.readCond.L.Unlock()
+	if remaining != 2 || entries != 1 {
+		t.Fatalf("partially reconciled OOO state = %d bytes / %d entries, want 2 / 1", remaining, entries)
+	}
+
+	buf = make([]byte, 6)
+	if n, err := vc.Read(buf); err != nil || n != 6 || string(buf) != "ABCDEF" {
+		t.Fatalf("read earlier range = %d, %q, %v; want 6, ABCDEF", n, buf[:n], err)
+	}
+	buf = make([]byte, 2)
+	if n, err := vc.Read(buf); err != nil || n != 2 || string(buf) != "yz" {
+		t.Fatalf("read uncovered suffix = %d, %q, %v; want 2, yz", n, buf[:n], err)
+	}
+
+	vc.readCond.L.Lock()
+	defer vc.readCond.L.Unlock()
+	if len(vc.oooBuf) != 0 || vc.oooBytes != 0 {
+		t.Fatalf("OOO cache not empty after drain: %d entries / %d bytes", len(vc.oooBuf), vc.oooBytes)
+	}
+}
+
 func TestCloseReleasesOutOfOrderReceiveBudget(t *testing.T) {
 	vc := newMeekVirtualConn("ooo-close-release", nil, nil, nil)
 	vc.readCond.L.Lock()
