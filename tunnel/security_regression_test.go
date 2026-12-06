@@ -193,6 +193,13 @@ func TestForcedStreamDialWaitsForUplinkAdmission(t *testing.T) {
 	var posts atomic.Int32
 	var probeStarted atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// This fake origin does not implement session-config negotiation.
+		// Return the protocol's explicit legacy signal immediately instead
+		// of holding the response open like a stream downlink.
+		if strings.HasSuffix(r.URL.Path, "/.well-known/session-config") {
+			http.NotFound(w, r)
+			return
+		}
 		namer := deriveHeaderNamer("forced-stream-secret", r.URL.Query().Get(saltParam))
 		if r.Header.Get(namer.name(slotDownstream)) == "1" {
 			probeStarted.CompareAndSwap(0, time.Now().UnixNano())
