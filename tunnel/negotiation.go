@@ -278,22 +278,32 @@ func sessionPadCapability(cfg *DialConfig) string {
 
 func configAsOffer(c negotiatedSessionConfig) sessionConfigOffer {
 	return sessionConfigOffer{
-		ProtocolVersion: c.ProtocolVersion, ChunkSizeBytes: c.ChunkSizeBytes,
-		WindowSizeBytes: c.WindowSizeBytes, MaxPollWorkers: c.MaxPollWorkers,
-		LongPollTimeout: c.LongPollTimeout, Modes: []string{c.Mode}, PadBody: c.PadBody,
+		ProtocolVersion: c.ProtocolVersion,
+		ChunkSizeBytes:  c.ChunkSizeBytes,
+		WindowSizeBytes: c.WindowSizeBytes,
+		MaxPollWorkers:  c.MaxPollWorkers,
+		LongPollTimeout: c.LongPollTimeout,
+		Modes:           []string{c.Mode},
+		PadBody:         c.PadBody,
 	}
 }
 
 func sessionConfigProof(psk, sessionID string, c negotiatedSessionConfig) (string, string, error) {
 	payload, err := marshalSessionOffer(configAsOffer(c))
-	if err != nil { return "", "", err }
+	if err != nil {
+		return "", "", err
+	}
 	return payload, sessionConfigMAC(psk, sessionID, payload), nil
 }
 
 func setSessionConfigConfirmation(req *http.Request, cfg *DialConfig, sessionID string, namer headerNamer) error {
-	if cfg == nil || cfg.sessionConfig == nil { return nil }
+	if cfg == nil || cfg.sessionConfig == nil {
+		return nil
+	}
 	payload, signature, err := sessionConfigProof(cfg.Password, sessionID, *cfg.sessionConfig)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	req.Header.Set(namer.name(slotSessionConfigAnswer), payload)
 	req.Header.Set(namer.name(slotSessionConfigAnswerMAC), signature)
 	return nil
@@ -301,48 +311,85 @@ func setSessionConfigConfirmation(req *http.Request, cfg *DialConfig, sessionID 
 
 func negotiateSessionConfigHTTP(ctx context.Context, client *http.Client, endpoint string, cfg *DialConfig, sessionID, targetAddr, network string, namer headerNamer) (negotiatedSessionConfig, bool, error) {
 	var zero negotiatedSessionConfig
-	if cfg == nil || cfg.Password == "" { return zero, false, fmt.Errorf("tunnel: session negotiation requires a PSK") }
+	if cfg == nil || cfg.Password == "" {
+		return zero, false, fmt.Errorf("tunnel: session negotiation requires a PSK")
+	}
 	u, err := url.Parse(endpoint)
-	if err != nil { return zero, false, err }
+	if err != nil {
+		return zero, false, err
+	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/.well-known/session-config"
 	u.RawPath = ""
 	if namer.sessionIDInURL {
-		q := u.Query(); q.Set(saltParam, sessionID); u.RawQuery = q.Encode()
+		q := u.Query()
+		q.Set(saltParam, sessionID)
+		u.RawQuery = q.Encode()
 	}
 	chunk := currentMaxSendBufSize()
-	if cfg.ChunkSizeKB > 0 { chunk = chunkSizeBytes(cfg.ChunkSizeKB) }
+	if cfg.ChunkSizeKB > 0 {
+		chunk = chunkSizeBytes(cfg.ChunkSizeKB)
+	}
 	window, err := windowBytes(cfg.WindowSizeMB)
-	if err != nil { return zero, false, err }
+	if err != nil {
+		return zero, false, err
+	}
 	workers := cfg.MaxPollWorkers
-	if workers == 0 { workers = maxPumpWorkers }
+	if workers == 0 {
+		workers = maxPumpWorkers
+	}
 	modes := []string{"stream", "poll"}
 	switch strings.ToLower(strings.TrimSpace(cfg.StreamMode)) {
-	case "poll": modes = []string{"poll"}
-	case "stream": modes = []string{"stream", "poll"}
+	case "poll":
+		modes = []string{"poll"}
+	case "stream":
+		modes = []string{"stream", "poll"}
 	}
 	offer := normalizeSessionOffer(sessionConfigOffer{
-		ProtocolVersion: offeredProtoVersion, ChunkSizeBytes: chunk,
-		WindowSizeBytes: int64(window), MaxPollWorkers: workers,
-		LongPollTimeout: longPollTimeout, Modes: modes, PadBody: true,
+		ProtocolVersion: offeredProtoVersion,
+		ChunkSizeBytes:  chunk,
+		WindowSizeBytes: int64(window),
+		MaxPollWorkers:  workers,
+		LongPollTimeout: longPollTimeout,
+		Modes:           modes,
+		PadBody:         true,
 	})
 	payload, err := marshalSessionOffer(offer)
-	if err != nil { return zero, false, err }
+	if err != nil {
+		return zero, false, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(nil))
-	if err != nil { return zero, false, err }
+	if err != nil {
+		return zero, false, err
+	}
 	req.Header.Set("User-Agent", clientUserAgent)
 	req.Header.Set(namer.name(slotProto), strconv.Itoa(offeredProtoVersion))
 	req.Header.Set(namer.name(slotTarget), targetAddr)
 	req.Header.Set(namer.name(slotNetwork), network)
-	if !namer.sessionIDInURL { req.Header.Set(namer.name(slotSessionID), sessionID) }
-	if cfg.Host != "" { req.Host = cfg.Host } else if cfg.SNI != "" { req.Host = cfg.SNI }
+	if !namer.sessionIDInURL {
+		req.Header.Set(namer.name(slotSessionID), sessionID)
+	}
+	if cfg.Host != "" {
+		req.Host = cfg.Host
+	} else if cfg.SNI != "" {
+		req.Host = cfg.SNI
+	}
 	if _, err := signRequest(req, cfg.Password, requestAuth{
-		sessionID: sessionID, network: network, target: targetAddr,
-		method: req.Method, proto: offeredProtoVersion, bodyKind: bodyKindPoll, body: nil,
-	}, namer); err != nil { return zero, false, err }
+		sessionID: sessionID,
+		network:   network,
+		target:    targetAddr,
+		method:    req.Method,
+		proto:     offeredProtoVersion,
+		bodyKind:  bodyKindPoll,
+		body:      nil,
+	}, namer); err != nil {
+		return zero, false, err
+	}
 	req.Header.Set(namer.name(slotSessionConfigAnswer), payload)
 	req.Header.Set(namer.name(slotSessionConfigAnswerMAC), sessionConfigMAC(cfg.Password, sessionID, payload))
 	resp, err := client.Do(req)
-	if err != nil { return zero, false, err }
+	if err != nil {
+		return zero, false, err
+	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
@@ -353,41 +400,63 @@ func negotiateSessionConfigHTTP(ctx context.Context, client *http.Client, endpoi
 	if resp.StatusCode != http.StatusOK {
 		return zero, false, fmt.Errorf("tunnel: session config negotiation returned HTTP %d", resp.StatusCode)
 	}
-	if answer == "" || signature == "" { return zero, false, nil }
+	if answer == "" || signature == "" {
+		return zero, false, nil
+	}
 	if !verifySessionConfigMAC(cfg.Password, sessionID, answer, signature) {
 		return zero, false, fmt.Errorf("tunnel: session config answer authentication failed")
 	}
 	serverOffer, err := unmarshalSessionOffer(answer)
-	if err != nil { return zero, false, fmt.Errorf("tunnel: invalid session config answer: %w", err) }
+	if err != nil {
+		return zero, false, fmt.Errorf("tunnel: invalid session config answer: %w", err)
+	}
 	negotiated, err := negotiateSessionConfig(offer, serverOffer)
-	if err != nil { return zero, false, fmt.Errorf("tunnel: invalid negotiated session config: %w", err) }
+	if err != nil {
+		return zero, false, fmt.Errorf("tunnel: invalid negotiated session config: %w", err)
+	}
 	return negotiated, true, nil
 }
 
 func (st *serverState) handleSessionConfigNegotiation(w http.ResponseWriter, r *http.Request, sessionID string, cred requestCred, namer headerNamer) {
 	if cred.key == "" || cred.proto < offeredProtoVersion || !cred.signed() {
-		nginxError(w, http.StatusProxyAuthRequired); return
+		nginxError(w, http.StatusProxyAuthRequired)
+		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1))
-	if err != nil || len(body) != 0 { nginxError(w, http.StatusBadRequest); return }
+	if err != nil || len(body) != 0 {
+		nginxError(w, http.StatusBadRequest)
+		return
+	}
 	digest := sha256.Sum256(body)
 	if !bodyMACMatches(cred.key, cred.nonce, &digest, r.Header.Get(namer.name(slotAuthBodyMAC))) {
-		nginxError(w, http.StatusBadRequest); return
+		nginxError(w, http.StatusBadRequest)
+		return
 	}
 	payload := r.Header.Get(namer.name(slotSessionConfigAnswer))
 	signature := r.Header.Get(namer.name(slotSessionConfigAnswerMAC))
 	if payload == "" || !verifySessionConfigMAC(cred.key, sessionID, payload, signature) {
-		nginxError(w, http.StatusBadRequest); return
+		nginxError(w, http.StatusBadRequest)
+		return
 	}
 	clientOffer, err := unmarshalSessionOffer(payload)
-	if err != nil { nginxError(w, http.StatusBadRequest); return }
+	if err != nil {
+		nginxError(w, http.StatusBadRequest)
+		return
+	}
 	config, err := negotiateSessionConfig(clientOffer, st.serverSessionOffer())
-	if err != nil { nginxError(w, http.StatusBadRequest); return }
+	if err != nil {
+		nginxError(w, http.StatusBadRequest)
+		return
+	}
 	if !st.rememberPendingSessionConfig(sessionID, config) {
-		nginxError(w, http.StatusServiceUnavailable); return
+		nginxError(w, http.StatusServiceUnavailable)
+		return
 	}
 	answer, err := marshalSessionOffer(configAsOffer(config))
-	if err != nil { nginxError(w, http.StatusInternalServerError); return }
+	if err != nil {
+		nginxError(w, http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set(namer.name(slotSessionConfigAnswer), answer)
 	w.Header().Set(namer.name(slotSessionConfigAnswerMAC), sessionConfigMAC(cred.key, sessionID, answer))
 	w.WriteHeader(http.StatusOK)
@@ -400,16 +469,22 @@ func (st *serverState) confirmSessionConfig(sessionID string, r *http.Request, c
 		st.sessionsMu.RLock()
 		_, pending := st.pendingSessionConfigs[sessionID]
 		st.sessionsMu.RUnlock()
-		if pending { return http.StatusBadRequest }
+		if pending {
+			return http.StatusBadRequest
+		}
 		return 0
 	}
 	if payload == "" || cred.key == "" || !verifySessionConfigMAC(cred.key, sessionID, payload, signature) {
 		return http.StatusBadRequest
 	}
 	offer, err := unmarshalSessionOffer(payload)
-	if err != nil { return http.StatusBadRequest }
+	if err != nil {
+		return http.StatusBadRequest
+	}
 	config, err := negotiateSessionConfig(offer, offer)
-	if err != nil { return http.StatusBadRequest }
+	if err != nil {
+		return http.StatusBadRequest
+	}
 	st.sessionsMu.Lock()
 	defer st.sessionsMu.Unlock()
 	if pending, ok := st.pendingSessionConfigs[sessionID]; ok {
