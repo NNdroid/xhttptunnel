@@ -570,24 +570,52 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 			}
 			namer, cred, ok := st.authorize(r, token, sessionID)
 			if !ok {
-				// Keep diagnostics useful without exposing the session salt,
-				// nonce, PSK, derived header names, or signature values.
-				diagnosticNamer := deriveHeaderNamer(token, sessionID)
-				protoValue := r.Header.Get(diagnosticNamer.name(slotProto))
-				proto, protoErr := strconv.Atoi(protoValue)
+				// Inspect every configured key independently: rotation accepts
+				// one derived-name namespace per PSK, never a namespace derived
+				// from the comma-joined configuration string.
+				candidateKeys, candidatesWithProto, candidatesWithNonce := 0, 0, 0
+				candidatesWithMAC, candidatesWithValidNonce := 0, 0
+				for _, key := range splitTokens(token) {
+					if key == "" {
+						continue
+					}
+					candidateKeys++
+					candidate := deriveHeaderNamer(key, sessionID)
+					protoValue := r.Header.Get(candidate.name(slotProto))
+					if protoValue != "" {
+						candidatesWithProto++
+					}
+					nonce := r.Header.Get(candidate.name(slotAuthNonce))
+					if nonce != "" {
+						candidatesWithNonce++
+					}
+					if validAuthNonce(nonce) {
+						candidatesWithValidNonce++
+					}
+					if r.Header.Get(candidate.name(slotAuthMAC)) != "" {
+						candidatesWithMAC++
+					}
+				}
 				logger.Warn("session config request authentication rejected",
 					zap.Bool("has_url_session_salt", r.URL.Query().Get(saltParam) != ""),
-					zap.Bool("has_protocol", protoValue != ""),
-					zap.Int("protocol", proto),
-					zap.Bool("valid_protocol", protoErr == nil),
-					zap.Bool("has_nonce", r.Header.Get(diagnosticNamer.name(slotAuthNonce)) != ""),
-					zap.Bool("valid_nonce", validAuthNonce(r.Header.Get(diagnosticNamer.name(slotAuthNonce)))),
-					zap.Bool("has_signature", r.Header.Get(diagnosticNamer.name(slotAuthMAC)) != ""),
-					zap.Bool("has_target", r.Header.Get(diagnosticNamer.name(slotTarget)) != ""),
-					zap.Bool("has_network", r.Header.Get(diagnosticNamer.name(slotNetwork)) != ""),
+					zap.Int("candidate_keys", candidateKeys),
+					zap.Int("candidates_with_protocol", candidatesWithProto),
+					zap.Int("candidates_with_nonce", candidatesWithNonce),
+					zap.Int("candidates_with_valid_nonce", candidatesWithValidNonce),
+					zap.Int("candidates_with_signature", candidatesWithMAC),
 					zap.String("method", r.Method),
 				)
 				st.events.emit(AuthRejected{Remote: r.RemoteAddr, Path: r.URL.Path})
+				nginxError(w, http.StatusProxyAuthRequired)
+				return
+			}
+			if cred.proto < offeredProtoVersion || !cred.signed() {
+				logger.Warn("session config request rejected after authentication",
+					zap.Bool("has_key", cred.key != ""),
+					zap.Int("protocol", cred.proto),
+					zap.Bool("signed", cred.signed()),
+					zap.Int("minimum_protocol", offeredProtoVersion),
+				)
 				nginxError(w, http.StatusProxyAuthRequired)
 				return
 			}
