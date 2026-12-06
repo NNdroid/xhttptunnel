@@ -191,7 +191,12 @@ func TestPutReadDataContextExtendsSameStartChunk(t *testing.T) {
 
 func TestForcedStreamDialWaitsForUplinkAdmission(t *testing.T) {
 	var posts atomic.Int32
+	var probeStarted atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		namer := deriveHeaderNamer("forced-stream-secret", r.URL.Query().Get(saltParam))
+		if r.Header.Get(namer.name(slotDownstream)) == "1" {
+			probeStarted.CompareAndSwap(0, time.Now().UnixNano())
+		}
 		if r.Header.Get("Content-Type") == streamContentType {
 			posts.Add(1)
 			// HTTP/1.1 normally waits for the request body to finish before
@@ -216,7 +221,6 @@ func TestForcedStreamDialWaitsForUplinkAdmission(t *testing.T) {
 		// header under its per-session derived names; the fake origin must
 		// echo under the same derivation. The salt rides the URL exactly as
 		// it does on the wire.
-		namer := deriveHeaderNamer("forced-stream-secret", r.URL.Query().Get(saltParam))
 		w.Header().Set(namer.name(slotDownstreamAccepted), "1")
 		w.Header().Set(namer.name(slotStreamUplinkSync), "1")
 		w.Header().Set("X-Stream-Frame-Auth", "hmac-sha256-128-v1")
@@ -242,7 +246,6 @@ func TestForcedStreamDialWaitsForUplinkAdmission(t *testing.T) {
 	defer hub.close()
 	ctx, cancel := context.WithTimeout(context.Background(), streamProbeMinWindow+2*time.Second)
 	defer cancel()
-	start := time.Now()
 	conn, err := DialXHTTP(ctx, serverURL, &DialConfig{
 		Password: "forced-stream-secret", Path: "/", ALPN: "h1", StreamMode: "stream", events: hub,
 	}, "target.invalid:1", "tcp")
@@ -255,8 +258,12 @@ func TestForcedStreamDialWaitsForUplinkAdmission(t *testing.T) {
 	if posts.Load() != 1 {
 		t.Fatalf("companion upload attempts = %d, want 1", posts.Load())
 	}
-	if elapsed := time.Since(start); elapsed > streamProbeMinWindow+500*time.Millisecond {
-		t.Fatalf("upload rejection exceeded the bounded negotiation window: %v", elapsed)
+	probeAt := probeStarted.Load()
+	if probeAt == 0 {
+		t.Fatal("stream downlink probe never reached the origin")
+	}
+	if elapsed := time.Since(time.Unix(0, probeAt)); elapsed > streamProbeMinWindow+500*time.Millisecond {
+		t.Fatalf("upload rejection exceeded the bounded stream probe window: %v", elapsed)
 	}
 	time.Sleep(20 * time.Millisecond) // allow asynchronous event delivery
 	if established.Load() != 0 {
