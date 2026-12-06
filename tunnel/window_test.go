@@ -57,7 +57,7 @@ func TestServerBufferBudgetReleasedOnClose(t *testing.T) {
 	window := 16
 	clientWindow := window // reserve enough for exactly one negotiated session
 	reservation := bufferReservation(clientWindow << 20)
-	budgetMB := int((bufferReservation(window << 20) + (1 << 20) - 1) >> 20)
+	budgetMB := int((bufferReservation(window<<20) + (1 << 20) - 1) >> 20)
 	s, u, dial := newHardenedServer(t, ctx, ServerConfig{
 		WindowSizeMB: window, BufferBudgetMB: budgetMB,
 		Handler: func(c *XHTTPConn) { defer c.Close(); _, _ = io.Copy(c, c) },
