@@ -303,7 +303,6 @@ func TestOutOfOrderOOORetransmissionAccountingAndDrain(t *testing.T) {
 	}
 }
 
-
 func TestOutOfOrderChunkLimitAndCancellation(t *testing.T) {
 	vc := newMeekVirtualConn("ooo-chunk-limit", nil, nil, nil)
 	defer vc.Close()
