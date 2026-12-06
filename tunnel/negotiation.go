@@ -319,11 +319,12 @@ func negotiateSessionConfigHTTP(ctx context.Context, client *http.Client, endpoi
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/.well-known/session-config"
 	u.RawPath = ""
+	q := u.Query()
+	q.Set("t", strconv.FormatInt(time.Now().UnixNano(), 36))
 	if namer.sessionIDInURL {
-		q := u.Query()
 		q.Set(saltParam, sessionID)
-		u.RawQuery = q.Encode()
 	}
+	u.RawQuery = q.Encode()
 	chunk := currentMaxSendBufSize()
 	if cfg.ChunkSizeKB > 0 {
 		chunk = chunkSizeBytes(cfg.ChunkSizeKB)
@@ -360,27 +361,7 @@ func negotiateSessionConfigHTTP(ctx context.Context, client *http.Client, endpoi
 	if err != nil {
 		return zero, false, err
 	}
-	req.Header.Set("User-Agent", clientUserAgent)
-	req.Header.Set(namer.name(slotProto), strconv.Itoa(offeredProtoVersion))
-	req.Header.Set(namer.name(slotTarget), targetAddr)
-	req.Header.Set(namer.name(slotNetwork), network)
-	if !namer.sessionIDInURL {
-		req.Header.Set(namer.name(slotSessionID), sessionID)
-	}
-	if cfg.Host != "" {
-		req.Host = cfg.Host
-	} else if cfg.SNI != "" {
-		req.Host = cfg.SNI
-	}
-	if _, err := signRequest(req, cfg.Password, requestAuth{
-		sessionID: sessionID,
-		network:   network,
-		target:    targetAddr,
-		method:    req.Method,
-		proto:     offeredProtoVersion,
-		bodyKind:  bodyKindPoll,
-		body:      nil,
-	}, namer); err != nil {
+	if err := applyStreamRequestHeaders(req, cfg, targetAddr, network, sessionID, "", nil, 0, namer); err != nil {
 		return zero, false, err
 	}
 	req.Header.Set(namer.name(slotSessionConfigAnswer), payload)
