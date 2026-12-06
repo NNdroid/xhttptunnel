@@ -350,8 +350,7 @@ func (n headerNamer) sessionIDName() string {
 func responseOnlySlot(slot headerSlot) bool {
 	switch slot {
 	case slotAuthRespMAC, slotPollTimeout, slotDownstreamAccepted,
-		slotStreamUplinkSync, slotSessionCreated, slotSessionConfigAnswer,
-		slotSessionConfigAnswerMAC:
+		slotStreamUplinkSync, slotSessionCreated:
 		return true
 	}
 	return false
