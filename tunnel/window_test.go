@@ -248,6 +248,17 @@ func TestOutOfOrderOOORetransmissionAccountingAndDrain(t *testing.T) {
 	if got, payload := oooState(); got != 3 || payload != "abc" {
 		t.Fatalf("initial OOO state = %d bytes, %q; want 3, abc", got, payload)
 	}
+	// A growth that exceeds the remaining budget must leave the original
+	// entry intact. A later, smaller retransmission that fits must still be
+	// accepted rather than being blocked by stale accounting.
+	put(6, "abc123")
+	if got, payload := oooState(); got != 3 || payload != "abc" {
+		t.Fatalf("rejected extension changed OOO state = %d bytes, %q; want 3, abc", got, payload)
+	}
+	put(6, "abc12")
+	if got, payload := oooState(); got != 5 || payload != "abc12" {
+		t.Fatalf("smaller retry extension state = %d bytes, %q; want 5, abc12", got, payload)
+	}
 	for i := 0; i < 10; i++ {
 		put(6, "abc")
 	}
@@ -269,7 +280,7 @@ func TestOutOfOrderOOORetransmissionAccountingAndDrain(t *testing.T) {
 	// Only the newly appended suffix consumes additional budget.
 	put(6, "xyz12")
 	if got, payload := oooState(); got != 5 || payload != "xyz12" {
-		t.Fatalf("extended OOO state = %d bytes, %q; want 5, xyz12", got, payload)
+		t.Fatalf("same-length OOO replacement state = %d bytes, %q; want 5, xyz12", got, payload)
 	}
 	put(6, "xyz123") // over budget: preserve the existing bounded prefix.
 	if got, payload := oooState(); got != 5 || payload != "xyz12" {
