@@ -57,7 +57,7 @@ func TestServerBufferBudgetReleasedOnClose(t *testing.T) {
 	window := 16
 	clientWindow := 1 // negotiated window is the smaller peer offer
 	reservation := bufferReservation(clientWindow << 20)
-	budgetMB := int((reservation + (1 << 20) - 1) >> 20)
+	budgetMB := int((bufferReservation(window<<20) + (1<<20) - 1) >> 20)
 	s, u, dial := newHardenedServer(t, ctx, ServerConfig{
 		WindowSizeMB: window, BufferBudgetMB: budgetMB,
 		Handler: func(c *XHTTPConn) { defer c.Close(); _, _ = io.Copy(c, c) },

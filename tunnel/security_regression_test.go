@@ -194,6 +194,13 @@ func TestForcedStreamDialWaitsForUplinkAdmission(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Content-Type") == streamContentType {
 			posts.Add(1)
+			// HTTP/1.1 normally waits for the request body to finish before
+			// exposing a response. A stream upload is intentionally open-ended,
+			// so the fake origin must opt into full duplex to model an immediate
+			// admission rejection (as the production handler does).
+			if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+				t.Errorf("enable full duplex: %v", err)
+			}
 			http.Error(w, "busy", http.StatusTooManyRequests)
 			return
 		}
