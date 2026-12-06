@@ -215,7 +215,6 @@ func TestInOrderOOORetransmissionDoesNotDoubleCountBytes(t *testing.T) {
 	}
 }
 
-
 func TestOutOfOrderOOORetransmissionAccountingAndDrain(t *testing.T) {
 	vc := newMeekVirtualConn("ooo-out-of-order-retransmit", nil, nil, nil)
 	defer vc.Close()
