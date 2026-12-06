@@ -157,7 +157,7 @@ func TestInOrderOOORetransmissionDoesNotDoubleCountBytes(t *testing.T) {
 	defer vc.Close()
 
 	vc.readCond.L.Lock()
-	vc.maxReadBytes = 5
+	vc.maxReadBytes = 6
 	vc.maxOOOBytes = 5
 	vc.readCond.L.Unlock()
 
