@@ -55,14 +55,15 @@ func TestServerBufferBudgetReleasedOnClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	window := 16
-	reservation := bufferReservation(window << 20)
+	clientWindow := 1 // negotiated window is the smaller peer offer
+	reservation := bufferReservation(clientWindow << 20)
 	budgetMB := int((reservation + (1 << 20) - 1) >> 20)
 	s, u, dial := newHardenedServer(t, ctx, ServerConfig{
 		WindowSizeMB: window, BufferBudgetMB: budgetMB,
 		Handler: func(c *XHTTPConn) { defer c.Close(); _, _ = io.Copy(c, c) },
 	})
 	defer s.Close()
-	dial.WindowSizeMB = 1 // peer windows need not match
+	dial.WindowSizeMB = clientWindow // server must reserve the negotiated peer window
 	c1, err := DialXHTTP(ctx, u, dial, "x:1", "tcp")
 	if err != nil {
 		t.Fatal(err)
