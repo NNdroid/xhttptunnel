@@ -266,7 +266,6 @@ func (c *meekVirtualConn) sessionPollWorkers(fallback int) int {
 	return fallback
 }
 
-
 const sessionConfigNegotiationTimeout = 5 * time.Second
 
 func sessionPadCapability(cfg *DialConfig) string {
