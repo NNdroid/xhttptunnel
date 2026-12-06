@@ -164,38 +164,53 @@ func TestInOrderOOORetransmissionDoesNotDoubleCountBytes(t *testing.T) {
 	if _, err := vc.PutReadDataContext(context.Background(), 0, []byte("full!")); err != nil {
 		t.Fatalf("fill read buffer: %v", err)
 	}
-	if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("abc")); err != nil {
+	if _, err := vc.PutReadDataContext(context.Background(), 5, []byte("abc")); err != nil {
 		t.Fatalf("cache in-order chunk: %v", err)
 	}
-	if got := vc.oooBytes; got != 3 {
+	vc.readCond.L.Lock()
+	got := vc.oooBytes
+	vc.readCond.L.Unlock()
+	if got != 3 {
 		t.Fatalf("initial OOO bytes = %d, want 3", got)
 	}
 
 	for i := 0; i < 10; i++ {
-		if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("abc")); err != nil {
+		if _, err := vc.PutReadDataContext(context.Background(), 5, []byte("abc")); err != nil {
 			t.Fatalf("duplicate %d: %v", i, err)
 		}
 	}
-	if got := vc.oooBytes; got != 3 {
+	vc.readCond.L.Lock()
+	got = vc.oooBytes
+	vc.readCond.L.Unlock()
+	if got != 3 {
 		t.Fatalf("duplicate retransmissions inflated OOO bytes to %d, want 3", got)
 	}
 
-	if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("abcde")); err != nil {
+	if _, err := vc.PutReadDataContext(context.Background(), 5, []byte("abcde")); err != nil {
 		t.Fatalf("extend cached chunk: %v", err)
 	}
-	if got := vc.oooBytes; got != 5 {
+	vc.readCond.L.Lock()
+	got = vc.oooBytes
+	vc.readCond.L.Unlock()
+	if got != 5 {
 		t.Fatalf("extended OOO bytes = %d, want 5", got)
 	}
-	if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("abcde")); err != nil {
+	if _, err := vc.PutReadDataContext(context.Background(), 5, []byte("abcde")); err != nil {
 		t.Fatalf("repeat extended chunk: %v", err)
 	}
-	if got := vc.oooBytes; got != 5 {
+	vc.readCond.L.Lock()
+	got = vc.oooBytes
+	vc.readCond.L.Unlock()
+	if got != 5 {
 		t.Fatalf("repeated extended chunk inflated OOO bytes to %d, want 5", got)
 	}
-	if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("abcdef")); err != nil {
+	if _, err := vc.PutReadDataContext(context.Background(), 5, []byte("abcdef")); err != nil {
 		t.Fatalf("over-budget extension: %v", err)
 	}
-	if got := vc.oooBytes; got != 5 {
+	vc.readCond.L.Lock()
+	got = vc.oooBytes
+	vc.readCond.L.Unlock()
+	if got != 5 {
 		t.Fatalf("over-budget extension changed OOO bytes to %d, want 5", got)
 	}
 }
