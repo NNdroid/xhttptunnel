@@ -83,7 +83,10 @@ func newWireProxy(t *testing.T, originURL *url.URL) *wireProxy {
 		if reqEdit != nil {
 			body = reqEdit(body)
 		}
-		if reqHeaderEdit != nil {
+		// The setup exchange must remain intact: these tests exercise
+		// tampering of established data requests, not denial of the initial
+		// authenticated session-config handshake.
+		if reqHeaderEdit != nil && !strings.HasSuffix(r.URL.Path, "/.well-known/session-config") {
 			reqHeaderEdit(r.Header, r)
 		}
 

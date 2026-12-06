@@ -184,3 +184,71 @@ func TestValidateSessionOfferRejectsDuplicateModesAndSubsecondTimeout(t *testing
 		t.Fatal("sub-second long-poll timeout must be rejected")
 	}
 }
+
+// A reconnect reuses the original authenticated config confirmation. The
+// server may have lost both its active session and the pending offer after a
+// kick/restart, so it must revalidate the signed result against current limits
+// and restore the pending config rather than rejecting every subsequent poll.
+func TestConfirmSessionConfigRestoresAfterSessionRecreation(t *testing.T) {
+	st := newServerState(8)
+	defer st.stop()
+	serverOffer := st.serverSessionOffer()
+	config, err := negotiateSessionConfig(serverOffer, serverOffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "recreated-session"
+	const psk = "reconnect-psk"
+	payload, signature, err := sessionConfigProof(psk, sessionID, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	namer := deriveHeaderNamer(psk, sessionID)
+	req := httptest.NewRequest(http.MethodPost, "http://example.test/stream?"+saltParam+"="+sessionID, nil)
+	req.Header.Set(namer.name(slotSessionConfigAnswer), payload)
+	req.Header.Set(namer.name(slotSessionConfigAnswerMAC), signature)
+	cred := requestCred{key: psk, proto: offeredProtoVersion}
+
+	if status := st.confirmSessionConfig(sessionID, req, cred, namer); status != 0 {
+		t.Fatalf("initial confirmation status = %d", status)
+	}
+	st.sessionsMu.Lock()
+	delete(st.pendingSessionConfigs, sessionID) // consumed by initial session admission
+	st.sessionsMu.Unlock()
+
+	if status := st.confirmSessionConfig(sessionID, req, cred, namer); status != 0 {
+		t.Fatalf("reconfirmation after session loss status = %d, want 0", status)
+	}
+	st.sessionsMu.RLock()
+	pending, ok := st.pendingSessionConfigs[sessionID]
+	st.sessionsMu.RUnlock()
+	if !ok || !pending.confirmed || pending.config != config {
+		t.Fatalf("restored pending config = %+v, exists=%v", pending, ok)
+	}
+}
+
+func TestConfirmSessionConfigRejectsResultOutsideCurrentServerLimits(t *testing.T) {
+	st := newServerState(8)
+	defer st.stop()
+	const sessionID = "incompatible-session"
+	const psk = "reconnect-psk"
+	// This is internally valid, but deliberately exceeds the server's actual
+	// chunk/window/worker offer and therefore cannot be re-admitted.
+	clientOffer := offer(900, 64, maxPollWorkersLimit, 60*time.Second, "poll")
+	config, err := negotiateSessionConfig(clientOffer, clientOffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, signature, err := sessionConfigProof(psk, sessionID, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	namer := deriveHeaderNamer(psk, sessionID)
+	req := httptest.NewRequest(http.MethodPost, "http://example.test/stream?"+saltParam+"="+sessionID, nil)
+	req.Header.Set(namer.name(slotSessionConfigAnswer), payload)
+	req.Header.Set(namer.name(slotSessionConfigAnswerMAC), signature)
+	cred := requestCred{key: psk, proto: offeredProtoVersion}
+	if status := st.confirmSessionConfig(sessionID, req, cred, namer); status != http.StatusBadRequest {
+		t.Fatalf("incompatible confirmation status = %d, want %d", status, http.StatusBadRequest)
+	}
+}

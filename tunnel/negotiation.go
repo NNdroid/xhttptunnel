@@ -471,16 +471,39 @@ func (st *serverState) confirmSessionConfig(sessionID string, r *http.Request, c
 	st.sessionsMu.Lock()
 	defer st.sessionsMu.Unlock()
 	if pending, ok := st.pendingSessionConfigs[sessionID]; ok {
-		if !pending.expiresAt.After(time.Now()) || pending.config != config {
-			delete(st.pendingSessionConfigs, sessionID)
-			return http.StatusBadRequest
+		if pending.expiresAt.After(time.Now()) {
+			if pending.config != config {
+				return http.StatusBadRequest
+			}
+			pending.confirmed = true
+			st.pendingSessionConfigs[sessionID] = pending
+			return 0
 		}
-		pending.confirmed = true
-		st.pendingSessionConfigs[sessionID] = pending
-		return 0
+		delete(st.pendingSessionConfigs, sessionID)
 	}
 	if current := st.sessions[sessionID]; current != nil && current.hasSessionConfig && current.sessionConfig == config {
 		return 0
 	}
-	return http.StatusBadRequest
+
+	// A client keeps the authenticated confirmation on reconnect requests.
+	// After Kick, process restart, or pending-state expiry, neither the active
+	// session nor the original offer remains in memory. Re-admit the signed
+	// negotiated result only if it is still exactly what this server would
+	// negotiate; this preserves the fail-closed limit agreement without
+	// making a valid client permanently unable to recreate its session.
+	serverConfig, err := negotiateSessionConfig(offer, st.serverSessionOffer())
+	if err != nil || serverConfig != config {
+		return http.StatusBadRequest
+	}
+	limit := st.maxSessions * 2
+	if limit < 1 {
+		limit = 1
+	}
+	if len(st.pendingSessionConfigs) >= limit {
+		return http.StatusServiceUnavailable
+	}
+	st.pendingSessionConfigs[sessionID] = pendingSessionConfig{
+		config: config, expiresAt: time.Now().Add(sessionConfigPendingTTL), confirmed: true,
+	}
+	return 0
 }
