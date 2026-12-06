@@ -214,3 +214,110 @@ func TestInOrderOOORetransmissionDoesNotDoubleCountBytes(t *testing.T) {
 		t.Fatalf("over-budget extension changed OOO bytes to %d, want 5", got)
 	}
 }
+
+
+func TestOutOfOrderOOORetransmissionAccountingAndDrain(t *testing.T) {
+	vc := newMeekVirtualConn("ooo-out-of-order-retransmit", nil, nil, nil)
+	defer vc.Close()
+
+	vc.readCond.L.Lock()
+	vc.maxReadBytes = 6
+	vc.maxOOOBytes = 5
+	vc.readCond.L.Unlock()
+
+	if _, err := vc.PutReadDataContext(context.Background(), 0, []byte("full!")); err != nil {
+		t.Fatalf("fill read buffer: %v", err)
+	}
+	put := func(seq uint64, payload string) {
+		t.Helper()
+		if _, err := vc.PutReadDataContext(context.Background(), seq, []byte(payload)); err != nil {
+			t.Fatalf("PutReadDataContext(%d, %q): %v", seq, payload, err)
+		}
+	}
+	oooState := func() (int, string) {
+		t.Helper()
+		vc.readCond.L.Lock()
+		defer vc.readCond.L.Unlock()
+		var payload string
+		for _, data := range vc.oooBuf {
+			payload = string(data)
+		}
+		return vc.oooBytes, payload
+	}
+
+	put(6, "abc")
+	if got, payload := oooState(); got != 3 || payload != "abc" {
+		t.Fatalf("initial OOO state = %d bytes, %q; want 3, abc", got, payload)
+	}
+	for i := 0; i < 10; i++ {
+		put(6, "abc")
+	}
+	if got, _ := oooState(); got != 3 {
+		t.Fatalf("duplicate OOO retransmissions inflated accounting to %d, want 3", got)
+	}
+
+	// A same-length conflicting retransmission replaces the cached bytes,
+	// without changing the amount of reserved OOO capacity.
+	put(6, "xyz")
+	if got, payload := oooState(); got != 3 || payload != "xyz" {
+		t.Fatalf("same-length replacement state = %d bytes, %q; want 3, xyz", got, payload)
+	}
+	// A shorter retransmission must not truncate the already cached chunk.
+	put(6, "x")
+	if got, payload := oooState(); got != 3 || payload != "xyz" {
+		t.Fatalf("short retransmission changed cached state = %d bytes, %q", got, payload)
+	}
+	// Only the newly appended suffix consumes additional budget.
+	put(6, "xyz12")
+	if got, payload := oooState(); got != 5 || payload != "xyz12" {
+		t.Fatalf("extended OOO state = %d bytes, %q; want 5, xyz12", got, payload)
+	}
+	put(6, "xyz123") // over budget: preserve the existing bounded prefix.
+	if got, payload := oooState(); got != 5 || payload != "xyz12" {
+		t.Fatalf("over-budget extension changed OOO state = %d bytes, %q", got, payload)
+	}
+
+	// Close the gap. The OOO chunk cannot drain until the reader frees space.
+	put(5, "g")
+	buf := make([]byte, 6)
+	if n, err := vc.Read(buf); err != nil || n != 6 || string(buf) != "full!g" {
+		t.Fatalf("read in-order prefix = %d, %q, %v; want 6, full!g", n, buf[:n], err)
+	}
+	if got, payload := oooState(); got != 0 || payload != "" {
+		t.Fatalf("drained OOO state = %d bytes, %q; want empty", got, payload)
+	}
+	buf = make([]byte, 5)
+	if n, err := vc.Read(buf); err != nil || n != 5 || string(buf) != "xyz12" {
+		t.Fatalf("read drained OOO payload = %d, %q, %v; want 5, xyz12", n, buf[:n], err)
+	}
+}
+
+func TestCloseReleasesOutOfOrderReceiveBudget(t *testing.T) {
+	vc := newMeekVirtualConn("ooo-close-release", nil, nil, nil)
+	vc.readCond.L.Lock()
+	vc.maxReadBytes = 6
+	vc.maxOOOBytes = 5
+	vc.readCond.L.Unlock()
+
+	if _, err := vc.PutReadDataContext(context.Background(), 0, []byte("full!")); err != nil {
+		t.Fatalf("fill read buffer: %v", err)
+	}
+	if _, err := vc.PutReadDataContext(context.Background(), 6, []byte("abc")); err != nil {
+		t.Fatalf("cache OOO chunk: %v", err)
+	}
+	vc.readCond.L.Lock()
+	before := vc.oooBytes
+	vc.readCond.L.Unlock()
+	if before != 3 {
+		t.Fatalf("OOO bytes before close = %d, want 3", before)
+	}
+
+	if err := vc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	vc.readCond.L.Lock()
+	defer vc.readCond.L.Unlock()
+	if len(vc.oooBuf) != 0 || vc.oooBytes != 0 || vc.oooMinValid {
+		t.Fatalf("OOO state survived close: entries=%d bytes=%d minValid=%v", len(vc.oooBuf), vc.oooBytes, vc.oooMinValid)
+	}
+}
