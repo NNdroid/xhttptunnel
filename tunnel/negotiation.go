@@ -321,9 +321,9 @@ func negotiateSessionConfigHTTP(ctx context.Context, client *http.Client, endpoi
 	u.RawPath = ""
 	q := u.Query()
 	q.Set("t", strconv.FormatInt(time.Now().UnixNano(), 36))
-	if namer.sessionIDInURL {
-		q.Set(saltParam, sessionID)
-	}
+	// Strict-mode authorization resolves the session before it can derive
+	// header names, so the session ID must always be present in the URL salt.
+	q.Set(saltParam, sessionID)
 	u.RawQuery = q.Encode()
 	chunk := currentMaxSendBufSize()
 	if cfg.ChunkSizeKB > 0 {
