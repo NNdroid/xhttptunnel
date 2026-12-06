@@ -1009,7 +1009,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 	}
 	if negotiated, supported, nerr := negotiateSessionConfigHTTP(ctx, &http.Client{
 		Transport: rt, Timeout: sessionConfigNegotiationTimeout + time.Second,
-	}, reqURL, negotiationCfg, sessionID, namer); nerr != nil {
+	}, reqURL, negotiationCfg, sessionID, targetAddr, network, namer); nerr != nil {
 		return nil, nerr
 	} else if supported {
 		dialCopy := *cfg

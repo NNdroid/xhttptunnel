@@ -158,8 +158,6 @@ var responseOnlyHeaders = []string{
 	DownstreamAcceptedHeader,
 	StreamUplinkSyncHeader,
 	SessionCreatedHeader,
-	SessionConfigAnswerHeader,
-	SessionConfigAnswerMACHeader,
 }
 
 // headerSlot identifies one protocol header position. The slot number is the
