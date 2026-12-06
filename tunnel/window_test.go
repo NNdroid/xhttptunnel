@@ -151,6 +151,7 @@ func TestBufferReservationScalesWithReceiveWindow(t *testing.T) {
 		t.Fatalf("64 MiB window reservation %d did not exceed 8 MiB reservation %d", got, base)
 	}
 }
+
 func TestInOrderOOORetransmissionDoesNotDoubleCountBytes(t *testing.T) {
 	vc := newMeekVirtualConn("ooo-in-order-retransmit", nil, nil, nil)
 	defer vc.Close()
