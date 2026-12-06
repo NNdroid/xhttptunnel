@@ -248,6 +248,13 @@ func TestOutOfOrderOOORetransmissionAccountingAndDrain(t *testing.T) {
 	if got, payload := oooState(); got != 3 || payload != "abc" {
 		t.Fatalf("initial OOO state = %d bytes, %q; want 3, abc", got, payload)
 	}
+	for i := 0; i < 10; i++ {
+		put(6, "abc")
+	}
+	if got, _ := oooState(); got != 3 {
+		t.Fatalf("duplicate OOO retransmissions inflated accounting to %d, want 3", got)
+	}
+
 	// A growth that exceeds the remaining budget must leave the original
 	// entry intact. A later, smaller retransmission that fits must still be
 	// accepted rather than being blocked by stale accounting.
@@ -259,28 +266,22 @@ func TestOutOfOrderOOORetransmissionAccountingAndDrain(t *testing.T) {
 	if got, payload := oooState(); got != 5 || payload != "abc12" {
 		t.Fatalf("smaller retry extension state = %d bytes, %q; want 5, abc12", got, payload)
 	}
-	for i := 0; i < 10; i++ {
-		put(6, "abc")
-	}
-	if got, _ := oooState(); got != 3 {
-		t.Fatalf("duplicate OOO retransmissions inflated accounting to %d, want 3", got)
-	}
 
 	// A same-length conflicting retransmission replaces the cached bytes,
 	// without changing the amount of reserved OOO capacity.
-	put(6, "xyz")
-	if got, payload := oooState(); got != 3 || payload != "xyz" {
-		t.Fatalf("same-length replacement state = %d bytes, %q; want 3, xyz", got, payload)
+	put(6, "xyz12")
+	if got, payload := oooState(); got != 5 || payload != "xyz12" {
+		t.Fatalf("same-length replacement state = %d bytes, %q; want 5, xyz12", got, payload)
 	}
 	// A shorter retransmission must not truncate the already cached chunk.
 	put(6, "x")
-	if got, payload := oooState(); got != 3 || payload != "xyz" {
+	if got, payload := oooState(); got != 5 || payload != "xyz12" {
 		t.Fatalf("short retransmission changed cached state = %d bytes, %q", got, payload)
 	}
-	// Only the newly appended suffix consumes additional budget.
+	// A repeated full-length retransmission does not reserve bytes again.
 	put(6, "xyz12")
 	if got, payload := oooState(); got != 5 || payload != "xyz12" {
-		t.Fatalf("same-length OOO replacement state = %d bytes, %q; want 5, xyz12", got, payload)
+		t.Fatalf("repeated full-length retransmission changed state = %d bytes, %q", got, payload)
 	}
 	put(6, "xyz123") // over budget: preserve the existing bounded prefix.
 	if got, payload := oooState(); got != 5 || payload != "xyz12" {
