@@ -29,13 +29,6 @@ func benchTunnelThroughCDNWeakNetwork(b *testing.B, delay, jitter time.Duration,
 	serveAcceptedTCPEcho(b, ctx, origin)
 
 	cdn := newCDNTestServer(b, "http://"+origin.Addr().String(), nil)
-	cdn.mu.Lock()
-	if delay > 0 {
-		cdn.delay = delay
-	}
-	cdn.jitter = jitter
-	cdn.lossRate = lossRate
-	cdn.mu.Unlock()
 	defer cdn.Close()
 	cdnURL, err := url.Parse(cdn.server.URL + "/stream")
 	if err != nil {
@@ -51,6 +44,15 @@ func benchTunnelThroughCDNWeakNetwork(b *testing.B, delay, jitter time.Duration,
 		b.Fatalf("dial through CDN: %v", err)
 	}
 	defer conn.Close()
+
+	// This benchmark measures the established data path, not whether the
+	// one-shot session negotiation happens to survive a random CDN fault.
+	// Enable the impairment only after DialXHTTP has completed successfully.
+	cdn.mu.Lock()
+	cdn.delay = delay
+	cdn.jitter = jitter
+	cdn.lossRate = lossRate
+	cdn.mu.Unlock()
 
 	payload := bytes.Repeat([]byte("benchmark-payload-"), 4096) // 72KB
 	received := make([]byte, len(payload))
