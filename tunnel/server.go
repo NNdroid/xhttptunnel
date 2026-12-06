@@ -570,6 +570,23 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 			}
 			namer, cred, ok := st.authorize(r, token, sessionID)
 			if !ok {
+				// Keep diagnostics useful without exposing the session salt,
+				// nonce, PSK, derived header names, or signature values.
+				diagnosticNamer := deriveHeaderNamer(token, sessionID)
+				protoValue := r.Header.Get(diagnosticNamer.name(slotProto))
+				proto, protoErr := strconv.Atoi(protoValue)
+				logger.Warn("session config request authentication rejected",
+					zap.Bool("has_url_session_salt", r.URL.Query().Get(saltParam) != ""),
+					zap.Bool("has_protocol", protoValue != ""),
+					zap.Int("protocol", proto),
+					zap.Bool("valid_protocol", protoErr == nil),
+					zap.Bool("has_nonce", r.Header.Get(diagnosticNamer.name(slotAuthNonce)) != ""),
+					zap.Bool("valid_nonce", validAuthNonce(r.Header.Get(diagnosticNamer.name(slotAuthNonce)))),
+					zap.Bool("has_signature", r.Header.Get(diagnosticNamer.name(slotAuthMAC)) != ""),
+					zap.Bool("has_target", r.Header.Get(diagnosticNamer.name(slotTarget)) != ""),
+					zap.Bool("has_network", r.Header.Get(diagnosticNamer.name(slotNetwork)) != ""),
+					zap.String("method", r.Method),
+				)
 				st.events.emit(AuthRejected{Remote: r.RemoteAddr, Path: r.URL.Path})
 				nginxError(w, http.StatusProxyAuthRequired)
 				return

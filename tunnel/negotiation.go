@@ -377,6 +377,9 @@ func negotiateSessionConfigHTTP(ctx context.Context, client *http.Client, endpoi
 	}
 	answer := resp.Header.Get(namer.name(slotSessionConfigAnswer))
 	signature := resp.Header.Get(namer.name(slotSessionConfigAnswerMAC))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusProxyAuthRequired {
+		return zero, false, errAuthRejected
+	}
 	if resp.StatusCode != http.StatusOK {
 		return zero, false, fmt.Errorf("tunnel: session config negotiation returned HTTP %d", resp.StatusCode)
 	}
