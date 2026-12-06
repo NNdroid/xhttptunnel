@@ -201,7 +201,15 @@ func TestForcedStreamDialWaitsForUplinkAdmission(t *testing.T) {
 			if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
 				t.Errorf("enable full duplex: %v", err)
 			}
-			http.Error(w, "busy", http.StatusTooManyRequests)
+			// Force the rejection onto the wire before the open-ended request
+			// body can finish. Closing the body also releases the client's
+			// concurrent pipe writer, matching the production handler's
+			// early-return cleanup path.
+			w.WriteHeader(http.StatusTooManyRequests)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			_ = r.Body.Close()
 			return
 		}
 		// The dial now runs with a PSK, so the client reads every response

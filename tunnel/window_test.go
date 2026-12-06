@@ -55,7 +55,7 @@ func TestServerBufferBudgetReleasedOnClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	window := 16
-	clientWindow := 1 // negotiated window is the smaller peer offer
+	clientWindow := window // reserve enough for exactly one negotiated session
 	reservation := bufferReservation(clientWindow << 20)
 	budgetMB := int((bufferReservation(window << 20) + (1 << 20) - 1) >> 20)
 	s, u, dial := newHardenedServer(t, ctx, ServerConfig{
