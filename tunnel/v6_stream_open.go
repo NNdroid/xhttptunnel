@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 )
 
@@ -79,4 +80,29 @@ func openV6StreamOpen(layer *v6RecordLayer, record []byte, expectedRole v6Stream
 		return zero, errV6StreamRole
 	}
 	return open.ID, nil
+}
+
+const v6StreamOpenHeader = "X-V6-Stream-Open"
+
+func encodeV6StreamOpenHeader(layer *v6RecordLayer, id [16]byte, role v6StreamRole) (string, error) {
+	record, err := sealV6StreamOpen(layer, id, role)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(record), nil
+}
+
+func decodeV6StreamOpenHeader(layer *v6RecordLayer, value string, expectedRole v6StreamRole) ([16]byte, error) {
+	var zero [16]byte
+	if value == "" || len(value) > base64.RawURLEncoding.EncodedLen(v6RecordHeaderSize+v6RecordTagSize+v6StreamOpenSize) {
+		return zero, errV6StreamRole
+	}
+	record, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || base64.RawURLEncoding.EncodeToString(record) != value {
+		return zero, errV6StreamRole
+	}
+	if len(record) != v6RecordHeaderSize+v6RecordTagSize+v6StreamOpenSize {
+		return zero, errV6StreamRole
+	}
+	return openV6StreamOpen(layer, record, expectedRole)
 }
