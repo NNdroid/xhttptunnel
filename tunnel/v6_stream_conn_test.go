@@ -49,7 +49,7 @@ func TestV6StreamClientAdapterBridgesOneAuthenticatedGetPostPair(t *testing.T) {
 		ProtocolVersion: 6,
 		ChunkSizeBytes:  64 * 1024,
 		WindowSizeBytes: 8 << 20,
-		MaxPollWorkers:  1,
+		MaxPollWorkers:  2,
 		LongPollTimeout: 5 * time.Second,
 		Modes:           []string{"stream"},
 		PadBody:         true,
