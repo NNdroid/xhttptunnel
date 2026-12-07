@@ -174,3 +174,29 @@ func TestV6RecordStreamCloseWriteClosesRequestBodyWriter(t *testing.T) {
 		t.Fatalf("Write after CloseWrite = %v, want net.ErrClosed", err)
 	}
 }
+
+
+type v6CloseErrorWriter struct {
+	bytes.Buffer
+	err error
+}
+
+func (w *v6CloseErrorWriter) Close() error {
+	return w.err
+}
+
+func TestV6RecordStreamCloseWritePreservesCloseError(t *testing.T) {
+	client, _ := newV6RecordLayerPair(t)
+	want := errors.New("request body close failed")
+	writer := &v6CloseErrorWriter{err: want}
+	stream, err := newV6RecordStream(bytes.NewReader(nil), writer, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.CloseWrite(); !errors.Is(err, want) {
+		t.Fatalf("first CloseWrite() = %v, want %v", err, want)
+	}
+	if err := stream.CloseWrite(); !errors.Is(err, want) {
+		t.Fatalf("second CloseWrite() = %v, want the same close error %v", err, want)
+	}
+}
