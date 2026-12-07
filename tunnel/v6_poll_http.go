@@ -54,7 +54,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	active.mu.RLock()
-	if active.closed || active.pollSlots == nil {
+	if active.closed || active.pollSlots == nil || !active.touch() {
 		active.mu.RUnlock()
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -230,7 +230,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	active.lastActive.Store(time.Now().Unix())
+	active.touch()
 	vConn.updateActive()
 
 	w.Header().Set("Content-Type", "application/octet-stream")
