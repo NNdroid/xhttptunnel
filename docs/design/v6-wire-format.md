@@ -1,6 +1,6 @@
 # v6 wire format and record-layer contract
 
-> Status: implementation contract draft. The branch includes strict PSK/keyring helpers, CSPRNG session IDs, an isolated Noise handshake wrapper with upstream vector tests, constant-work bounded keyring selection, canonical encrypted handshake payload codecs, and an isolated AEAD record layer with replay tests; the v6 HTTP endpoint and session activation are not integrated yet.
+> Status: implementation in progress. The branch includes the Noise handshake, pending-session key confirmation, active-session registry, authenticated Poll transport, and replay-protected AEAD records. Continuous AEAD record framing for Stream HTTP bodies now has a bounded reader/writer primitive and focused tests; the Stream HTTP handlers and client adapter are not integrated yet.
 > Parent baseline: main at cc90fb9931cf5835503ab70fb4bec8da7acbca85.
 
 ## 1. Scope and invariants
@@ -163,6 +163,12 @@ The wrapper owns explicit record sequence allocation and receive replay state. I
 Use a fixed-size replay bitmap/window (initial target: 4096 records), with wraparound forbidden. The library's explicit-nonce `Cipher()` API is intentionally low-level and marks its CipherState unusable for ordered Encrypt/Decrypt calls. The v6 record wrapper must obtain it exactly once per direction and serialize Seal/Open access with a mutex unless the exact concrete AEAD concurrency contract is independently established. Sequence allocation remains atomic and separate from cipher invocation. Benchmark the chosen strategy under concurrent Poll load before approval.
 
 ## 7. Poll and Stream integration
+
+### 7A. Continuous Stream record framing
+
+A Stream HTTP body is a concatenation of complete v6 records, with no additional plaintext frame header or MAC envelope. The 20-byte authenticated record header declares the ciphertext length, allowing a receiver to read exactly one record at a time from an unbounded HTTP body. The receiver must reject an invalid magic/version/direction/type/reserved flag or a ciphertext length outside [16, 1 MiB] before allocating the record body. A clean EOF is valid only before the first byte of a new record; EOF after any part of a header or ciphertext is truncation and must not be interpreted as a close signal.
+
+The implementation primitive `readV6StreamRecord` reads one bounded record and calls the session record layer's `Open` before returning plaintext. `writeV6StreamRecord` seals first, then handles short writes without resealing or reusing the consumed nonce. Callers must serialize writes to a shared HTTP response/body writer. These helpers are transport framing only; they do not by themselves implement Stream session admission, ACK/reassembly, reconnect, or close semantics.
 
 Both transport modes consume the same v6 record abstraction:
 - Stream mode frames are encrypted records; the existing stream envelope becomes authenticated associated data or encrypted inner metadata, not a plaintext MAC envelope.
