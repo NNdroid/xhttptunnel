@@ -1270,7 +1270,7 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 		rNetwork = NetTCP
 	}
 
-	if rNetwork == NetTCP || rNetwork == NetBoth {
+	listenTCP := func() (net.Listener, error) {
 		ln, err := net.Listen("tcp", rListenAddr)
 		if err != nil {
 			return nil, err
@@ -1282,24 +1282,57 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 		if apply := st.newBrutalServerApplier(); apply != nil {
 			ln = newBrutalListener(ln, apply)
 		}
+		return ln, nil
+	}
+	if rNetwork == NetTCP || rNetwork == NetBoth {
+		ln, err := listenTCP()
+		if err != nil {
+			return nil, err
+		}
 		xl.ln = ln
 		xl.srvTCP = true
 	}
 	if rNetwork == NetUDP || rNetwork == NetBoth {
-		udpListenAddr := rListenAddr
 		// Independent TCP and UDP :0 binds choose unrelated ports. H3 has to
-		// use the same externally advertised port as HTTPS.
-		if xl.ln != nil {
-			udpListenAddr = xl.ln.Addr().String()
+		// use the same externally advertised port as HTTPS. On platforms with
+		// excluded/reserved ephemeral ports, however, the matching UDP bind
+		// can be rejected even though TCP successfully claimed that port.
+		// For an ephemeral tcp+udp listener, retry the pair with a fresh TCP
+		// port instead of failing the entire HTTP/3 listener on that collision.
+		const maxEphemeralPortRetries = 16
+		ephemeralPair := false
+		if rNetwork == NetBoth {
+			_, port, splitErr := net.SplitHostPort(rListenAddr)
+			ephemeralPair = splitErr == nil && port == "0"
 		}
-		ln, err := net.ListenPacket("udp", udpListenAddr)
+		var (
+			udpLn net.PacketConn
+			err   error
+		)
+		for attempt := 0; ; attempt++ {
+			udpListenAddr := rListenAddr
+			if xl.ln != nil {
+				udpListenAddr = xl.ln.Addr().String()
+			}
+			udpLn, err = net.ListenPacket("udp", udpListenAddr)
+			if err == nil || !ephemeralPair || attempt >= maxEphemeralPortRetries {
+				break
+			}
+			_ = xl.ln.Close()
+			nextTCP, tcpErr := listenTCP()
+			if tcpErr != nil {
+				err = fmt.Errorf("retry matching TCP/UDP ephemeral bind: %w (previous UDP bind: %v)", tcpErr, err)
+				break
+			}
+			xl.ln = nextTCP
+		}
 		if err != nil {
 			if xl.ln != nil {
 				_ = xl.ln.Close()
 			}
 			return nil, err
 		}
-		xl.uln = ln
+		xl.uln = udpLn
 		xl.srvUDP = true
 	}
 
