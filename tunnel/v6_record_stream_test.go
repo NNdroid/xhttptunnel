@@ -119,3 +119,29 @@ func TestV6RecordStreamRejectsTruncatedUnderlyingBody(t *testing.T) {
 		t.Fatalf("Read() error = %v, want unexpected EOF", err)
 	}
 }
+
+func TestV6RecordStreamLatchesAuthenticationFailure(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	bad, err := clientLayer.Seal(v6RecordTypeData, []byte("must-not-leak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad[len(bad)-1] ^= 0x80
+	good, err := clientLayer.Seal(v6RecordTypeData, []byte("later-record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := append(bad, good...)
+
+	stream, err := newV6RecordStream(bytes.NewReader(wire), io.Discard, serverLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	if n, err := stream.Read(buf); n != 0 || !errors.Is(err, errV6RecordMalformed) {
+		t.Fatalf("first Read() = (%d, %v), want authentication failure without plaintext", n, err)
+	}
+	if n, err := stream.Read(buf); n != 0 || !errors.Is(err, errV6RecordMalformed) {
+		t.Fatalf("second Read() = (%d, %v), want latched authentication failure", n, err)
+	}
+}
