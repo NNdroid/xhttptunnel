@@ -107,7 +107,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	if vConn == nil {
 		var status int
 		vConn, _, status = st.attachOrCreateV6Session(
-			xl, id, active.target, active.network, r.Host, r.RemoteAddr, st.lg(), active.config,
+			xl, id, active.target, active.network, r.Host, active.remoteIP, st.lg(), active.config,
 		)
 		if status != 0 {
 			active.bridgeMu.Unlock()

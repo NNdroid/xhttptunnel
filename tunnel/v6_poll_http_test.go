@@ -30,7 +30,7 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 		recordLayer: serverLayer,
 		target:      "example.test:443",
 		network:     "tcp",
-		remoteIP:    "127.0.0.1",
+		remoteIP:    "198.51.100.77",
 		config:      config,
 		pollSlots:   make(chan struct{}, config.MaxPollWorkers),
 	}
@@ -90,6 +90,12 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	_, err := clientSession.Poll(pollCtx, 0, 0, []byte("client bytes"))
 	if err != nil {
 		t.Fatalf("uplink Poll: %v", err)
+	}
+	state.sessionsMu.RLock()
+	bridged := state.sessions[id]
+	state.sessionsMu.RUnlock()
+	if bridged == nil || bridged.RemoteAddr().String() != "198.51.100.77" {
+		t.Fatalf("bridge remote address = %v, want authenticated handshake address 198.51.100.77", bridged)
 	}
 	select {
 	case err := <-targetRead:
