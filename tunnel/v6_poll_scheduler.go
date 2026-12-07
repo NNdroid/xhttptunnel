@@ -177,6 +177,8 @@ func runV6ConcurrentPollPump(
 	}
 
 	for ctx.Err() == nil && !vc.isClosed() {
+		downlinkBackpressured := downlinkPending >= workers*4 ||
+			(oooBudget > 0 && downlinkPendingBytes >= oooBudget)
 		if idle != nil && (vc.writeBuf.Len() > 0 || vc.closePending()) {
 			idle.cancel()
 		}
