@@ -2258,7 +2258,7 @@ type DialConfig struct {
 	// canonical encoding of exactly 32 random PSK bytes and never sends the key.
 	Password string
 	// ProtocolVersion selects the wire protocol. Zero keeps the legacy path;
-	// 6 selects the strict Noise/AEAD Poll path with no legacy fallback.
+	// 6 selects the strict Noise/AEAD Poll or Stream path with no legacy fallback.
 	ProtocolVersion int
 	// ALPN selects the transport protocol: "h3", "h2", "h1" or "auto"
 	// (ClientConfig.ALPN in the SDK path).
@@ -2289,10 +2289,10 @@ type DialConfig struct {
 	// Sessions share one transport per endpoint, so a value below the
 	// concurrent-request peak causes connection churn and TLS handshakes.
 	MaxIdleConnsPerHost int
-	// StreamMode selects the downlink transport: "" or "auto" runs the
-	// three-layer negotiation (capability header + TTFB path probe + stall
-	// watchdog, cached per endpoint), "poll" forces the legacy long-poll mode,
-	// "stream" forces the streaming downlink. See README.
+	// StreamMode selects the transport: "" or "auto" uses the normal
+	// negotiation/default, "poll" forces long polling, and "stream" forces
+	// continuous streaming. In protocol v6, Stream is an authenticated,
+	// one-shot GET/POST pair with no reconnect/resume. See README.
 
 	// log is the per-client logger, wired from ClientConfig.Logger (or the
 	// package default). Unexported: embedders configure it via ClientConfig.
@@ -2362,7 +2362,8 @@ type ClientConfig struct {
 	PSK string
 	// ProtocolVersion selects the wire protocol. Zero keeps the legacy
 	// compatibility path; 6 selects Noise/AEAD v6 and requires a canonical
-	// encoding of exactly 32 random PSK bytes. v6 currently uses Poll mode.
+	// encoding of exactly 32 random PSK bytes. StreamMode selects Poll or the
+	// authenticated one-shot GET/POST Stream transport.
 	ProtocolVersion int
 	// SNI overrides the TLS SNI. Empty derives it from ServerURL's host.
 	SNI string
@@ -2371,11 +2372,11 @@ type ClientConfig struct {
 	// ALPN selects the transport protocol: "h3", "h2", "h1" or "auto"
 	// (default) which probes HTTP/3 and falls back gracefully.
 	ALPN string
-	// StreamMode selects the downlink transport: "" or "auto" (default) runs
-	// the three-layer negotiation (capability header + TTFB path probe +
-	// stall watchdog, cached per endpoint), "poll" forces the legacy
-	// long-poll mode, "stream" forces the streaming downlink. Invalid values
-	// are rejected by NewClient.
+	// StreamMode selects the transport: "" or "auto" (default) uses normal
+	// negotiation/default selection, "poll" forces long polling, and "stream"
+	// forces continuous streaming. Protocol v6 Stream uses an authenticated,
+	// one-shot GET/POST pair with no reconnect/resume. Invalid values are
+	// rejected by NewClient.
 	StreamMode string
 	// Fingerprint is the expected server certificate SHA-256 fingerprint for
 	// pinning (required for self-signed certificates). When empty, the client
