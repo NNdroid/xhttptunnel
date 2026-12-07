@@ -163,7 +163,7 @@ func (st *serverState) serverSessionOffer() sessionConfigOffer {
 	if window == 0 {
 		window = defaultWindowBytes
 	}
-	workers := st.maxUploadsPerSession
+	workers := st.maxV6PollRequestsPerSession
 	if workers == 0 {
 		workers = maxPumpWorkers
 	}

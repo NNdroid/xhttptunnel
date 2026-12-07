@@ -361,11 +361,10 @@ type serverState struct {
 	// minProto rejects requests whose advertised X-Ver is below this
 	// (0 = accept everything, including legacy clients that send no header).
 	minProto int
-	// maxUploadsPerSession caps the concurrent poll request handlers one
-	// session may run (the admission check in buildSessionHandler). Resolved
-	// through pollWorkerLimit at construction, so the package default state —
-	// which never sees a ServerConfig — carries the default ceiling too.
-	maxUploadsPerSession int
+	// maxUploadsPerSession caps legacy Poll request handlers per session.
+	// maxV6PollRequestsPerSession separately caps authenticated v6 Polls.
+	maxUploadsPerSession         int
+	maxV6PollRequestsPerSession int
 	// nonces absorbs replayed signed requests. It is shared by every handler
 	// of this server, which is what makes the replay window a property of the
 	// server rather than of one request goroutine.
@@ -473,7 +472,8 @@ func newServerState(maxSessions int) *serverState {
 		v6PollActive:          make(chan struct{}, v6PollMaxConcurrent),
 		perIP:                 make(map[string]int),
 		maxSessions:           maxSessions,
-		maxUploadsPerSession:  maxPumpWorkers,
+		maxUploadsPerSession:         maxPumpWorkers,
+		maxV6PollRequestsPerSession: maxPumpWorkers,
 		nonces:                newNonceWindow(),
 		brutalRates:           make(map[uint64]uint64),
 		brutalConns:           make(map[uint64]net.Conn),

@@ -1739,20 +1739,15 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if err := installDeclaredPadding("server", cfg.Padding); err != nil {
 		return nil, err
 	}
-	if cfg.MaxConcurrentPollRequests != 0 && cfg.MaxUploadsPerSession != 0 &&
-		cfg.MaxConcurrentPollRequests != cfg.MaxUploadsPerSession {
-		return nil, fmt.Errorf("tunnel: MaxConcurrentPollRequests and MaxUploadsPerSession disagree")
+	if err := ValidatePollWorkers(cfg.MaxUploadsPerSession); err != nil {
+		return nil, err
 	}
-	serverPollLimit := cfg.MaxConcurrentPollRequests
-	if serverPollLimit != 0 {
-		if err := ValidateConcurrentPollRequests(serverPollLimit); err != nil {
-			return nil, err
-		}
-	} else {
-		if err := ValidatePollWorkers(cfg.MaxUploadsPerSession); err != nil {
-			return nil, err
-		}
-		serverPollLimit = pollWorkerLimit(cfg.MaxUploadsPerSession)
+	legacyPollLimit := pollWorkerLimit(cfg.MaxUploadsPerSession)
+	v6PollLimit := cfg.MaxConcurrentPollRequests
+	if v6PollLimit == 0 {
+		v6PollLimit = legacyPollLimit
+	} else if err := ValidateConcurrentPollRequests(v6PollLimit); err != nil {
+		return nil, err
 	}
 
 	certFile, keyFile := cfg.CertFile, cfg.KeyFile
@@ -1791,7 +1786,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	state.trustProxy.Store(cfg.TrustProxyHeaders)
 	state.maxPerIP = cfg.MaxSessionsPerIP
 	state.minProto = cfg.MinProtoVersion
-	state.maxUploadsPerSession = pollConcurrencyLimit(serverPollLimit)
+		state.maxUploadsPerSession = legacyPollLimit
+	state.maxV6PollRequestsPerSession = pollConcurrencyLimit(v6PollLimit)
 	state.healthPath = cfg.HealthPath
 	state.corsOrigin = cfg.CORSOrigin
 	state.brutalCfg = cfg.Brutal
