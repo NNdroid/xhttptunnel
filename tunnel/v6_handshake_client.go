@@ -160,7 +160,7 @@ func postV6HandshakeBodyWithHost(ctx context.Context, client *http.Client, endpo
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, errV6HandshakeHTTP
+		return nil, fmt.Errorf("%w: HTTP request failed: %v", errV6HandshakeHTTP, err)
 	}
 	return resp, nil
 }
