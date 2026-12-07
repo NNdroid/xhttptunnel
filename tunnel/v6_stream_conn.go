@@ -33,6 +33,7 @@ func newV6StreamXHTTPConn(
 	if session == nil || session.recordLayer == nil || session.Info().Mode != "stream" {
 		return nil, fmt.Errorf("tunnel: v6 session did not negotiate Stream mode")
 	}
+	recordLayer := session.recordLayer
 
 	streamID, err := generateV6SessionID()
 	if err != nil {
@@ -167,7 +168,7 @@ func newV6StreamXHTTPConn(
 		return failSetup(errors.New("tunnel: v6 Stream GET returned an invalid content type"), getResponse)
 	}
 
-	recordType, plaintext, err := readV6StreamRecord(getResponse.Body, session.recordLayer)
+	recordType, plaintext, err := readV6StreamRecord(getResponse.Body, recordLayer)
 	if err != nil {
 		return failSetup(fmt.Errorf("tunnel: v6 Stream hello: %w", err), getResponse)
 	}
