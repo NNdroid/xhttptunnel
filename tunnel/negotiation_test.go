@@ -73,6 +73,31 @@ func TestNegotiateSessionConfig(t *testing.T) {
 	}
 }
 
+func TestNewServerSeparatesV6AndLegacyPollLimits(t *testing.T) {
+	var psk [pskSize]byte
+	for i := range psk {
+		psk[i] = byte(i + 1)
+	}
+	server, err := NewServer(ServerConfig{
+		PSK:                       encodePSK(psk),
+		MaxUploadsPerSession:      2,
+		MaxConcurrentPollRequests: 1,
+	})
+	if err != nil {
+		t.Fatalf("NewServer with independent Poll limits: %v", err)
+	}
+	defer server.Close()
+	if got := server.state.maxUploadsPerSession; got != 2 {
+		t.Fatalf("legacy Poll handler limit = %d, want 2", got)
+	}
+	if got := server.state.maxV6PollRequestsPerSession; got != 1 {
+		t.Fatalf("v6 Poll request limit = %d, want 1", got)
+	}
+	if got := server.state.serverSessionOffer().MaxPollWorkers; got != 1 {
+		t.Fatalf("v6 negotiated Poll offer = %d, want 1", got)
+	}
+}
+
 func TestNegotiateSessionConfigRejectsInvalidOffers(t *testing.T) {
 	valid := offer(256, 8, 8, 5*time.Second, "stream", "poll")
 	tests := []struct {
