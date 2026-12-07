@@ -230,7 +230,10 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	active.touch()
+	if !active.touch() || requestCtx.Err() != nil {
+		w.WriteHeader(http.StatusGone)
+		return
+	}
 	vConn.updateActive()
 
 	w.Header().Set("Content-Type", "application/octet-stream")
