@@ -2,6 +2,10 @@ package tunnel
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -83,3 +87,75 @@ func TestV6PollConnCarriesRawBidirectionalBytesAndClosesSession(t *testing.T) {
 	}
 }
 
+
+func TestDialXHTTPProtocolV6EndToEndTCP(t *testing.T) {
+	const (
+		basePath = "/tunnel"
+		target   = "127.0.0.1:443"
+	)
+	psk := [pskSize]byte{0x51, 0x62, 0x73, 0x84, 0x95}
+	state := newServerState(8)
+	handshakePath := v6HandshakeEndpointPath(basePath)
+	confirmPath := v6ConfirmEndpointPath(basePath)
+	pollPath := v6PollEndpointPath(basePath)
+	closePath := v6CloseEndpointPath(basePath)
+	listener := &XHTTPListener{connCh: make(chan *XHTTPConn, 1)}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case handshakePath:
+			state.handleV6HandshakeHTTP(w, r, handshakePath, encodePSK(psk))
+		case confirmPath:
+			state.handleV6ConfirmHTTP(w, r, confirmPath)
+		case pollPath:
+			state.handleV6PollHTTP(w, r, pollPath, listener)
+		case closePath:
+			state.handleV6CloseHTTP(w, r, closePath)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	go func() {
+		select {
+		case targetConn := <-listener.connCh:
+			defer targetConn.Close()
+			_, _ = io.Copy(targetConn, targetConn)
+		case <-time.After(5 * time.Second):
+		}
+	}()
+
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	conn, err := DialXHTTP(ctx, serverURL, &DialConfig{
+		ProtocolVersion: 6,
+		Password:        encodePSK(psk),
+		Path:            basePath,
+		ALPN:            "h1",
+		WindowSizeMB:    1,
+		ChunkSizeKB:     1,
+		StreamMode:      "poll",
+	}, target, "tcp")
+	if err != nil {
+		t.Fatalf("DialXHTTP v6: %v", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.Write([]byte("v6-echo")); err != nil {
+		t.Fatalf("write through v6 tunnel: %v", err)
+	}
+	got := make([]byte, len("v6-echo"))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatalf("read through v6 tunnel: %v", err)
+	}
+	if string(got) != "v6-echo" {
+		t.Fatalf("echo = %q, want v6-echo", got)
+	}
+}
