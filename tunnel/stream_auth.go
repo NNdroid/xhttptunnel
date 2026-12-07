@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"hash"
+
+	"golang.org/x/crypto/blake2s"
 )
 
 const (
@@ -61,16 +64,78 @@ func deriveStreamFrameKeys(psk, sessionID, network, target string) (streamFrameK
 	return streamFrameKeys{clientToServer: c2s, serverToClient: s2c}, nil
 }
 
+const (
+	streamFrameAuthAlgorithm = "blake2s-128-v1"
+	streamFrameLegacyAuthAlgorithm = "hmac-sha256-128-v1"
+)
+
+func streamFrameAuthAlgorithmForProto(proto int) string {
+	if proto >= streamFrameBlake2sProtoVersion {
+		return streamFrameAuthAlgorithm
+	}
+	return streamFrameLegacyAuthAlgorithm
+}
+
+type streamFrameMACState struct {
+	mac hash.Hash
+	sum [sha256.Size]byte
+}
+
+func newStreamFrameMACState(key []byte) (*streamFrameMACState, error) {
+	if len(key) != streamFrameAuthKeySize {
+		return nil, errors.New("invalid stream frame authentication key")
+	}
+	mac, err := blake2s.New128(key)
+	if err != nil {
+		return nil, err
+	}
+	return &streamFrameMACState{mac: mac}, nil
+}
+
+// Protocol-v4 peers retain HMAC-SHA256 interoperability. Protocol-v5 uses
+// keyed BLAKE2s-128, designed for keyed MAC use and efficient on 32-bit x86.
+func newLegacyStreamFrameMACState(key []byte) (*streamFrameMACState, error) {
+	if len(key) != streamFrameAuthKeySize {
+		return nil, errors.New("invalid stream frame authentication key")
+	}
+	return &streamFrameMACState{mac: hmac.New(sha256.New, key)}, nil
+}
+
+func newStreamFrameMACStateForProto(key []byte, proto int) (*streamFrameMACState, error) {
+	if proto >= streamFrameBlake2sProtoVersion {
+		return newStreamFrameMACState(key)
+	}
+	return newLegacyStreamFrameMACState(key)
+}
+
+// sum reuses one keyed hash state per direction. Callers must not share a
+// state concurrently; each stream reader/writer owns its own instance.
+func (s *streamFrameMACState) sum(metadata, payload []byte) []byte {
+	s.mac.Reset()
+	_, _ = s.mac.Write(metadata)
+	_, _ = s.mac.Write(payload)
+	return s.mac.Sum(s.sum[:0])[:streamFrameAuthTagSize]
+}
+
 func streamFrameMAC(key, metadata, payload []byte) []byte {
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write(metadata)
-	_, _ = mac.Write(payload)
-	return mac.Sum(nil)[:streamFrameAuthTagSize]
+	state, err := newStreamFrameMACState(key)
+	if err != nil {
+		return nil
+	}
+	return append([]byte(nil), state.sum(metadata, payload)...)
 }
 
 func appendStreamFrameMAC(frame, key []byte) ([]byte, error) {
-	if len(key) != streamFrameAuthKeySize {
-		return nil, errors.New("invalid stream frame authentication key")
+	state, err := newStreamFrameMACState(key)
+	if err != nil {
+		return nil, err
+	}
+	return appendStreamFrameMACWithState(frame, state)
+}
+
+func appendStreamFrameMACWithState(frame []byte, state *streamFrameMACState) ([]byte, error) {
+	if state == nil || state.mac == nil {
+		return nil, errors.New("stream frame authentication state unavailable")
 	}
 	if len(frame) < streamEnvelopeHeader {
 		return nil, errCorruptStreamFrame
@@ -88,13 +153,21 @@ func appendStreamFrameMAC(frame, key []byte) ([]byte, error) {
 	if payloadLen != ^uint32(0) {
 		payload = frame[payloadStart:]
 	}
-	frame = append(frame, streamFrameMAC(key, frame[:streamEnvelopeHeader], payload)...)
+	frame = append(frame, state.sum(frame[:streamEnvelopeHeader], payload)...)
 	return frame, nil
 }
 
 func streamFrameBytesAuthenticatedInto(scratch []byte, seq, ack uint64, payload, key []byte) ([]byte, error) {
-	if len(key) != streamFrameAuthKeySize {
-		return nil, errors.New("invalid stream frame authentication key")
+	state, err := newStreamFrameMACState(key)
+	if err != nil {
+		return nil, err
+	}
+	return streamFrameBytesAuthenticatedWithState(scratch, seq, ack, payload, state)
+}
+
+func streamFrameBytesAuthenticatedWithState(scratch []byte, seq, ack uint64, payload []byte, state *streamFrameMACState) ([]byte, error) {
+	if state == nil || state.mac == nil {
+		return nil, errors.New("stream frame authentication state unavailable")
 	}
 	pad := padLenFor(streamEnvelopeHeader + len(payload) + streamFrameAuthTagSize)
 	frame := streamFrameStorageWithTrailer(scratch, seq, ack, len(payload), pad, streamFrameAuthTagSize)
@@ -104,12 +177,20 @@ func streamFrameBytesAuthenticatedInto(scratch []byte, seq, ack uint64, payload,
 		}
 	}
 	copy(frame[streamEnvelopeHeader+pad:], payload)
-	return appendStreamFrameMAC(frame, key)
+	return appendStreamFrameMACWithState(frame, state)
 }
 
 func streamCloseFrameBytesAuthenticated(seq, ack uint64, key []byte) ([]byte, error) {
-	if len(key) != streamFrameAuthKeySize {
-		return nil, errors.New("invalid stream frame authentication key")
+	state, err := newStreamFrameMACState(key)
+	if err != nil {
+		return nil, err
+	}
+	return streamCloseFrameBytesAuthenticatedWithState(seq, ack, state)
+}
+
+func streamCloseFrameBytesAuthenticatedWithState(seq, ack uint64, state *streamFrameMACState) ([]byte, error) {
+	if state == nil || state.mac == nil {
+		return nil, errors.New("stream frame authentication state unavailable")
 	}
 	pad := padLenFor(streamEnvelopeHeader + streamFrameAuthTagSize)
 	frame := streamFrameStorageWithTrailer(nil, seq, ack, 0, pad, streamFrameAuthTagSize)
@@ -119,7 +200,7 @@ func streamCloseFrameBytesAuthenticated(seq, ack uint64, key []byte) ([]byte, er
 			return nil, err
 		}
 	}
-	return appendStreamFrameMAC(frame, key)
+	return appendStreamFrameMACWithState(frame, state)
 }
 
 // readStreamFrameAuthenticatedInto consumes and authenticates one complete
@@ -127,8 +208,16 @@ func streamCloseFrameBytesAuthenticated(seq, ack uint64, key []byte) ([]byte, er
 // Padding bytes are intentionally excluded from the MAC; PadLen is included in
 // the authenticated metadata, so padding cannot shift the payload boundary.
 func readStreamFrameAuthenticatedInto(r io.Reader, scratch *[]byte, key []byte) (streamFrame, error) {
-	if len(key) != streamFrameAuthKeySize {
-		return streamFrame{}, errors.New("stream frame authentication key unavailable")
+	state, err := newStreamFrameMACState(key)
+	if err != nil {
+		return streamFrame{}, err
+	}
+	return readStreamFrameAuthenticatedWithState(r, scratch, state)
+}
+
+func readStreamFrameAuthenticatedWithState(r io.Reader, scratch *[]byte, state *streamFrameMACState) (streamFrame, error) {
+	if state == nil || state.mac == nil {
+		return streamFrame{}, errors.New("stream frame authentication state unavailable")
 	}
 	var meta [streamEnvelopeHeader]byte
 	if _, err := io.ReadFull(r, meta[:]); err != nil {
@@ -162,7 +251,7 @@ func readStreamFrameAuthenticatedInto(r io.Reader, scratch *[]byte, key []byte) 
 	if _, err := io.ReadFull(r, tag[:]); err != nil {
 		return streamFrame{}, err
 	}
-	expected := streamFrameMAC(key, meta[:], payload)
+	expected := state.sum(meta[:], payload)
 	if !hmac.Equal(tag[:], expected) {
 		return streamFrame{}, fmt.Errorf("%w: %w", errCorruptStreamFrame, errStreamFrameAuthentication)
 	}

@@ -736,7 +736,7 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 		// from a genuine "cannot stream" verdict in the log.
 		return false, fmt.Errorf("%w (origin answered HTTP %d)", errStreamUnavailable, resp.StatusCode)
 	}
-	if resp.Header.Get("X-Stream-Frame-Auth") != "hmac-sha256-128-v1" {
+	if resp.Header.Get("X-Stream-Frame-Auth") != streamFrameAuthAlgorithm {
 		// Do not wait for a legacy origin's stream-ready timeout: no companion
 		// upload is started until this capability is confirmed.
 		_ = resp.Body.Close()
@@ -882,10 +882,14 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 		f   streamFrame
 		err error
 	}
+	downMAC, macErr := newStreamFrameMACState(a.frameKeys.serverToClient)
+	if macErr != nil {
+		return false, macErr
+	}
 	firstC := make(chan firstResult, 1)
 	var firstScratch []byte
 	go func() {
-		f, err := readStreamFrameAuthenticatedInto(resp.Body, &firstScratch, a.frameKeys.serverToClient)
+		f, err := readStreamFrameAuthenticatedWithState(resp.Body, &firstScratch, downMAC)
 		firstC <- firstResult{f: f, err: err}
 	}()
 	var first streamFrame
@@ -983,7 +987,7 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 	var readScratch []byte
 	// Downlink reader (this goroutine): frames into the reassembly buffer.
 	for {
-		f, rerr := readStreamFrameAuthenticatedInto(resp.Body, &readScratch, a.frameKeys.serverToClient)
+		f, rerr := readStreamFrameAuthenticatedWithState(resp.Body, &readScratch, downMAC)
 		if rerr != nil {
 			if errors.Is(rerr, errStreamFrameAuthentication) || errors.Is(rerr, errCorruptStreamFrame) {
 				virtualConn.Close()
@@ -1033,6 +1037,10 @@ func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *mee
 	var lastAckSent uint64
 	lastSent := time.Now().Add(-streamUplinkKeepalive)
 	var sendScratch []byte
+	upMAC, macErr := newStreamFrameMACState(a.frameKeys.clientToServer)
+	if macErr != nil {
+		return macErr
+	}
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1042,7 +1050,7 @@ func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *mee
 			dispatchSeq = currentAck
 		}
 		ack := virtualConn.consumedUpSeq()
-		frame, currentSeq, err := virtualConn.writeBuf.getAuthenticatedStreamFrame(currentAck, dispatchSeq, ack, a.uploadChunk, sendScratch, a.frameKeys.clientToServer)
+		frame, currentSeq, err := virtualConn.writeBuf.getAuthenticatedStreamFrameWithState(currentAck, dispatchSeq, ack, a.uploadChunk, sendScratch, upMAC)
 		if err != nil {
 			return err
 		}
@@ -1056,7 +1064,7 @@ func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *mee
 				// session down and ships the close marker — that is what
 				// lets pumpDone fire in milliseconds. Leaving the pipe open
 				// here made every local Close() burn the full 2s grace.
-				frame, err := streamCloseFrameBytesAuthenticated(dispatchSeq, virtualConn.consumedUpSeq(), a.frameKeys.clientToServer)
+				frame, err := streamCloseFrameBytesAuthenticatedWithState(dispatchSeq, virtualConn.consumedUpSeq(), upMAC)
 				if err != nil {
 					return err
 				}
@@ -1078,7 +1086,7 @@ func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *mee
 			}
 			// Ack-only keepalive: the server frees its downlink buffer from
 			// these, so they must flow even with an idle uplink.
-			frame, err := streamFrameBytesAuthenticatedInto(sendScratch, dispatchSeq, ack, nil, a.frameKeys.clientToServer)
+			frame, err := streamFrameBytesAuthenticatedWithState(sendScratch, dispatchSeq, ack, nil, upMAC)
 			if err != nil {
 				return err
 			}

@@ -279,7 +279,7 @@ func TestStreamProbeAdaptiveWindowSucceedsOnSlowHandshake(t *testing.T) {
 		go func() { time.Sleep(2 * time.Second); close(ch) }()
 		return &http.Response{
 			StatusCode: 200,
-			Header:     http.Header{DownstreamAcceptedHeader: {"1"}, StreamUplinkSyncHeader: {"1"}, "X-Stream-Frame-Auth": {"hmac-sha256-128-v1"}},
+			Header:     http.Header{DownstreamAcceptedHeader: {"1"}, StreamUplinkSyncHeader: {"1"}, "X-Stream-Frame-Auth": {streamFrameAuthAlgorithm}},
 			Body:       &delayedHelloBody{ctx: r.Context(), hello: hello, release: ch},
 			Request:    r,
 		}, nil

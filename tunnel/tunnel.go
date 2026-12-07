@@ -270,13 +270,15 @@ const (
 	authProtoVersion = 2
 	// offeredProtoVersion is the authentication/capability generation a
 	// current client announces: 2 requires signed nonces, 3 binds request
-	// metadata and bodies, and 4 requires authenticated Stream frames.
-	offeredProtoVersion = 4
+	// metadata and bodies, 4 requires authenticated Stream frames, and 5
+	// selects keyed BLAKE2s-128 frame tags.
+	offeredProtoVersion = 5
 	// bodyProtoVersion is the generation that carries a body signature and
 	// masks the sequence counters. Anything below it is authenticated by
 	// credential alone and keeps the old plaintext metadata.
-	streamFrameAuthProtoVersion = 4
-	bodyProtoVersion            = 3
+	streamFrameAuthProtoVersion      = 4
+	streamFrameBlake2sProtoVersion = 5
+	bodyProtoVersion                = 3
 )
 
 // errProtoTooNew reports a server speaking a protocol generation this client

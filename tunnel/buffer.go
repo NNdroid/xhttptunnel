@@ -410,11 +410,19 @@ func (rb *reliableBuffer) getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack 
 // directional authentication tag. The payload is MACed in place without an
 // intermediate copy; the returned buffer owns both payload and tag.
 func (rb *reliableBuffer) getAuthenticatedStreamFrame(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch, key []byte) ([]byte, uint64, error) {
+	state, err := newStreamFrameMACState(key)
+	if err != nil {
+		return nil, dispatchSeq, err
+	}
+	return rb.getAuthenticatedStreamFrameWithState(remoteAck, dispatchSeq, ack, maxLen, scratch, state)
+}
+
+func (rb *reliableBuffer) getAuthenticatedStreamFrameWithState(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte, state *streamFrameMACState) ([]byte, uint64, error) {
 	frame, seq, err := rb.getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack, maxLen, scratch, streamFrameAuthTagSize)
 	if err != nil || len(frame) == 0 {
 		return frame, seq, err
 	}
-	frame, err = appendStreamFrameMAC(frame, key)
+	frame, err = appendStreamFrameMACWithState(frame, state)
 	return frame, seq, err
 }
 
