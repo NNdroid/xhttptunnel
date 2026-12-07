@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/hex"
 	"io"
-	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
