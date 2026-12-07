@@ -554,7 +554,7 @@ func serveStreamUplinkWithCred(w http.ResponseWriter, r *http.Request, st *serve
 			return
 		}
 		frameKey = keys.clientToServer
-		algorithm, algoErr := streamFrameAuthAlgorithmFromHeader(r.Header.Get(streamFrameAuthHeader))
+		algorithm, algoErr := streamFrameAuthAlgorithmForUpload(r.Header.Get(streamFrameAuthHeader))
 		if algoErr != nil {
 			vConn.Close()
 			return

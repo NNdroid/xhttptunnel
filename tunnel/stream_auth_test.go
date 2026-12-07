@@ -174,7 +174,13 @@ func TestAuthenticatedStreamMACStateReuseAndLegacyProtocol(t *testing.T) {
 	if got := selectStreamFrameAuthAlgorithm(""); got != streamFrameLegacyAuthAlgorithm {
 		t.Fatalf("legacy client capability selection = %q", got)
 	}
+	if _, err := streamFrameAuthAlgorithmFromHeader(""); err == nil {
+		t.Fatal("missing server-selected MAC algorithm accepted")
+	}
 	if _, err := streamFrameAuthAlgorithmFromHeader("unknown"); err == nil {
 		t.Fatal("unknown server-selected MAC algorithm accepted")
+	}
+	if got, err := streamFrameAuthAlgorithmForUpload(""); err != nil || got != streamFrameLegacyAuthAlgorithm {
+		t.Fatalf("legacy upload algorithm = %q, err=%v", got, err)
 	}
 }
