@@ -14,6 +14,32 @@ import (
 	"time"
 )
 
+func TestV6ReceiveRejectsConflictingRetransmissionsInRetainedWindow(t *testing.T) {
+	conn := newMeekVirtualConn("v6-conflicting-retry", stringAddr("local"), stringAddr("remote"), nil)
+	conn.maxReadBytes = 4
+	conn.maxOOOBytes = 32
+
+	if ack, err := conn.PutReadDataContext(context.Background(), 0, []byte("abcd")); err != nil || ack != 4 {
+		t.Fatalf("initial receive = ack %d, err %v; want ack 4", ack, err)
+	}
+	if ack, err := conn.PutReadDataContext(context.Background(), 4, []byte("efgh")); err != nil || ack != 4 {
+		t.Fatalf("out-of-order receive = ack %d, err %v; want ack 4", ack, err)
+	}
+	if ack, err := conn.PutReadDataContext(context.Background(), 4, []byte("efgh")); err != nil || ack != 4 {
+		t.Fatalf("identical retransmission = ack %d, err %v; want ack 4", ack, err)
+	}
+	if _, err := conn.PutReadDataContext(context.Background(), 4, []byte("xxxx")); err == nil {
+		t.Fatal("conflicting same-sequence retransmission was accepted")
+	}
+	if _, err := conn.PutReadDataContext(context.Background(), 6, []byte("XX")); err == nil {
+		t.Fatal("conflicting overlapping retransmission was accepted")
+	}
+	if _, err := conn.PutReadDataContext(context.Background(), 6, []byte("gh")); err != nil {
+		t.Fatalf("identical overlapping retransmission rejected: %v", err)
+	}
+	_ = conn.Close()
+}
+
 func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	sessionID := [16]byte{0x41, 0x42, 0x43}
