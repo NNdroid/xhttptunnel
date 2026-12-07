@@ -61,10 +61,10 @@ func (s *v6PollSessionStub) CloseContext(context.Context) error {
 }
 
 type v6ConcurrentPollSessionStub struct {
-	info      V6SessionInfo
-	mu        sync.Mutex
-	active    int
-	maxActive int
+	info         V6SessionInfo
+	mu           sync.Mutex
+	active       int
+	maxActive    int
 	ranges       map[uint64]uint64
 	started      chan struct{}
 	release      chan struct{}
