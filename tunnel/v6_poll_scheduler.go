@@ -102,12 +102,16 @@ func runV6ConcurrentPollPump(
 		workers = 1
 	}
 
+	vc.readCond.L.Lock()
+	oooBudget := vc.maxOOOBytes
+	vc.readCond.L.Unlock()
+
 	maxInFlightBytes := workers * chunkSize
 	if info.WindowSizeBytes > 0 && int64(maxInFlightBytes) > info.WindowSizeBytes {
 		maxInFlightBytes = int(info.WindowSizeBytes)
 	}
-	if vc.maxOOOBytes > 0 && maxInFlightBytes > vc.maxOOOBytes {
-		maxInFlightBytes = vc.maxOOOBytes
+	if oooBudget > 0 && maxInFlightBytes > oooBudget {
+		maxInFlightBytes = oooBudget
 	}
 	if maxInFlightBytes < chunkSize {
 		maxInFlightBytes = chunkSize
@@ -188,7 +192,7 @@ func runV6ConcurrentPollPump(
 				continue
 			}
 
-			if !vc.closePending() && (vc.maxOOOBytes <= 0 || downlinkPendingBytes < vc.maxOOOBytes) {
+			if !vc.closePending() && (oooBudget <= 0 || downlinkPendingBytes < oooBudget) {
 				if dispatchSeq < acked {
 					dispatchSeq = acked
 				}
