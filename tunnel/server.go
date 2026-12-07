@@ -562,7 +562,14 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 	v6ConfirmPath := v6ConfirmEndpointPath(path)
 	v6ClosePath := v6CloseEndpointPath(path)
 	v6PollPath := v6PollEndpointPath(path)
+	v6StreamPath := v6StreamEndpointPath(path)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == v6StreamPath {
+			xl.RequestCount.Add(1)
+			st.stats.requests.Add(1)
+			st.handleV6StreamHTTP(w, r, v6StreamPath, xl)
+			return
+		}
 		if r.URL.Path == v6PollPath {
 			xl.RequestCount.Add(1)
 			st.stats.requests.Add(1)
