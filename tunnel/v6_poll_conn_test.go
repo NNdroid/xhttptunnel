@@ -342,3 +342,81 @@ func TestDialXHTTPProtocolV6EndToEndUDP(t *testing.T) {
 		t.Fatalf("UDP echo = %q, want %q", got[:n], payload)
 	}
 }
+
+
+type v6CloseFlushSession struct {
+	info    V6SessionInfo
+	entered chan struct{}
+	release chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (s *v6CloseFlushSession) Info() V6SessionInfo { return s.info }
+
+func (s *v6CloseFlushSession) Poll(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	if len(payload) == 0 {
+		<-ctx.Done()
+		return V6PollEnvelope{}, ctx.Err()
+	}
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-s.release:
+		return V6PollEnvelope{Ack: seq + uint64(len(payload))}, nil
+	case <-ctx.Done():
+		return V6PollEnvelope{}, ctx.Err()
+	}
+}
+
+func (s *v6CloseFlushSession) PollRetry(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	return s.Poll(ctx, seq, ack, payload)
+}
+
+func (s *v6CloseFlushSession) CloseContext(context.Context) error {
+	s.once.Do(func() { close(s.closed) })
+	return nil
+}
+
+func TestV6PollConnCloseFlushesInFlightUplink(t *testing.T) {
+	session := &v6CloseFlushSession{
+		info: V6SessionInfo{
+			SessionID:       "v6-poll-close-flush-test",
+			ChunkSizeBytes:  1024,
+			WindowSizeBytes: 1 << 20,
+			LongPollTimeout: time.Second,
+		},
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		closed:  make(chan struct{}),
+	}
+	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+	if _, err := conn.Write([]byte("flush-before-close")); err != nil {
+		t.Fatalf("write pending uplink: %v", err)
+	}
+	select {
+	case <-session.entered:
+	case <-time.After(time.Second):
+		t.Fatal("data-bearing Poll did not start")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- conn.Close() }()
+	close(session.release)
+
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("close after flushing uplink: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not finish after in-flight uplink was released")
+	}
+	select {
+	case <-session.closed:
+	case <-time.After(time.Second):
+		t.Fatal("authenticated session CloseContext was not called")
+	}
+}
