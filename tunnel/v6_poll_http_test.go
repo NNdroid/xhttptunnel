@@ -136,10 +136,10 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	}
 	state.sessionsMu.RLock()
 	_, active := state.activeV6Sessions[id]
-	_, bridged := state.sessions[id]
+	_, bridgePresent := state.sessions[id]
 	state.sessionsMu.RUnlock()
-	if active || bridged {
-		t.Fatalf("session cleanup failed: active=%v bridged=%v", active, bridged)
+	if active || bridgePresent {
+		t.Fatalf("session cleanup failed: active=%v bridged=%v", active, bridgePresent)
 	}
 }
 
