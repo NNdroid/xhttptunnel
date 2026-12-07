@@ -21,8 +21,9 @@ type v6RecordStream struct {
 	readBuf     []byte
 	readErr     error
 	readClosed  bool
-	writeClosed bool
-	closed      bool
+	writeClosed   bool
+	writeCloseErr error
+	closed        bool
 	closeOnce   sync.Once
 	closeErr    error
 }
@@ -136,9 +137,14 @@ func (s *v6RecordStream) CloseWrite() error {
 	defer s.writeMu.Unlock()
 
 	s.stateMu.Lock()
-	if s.closed || s.writeClosed {
+	if s.writeClosed {
+		err := s.writeCloseErr
 		s.stateMu.Unlock()
-		return nil
+		return err
+	}
+	if s.closed {
+		s.stateMu.Unlock()
+		return net.ErrClosed
 	}
 	s.writeClosed = true
 	s.stateMu.Unlock()
@@ -148,6 +154,9 @@ func (s *v6RecordStream) CloseWrite() error {
 			writeErr = closeErr
 		}
 	}
+	s.stateMu.Lock()
+	s.writeCloseErr = writeErr
+	s.stateMu.Unlock()
 	return writeErr
 }
 
