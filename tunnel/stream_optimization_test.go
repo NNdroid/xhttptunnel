@@ -261,7 +261,11 @@ func TestStreamProbeAdaptiveWindowSucceedsOnSlowHandshake(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	hello, err := streamFrameBytes(0, 0, nil)
+	frameKeys, err := deriveStreamFrameKeys("test-stream-password", "adaptive-probe", "tcp", "example.com:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello, err := streamFrameBytesAuthenticatedInto(nil, 0, 0, nil, frameKeys.serverToClient)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +279,7 @@ func TestStreamProbeAdaptiveWindowSucceedsOnSlowHandshake(t *testing.T) {
 		go func() { time.Sleep(2 * time.Second); close(ch) }()
 		return &http.Response{
 			StatusCode: 200,
-			Header:     http.Header{DownstreamAcceptedHeader: {"1"}, StreamUplinkSyncHeader: {"1"}},
+			Header:     http.Header{DownstreamAcceptedHeader: {"1"}, StreamUplinkSyncHeader: {"1"}, "X-Stream-Frame-Auth": {streamFrameAuthAlgorithm}},
 			Body:       &delayedHelloBody{ctx: r.Context(), hello: hello, release: ch},
 			Request:    r,
 		}, nil
@@ -292,10 +296,10 @@ func TestStreamProbeAdaptiveWindowSucceedsOnSlowHandshake(t *testing.T) {
 	result := make(chan error, 1)
 	go func() {
 		conn, err := dialXHTTPStream(streamDialArgs{
-			ctx: ctx, cfg: &DialConfig{StreamMode: "stream"},
+			ctx: ctx, cfg: &DialConfig{StreamMode: "stream", Password: "test-stream-password"},
 			rt: rt, client: &http.Client{Transport: rt},
 			reqURL: "http://fixture/stream", sessionID: "adaptive-probe",
-			key: "adaptive-probe", logger: zap.NewNop(), events: hub,
+			key: "adaptive-probe", targetAddr: "example.com:443", network: "tcp", logger: zap.NewNop(), events: hub,
 		})
 		result <- err
 		if conn != nil {

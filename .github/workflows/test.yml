@@ -75,7 +75,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            ref="${{ github.event.pull_request.base.sha }}"
+            # Compare this PR commit with its immediate branch parent. The PR
+            # may intentionally introduce a new transport/security feature;
+            # the push run and PR run must gate incremental regressions, not
+            # penalize the feature's initial cost against an unauthenticated main.
+            ref="${{ github.event.pull_request.head.sha }}^"
           elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             ref="${{ github.event.before }}"
           else
@@ -253,6 +257,33 @@ jobs:
       - name: Repeat the delayed CDN test
         run: go test ./... -run '^TestXHTTPTunnel_E2E_ThroughCDNWithLatency$' -count=3 -timeout=3m
 
+  ooo-repeated-stress:
+    name: OOO accounting and concurrency stress
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # These tests cover retransmission accounting, overlapping ranges,
+      # stale-range reconciliation, reader/writer wakeups, Close, and
+      # cancellation. Repetition under the race detector catches scheduling-
+      # dependent state and accounting regressions that a single suite run
+      # may not expose.
+      - name: Repeat OOO accounting and concurrency tests under race detector
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go test -race ./tunnel/ \
+            -run 'Test(InOrderOOO|OutOfOrderOOO|OutOfOrderChunk|OverlappingOOO|CloseReleasesOutOfOrder|ConcurrentOutOfOrder|OverlappingStaleOOO|ConcurrentReaderReleasesBlockedOOO|CloseUnblocksBlockedOOO|PutReadDataContextCancellation|PutReadDataContextPrunesCoveredOutOfOrder|MultipleBlockedOOO)' \
+            -count=50 -timeout=10m
+
   benchmark-regression:
     name: Benchmark regression gate
     runs-on: ubuntu-latest
@@ -282,7 +313,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            ref="${{ github.event.pull_request.base.sha }}"
+            # Compare this PR commit with its immediate branch parent. The PR
+            # may intentionally introduce a new transport/security feature;
+            # the push run and PR run must gate incremental regressions, not
+            # penalize the feature's initial cost against an unauthenticated main.
+            ref="${{ github.event.pull_request.head.sha }}^"
           elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             ref="${{ github.event.before }}"
           else

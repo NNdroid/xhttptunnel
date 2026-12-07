@@ -1,0 +1,256 @@
+package tunnel
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func offer(chunkKB, windowMB, workers int, timeout time.Duration, modes ...string) sessionConfigOffer {
+	return sessionConfigOffer{
+		ProtocolVersion: offeredProtoVersion,
+		ChunkSizeBytes:  chunkKB * 1000,
+		WindowSizeBytes: int64(windowMB) << 20,
+		MaxPollWorkers:  workers,
+		LongPollTimeout: timeout,
+		Modes:           modes,
+		PadBody:         true,
+	}
+}
+
+func TestNegotiateSessionConfig(t *testing.T) {
+	tests := []struct {
+		name           string
+		client, server sessionConfigOffer
+		want           negotiatedSessionConfig
+	}{
+		{
+			name:   "client chunk larger",
+			client: offer(256, 16, 16, 10*time.Second, "stream", "poll"),
+			server: offer(128, 8, 8, 5*time.Second, "stream", "poll"),
+			want: negotiatedSessionConfig{
+				ProtocolVersion: offeredProtoVersion, ChunkSizeBytes: 128000,
+				WindowSizeBytes: 8 << 20, MaxPollWorkers: 8,
+				LongPollTimeout: 5 * time.Second, Mode: "stream", PadBody: true,
+			},
+		},
+		{
+			name:   "server chunk larger",
+			client: offer(128, 8, 8, 10*time.Second, "poll", "stream"),
+			server: offer(256, 16, 16, 3*time.Second, "stream", "poll"),
+			want: negotiatedSessionConfig{
+				ProtocolVersion: offeredProtoVersion, ChunkSizeBytes: 128000,
+				WindowSizeBytes: 8 << 20, MaxPollWorkers: 8,
+				LongPollTimeout: 3 * time.Second, Mode: "poll", PadBody: true,
+			},
+		},
+		{
+			name:   "padding requires both peers",
+			client: offer(256, 8, 8, 5*time.Second, "poll"),
+			server: func() sessionConfigOffer {
+				o := offer(256, 8, 8, 5*time.Second, "poll")
+				o.PadBody = false
+				return o
+			}(),
+			want: negotiatedSessionConfig{
+				ProtocolVersion: offeredProtoVersion, ChunkSizeBytes: 256000,
+				WindowSizeBytes: 8 << 20, MaxPollWorkers: 8,
+				LongPollTimeout: 5 * time.Second, Mode: "poll", PadBody: false,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := negotiateSessionConfig(tt.client, tt.server)
+			if err != nil {
+				t.Fatalf("negotiateSessionConfig: %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("negotiated config = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNegotiateSessionConfigRejectsInvalidOffers(t *testing.T) {
+	valid := offer(256, 8, 8, 5*time.Second, "stream", "poll")
+	tests := []struct {
+		name           string
+		client, server sessionConfigOffer
+	}{
+		{
+			name: "protocol mismatch",
+			client: func() sessionConfigOffer {
+				o := valid
+				o.ProtocolVersion++
+				return o
+			}(),
+			server: valid,
+		},
+		{
+			name: "invalid chunk",
+			client: func() sessionConfigOffer {
+				o := valid
+				o.ChunkSizeBytes = 1
+				return o
+			}(),
+			server: valid,
+		},
+		{
+			name: "invalid window",
+			client: func() sessionConfigOffer {
+				o := valid
+				o.WindowSizeBytes = -1
+				return o
+			}(),
+			server: valid,
+		},
+		{
+			name: "invalid workers",
+			client: func() sessionConfigOffer {
+				o := valid
+				o.MaxPollWorkers = 1
+				return o
+			}(),
+			server: valid,
+		},
+		{
+			name:   "no common mode",
+			client: offer(256, 8, 8, 5*time.Second, "stream"),
+			server: offer(256, 8, 8, 5*time.Second, "poll"),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := negotiateSessionConfig(tt.client, tt.server); err == nil {
+				t.Fatal("expected negotiation error")
+			}
+		})
+	}
+}
+
+func TestSessionConfigOfferRoundTripAndAuthentication(t *testing.T) {
+	original := offer(384, 16, 12, 7*time.Second, "stream", "poll")
+	payload, err := marshalSessionOffer(original)
+	if err != nil {
+		t.Fatalf("marshalSessionOffer: %v", err)
+	}
+	decoded, err := unmarshalSessionOffer(payload)
+	if err != nil {
+		t.Fatalf("unmarshalSessionOffer: %v", err)
+	}
+	if len(decoded.Modes) != len(original.Modes) || decoded.Modes[0] != original.Modes[0] || decoded.Modes[1] != original.Modes[1] {
+		t.Fatalf("mode preference order changed: got %v want %v", decoded.Modes, original.Modes)
+	}
+	if decoded.ChunkSizeBytes != original.ChunkSizeBytes || decoded.WindowSizeBytes != original.WindowSizeBytes ||
+		decoded.MaxPollWorkers != original.MaxPollWorkers || decoded.LongPollTimeout != original.LongPollTimeout || decoded.PadBody != original.PadBody {
+		t.Fatalf("round-trip changed offer: got %+v want %+v", decoded, original)
+	}
+	sig := sessionConfigMAC("unit-test-psk", "session-123", payload)
+	if !verifySessionConfigMAC("unit-test-psk", "session-123", payload, sig) {
+		t.Fatal("valid session config MAC was rejected")
+	}
+	if verifySessionConfigMAC("wrong-psk", "session-123", payload, sig) {
+		t.Fatal("MAC verified with wrong PSK")
+	}
+	if verifySessionConfigMAC("unit-test-psk", "other-session", payload, sig) {
+		t.Fatal("MAC verified for a different session")
+	}
+	if verifySessionConfigMAC("unit-test-psk", "session-123", payload+"A", sig) {
+		t.Fatal("MAC verified after offer tampering")
+	}
+}
+
+func TestUnmarshalSessionOfferRejectsMalformedAndNonCanonicalValues(t *testing.T) {
+	valid, err := marshalSessionOffer(offer(256, 8, 8, 5*time.Second, "poll"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"", "!", valid + "A", "eA", string(make([]byte, 513))} {
+		t.Run(value, func(t *testing.T) {
+			if _, err := unmarshalSessionOffer(value); err == nil {
+				t.Fatalf("expected malformed offer rejection for %q", value)
+			}
+		})
+	}
+}
+
+func TestValidateSessionOfferRejectsDuplicateModesAndSubsecondTimeout(t *testing.T) {
+	duplicate := offer(256, 8, 8, 5*time.Second, "poll", "poll")
+	if err := validateSessionOffer(duplicate); err == nil {
+		t.Fatal("duplicate modes must be rejected")
+	}
+	subsecond := offer(256, 8, 8, 500*time.Millisecond, "poll")
+	if err := validateSessionOffer(subsecond); err == nil {
+		t.Fatal("sub-second long-poll timeout must be rejected")
+	}
+}
+
+// A reconnect reuses the original authenticated config confirmation. The
+// server may have lost both its active session and the pending offer after a
+// kick/restart, so it must revalidate the signed result against current limits
+// and restore the pending config rather than rejecting every subsequent poll.
+func TestConfirmSessionConfigRestoresAfterSessionRecreation(t *testing.T) {
+	st := newServerState(8)
+	defer st.stop()
+	serverOffer := st.serverSessionOffer()
+	config, err := negotiateSessionConfig(serverOffer, serverOffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "recreated-session"
+	const psk = "reconnect-psk"
+	payload, signature, err := sessionConfigProof(psk, sessionID, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	namer := deriveHeaderNamer(psk, sessionID)
+	req := httptest.NewRequest(http.MethodPost, "http://example.test/stream?"+saltParam+"="+sessionID, nil)
+	req.Header.Set(namer.name(slotSessionConfigAnswer), payload)
+	req.Header.Set(namer.name(slotSessionConfigAnswerMAC), signature)
+	cred := requestCred{key: psk, proto: offeredProtoVersion}
+
+	if status := st.confirmSessionConfig(sessionID, req, cred, namer); status != 0 {
+		t.Fatalf("initial confirmation status = %d", status)
+	}
+	st.sessionsMu.Lock()
+	delete(st.pendingSessionConfigs, sessionID) // consumed by initial session admission
+	st.sessionsMu.Unlock()
+
+	if status := st.confirmSessionConfig(sessionID, req, cred, namer); status != 0 {
+		t.Fatalf("reconfirmation after session loss status = %d, want 0", status)
+	}
+	st.sessionsMu.RLock()
+	pending, ok := st.pendingSessionConfigs[sessionID]
+	st.sessionsMu.RUnlock()
+	if !ok || !pending.confirmed || pending.config != config {
+		t.Fatalf("restored pending config = %+v, exists=%v", pending, ok)
+	}
+}
+
+func TestConfirmSessionConfigRejectsResultOutsideCurrentServerLimits(t *testing.T) {
+	st := newServerState(8)
+	defer st.stop()
+	const sessionID = "incompatible-session"
+	const psk = "reconnect-psk"
+	// This is internally valid, but deliberately exceeds the server's actual
+	// chunk/window/worker offer and therefore cannot be re-admitted.
+	clientOffer := offer(900, 64, maxPollWorkersLimit, 60*time.Second, "poll")
+	config, err := negotiateSessionConfig(clientOffer, clientOffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, signature, err := sessionConfigProof(psk, sessionID, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	namer := deriveHeaderNamer(psk, sessionID)
+	req := httptest.NewRequest(http.MethodPost, "http://example.test/stream?"+saltParam+"="+sessionID, nil)
+	req.Header.Set(namer.name(slotSessionConfigAnswer), payload)
+	req.Header.Set(namer.name(slotSessionConfigAnswerMAC), signature)
+	cred := requestCred{key: psk, proto: offeredProtoVersion}
+	if status := st.confirmSessionConfig(sessionID, req, cred, namer); status != http.StatusBadRequest {
+		t.Fatalf("incompatible confirmation status = %d, want %d", status, http.StatusBadRequest)
+	}
+}

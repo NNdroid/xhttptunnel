@@ -83,7 +83,10 @@ func newWireProxy(t *testing.T, originURL *url.URL) *wireProxy {
 		if reqEdit != nil {
 			body = reqEdit(body)
 		}
-		if reqHeaderEdit != nil {
+		// The setup exchange must remain intact: these tests exercise
+		// tampering of established data requests, not denial of the initial
+		// authenticated session-config handshake.
+		if reqHeaderEdit != nil && !strings.HasSuffix(r.URL.Path, "/.well-known/session-config") {
 			reqHeaderEdit(r.Header, r)
 		}
 
@@ -269,6 +272,14 @@ func waitForEvent(t *testing.T, events chan SessionEvent, kind string, d time.Du
 func TestPollPadLengthTravelsMasked(t *testing.T) {
 	const secret = "pad-mask-secret"
 	const plain = 512
+	zeroMask := make([]byte, maskBytes)
+	maskedZero := maskU16(plain, zeroMask, 16)
+	if maskedZero == uint16(plain) {
+		t.Fatal("zero keystream left the pad length in the clear")
+	}
+	if got := maskU16(int(maskedZero), zeroMask, 16); got != uint16(plain) {
+		t.Fatalf("zero-keystream mask did not round-trip: got %d", got)
+	}
 	distinct := map[string]bool{}
 	for i := 0; i < 64; i++ {
 		nonce, err := newAuthNonce()

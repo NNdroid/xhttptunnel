@@ -21,6 +21,16 @@ type streamTestTransport func(*http.Request) (*http.Response, error)
 
 func (f streamTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+const streamTestPSK = "stream-test-password"
+
+func prepareAuthenticatedStreamUplinkRequest(r *http.Request) requestCred {
+	namer := defaultHeaderNamer()
+	r.Header.Set(namer.name(slotNetwork), "tcp")
+	r.Header.Set(namer.name(slotTarget), "example.com:443")
+	r.Header.Set(streamFrameAuthHeader, streamFrameAuthAlgorithm)
+	return requestCred{key: streamTestPSK, proto: offeredProtoVersion}
+}
+
 type timedStreamBody struct {
 	ctx    context.Context
 	hello  *bytes.Reader
@@ -59,6 +69,10 @@ func TestStreamReconnectResetsAfterHealthyRound(t *testing.T) {
 		})
 		defer hub.close()
 		round := 0
+		frameKeys, err := deriveStreamFrameKeys("test-stream-password", "healthy-reset", "tcp", "example.com:443")
+		if err != nil {
+			t.Fatal(err)
+		}
 		rt := streamTestTransport(func(r *http.Request) (*http.Response, error) {
 			if r.Header.Get("Content-Type") == streamContentType {
 				_, err := io.Copy(io.Discard, r.Body)
@@ -75,14 +89,14 @@ func TestStreamReconnectResetsAfterHealthyRound(t *testing.T) {
 			if round > 3 {
 				life = time.Hour
 			}
-			hello, err := streamFrameBytes(0, 0, nil)
+			hello, err := streamFrameBytesAuthenticatedInto(nil, 0, 0, nil, frameKeys.serverToClient)
 			if err != nil {
 				return nil, err
 			}
 			body := &timedStreamBody{ctx: r.Context(), hello: bytes.NewReader(hello), timer: time.NewTimer(life), closed: make(chan struct{})}
-			return &http.Response{StatusCode: 200, Header: http.Header{DownstreamAcceptedHeader: {"1"}, StreamUplinkSyncHeader: {"1"}}, Body: body, Request: r}, nil
+			return &http.Response{StatusCode: 200, Header: http.Header{DownstreamAcceptedHeader: {"1"}, StreamUplinkSyncHeader: {"1"}, streamFrameAuthHeader: {streamFrameAuthAlgorithm}}, Body: body, Request: r}, nil
 		})
-		conn, err := dialXHTTPStream(streamDialArgs{ctx: ctx, cfg: &DialConfig{StreamMode: "stream"}, rt: rt, client: &http.Client{Transport: rt}, reqURL: "http://fixture/stream", sessionID: "healthy-reset", key: "healthy-reset", logger: zap.NewNop(), events: hub})
+		conn, err := dialXHTTPStream(streamDialArgs{ctx: ctx, cfg: &DialConfig{StreamMode: "stream", Password: "test-stream-password"}, rt: rt, client: &http.Client{Transport: rt}, reqURL: "http://fixture/stream", sessionID: "healthy-reset", key: "healthy-reset", targetAddr: "example.com:443", network: "tcp", logger: zap.NewNop(), events: hub})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,7 +126,8 @@ func TestStreamReadTimeoutKeepsResumableSession(t *testing.T) {
 	defer vc.Close()
 	r, _ := http.NewRequest(http.MethodPost, "http://fixture/stream", io.NopCloser(timeoutStreamReader{}))
 	r.Header.Set(StreamResumeHeader, "1")
-	serveStreamUplink(httptest.NewRecorder(), r, newServerState(1), vc, "timeout-resume", defaultHeaderNamer())
+	cred := prepareAuthenticatedStreamUplinkRequest(r)
+	serveStreamUplinkWithCred(httptest.NewRecorder(), r, newServerState(1), vc, "timeout-resume", cred, defaultHeaderNamer())
 	if vc.isClosed() {
 		t.Fatal("transport read timeout destroyed resumable application state")
 	}
@@ -149,14 +164,22 @@ func (b *slowProgressBody) Read(p []byte) (int, error) {
 func TestStreamSlowReadProgressRefreshesDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := &deadlineResponse{ResponseRecorder: httptest.NewRecorder()}
-		frame := streamFrameStorage(nil, 0, 0, 5, 0)
+		keys, err := deriveStreamFrameKeys(streamTestPSK, "slow-progress", "tcp", "example.com:443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := streamFrameBytesAuthenticatedInto(nil, 0, 0, []byte("12345"), keys.clientToServer)
+		if err != nil {
+			t.Fatal(err)
+		}
 		body := &slowProgressBody{data: frame, w: w}
 		r, _ := http.NewRequest(http.MethodPost, "http://fixture/stream", io.NopCloser(body))
 		r.Header.Set(StreamResumeHeader, "1")
 		vc := newMeekVirtualConn("slow-progress", nil, nil, nil)
 		defer vc.Close()
+		cred := prepareAuthenticatedStreamUplinkRequest(r)
 		start := time.Now()
-		serveStreamUplink(w, r, newServerState(1), vc, "slow-progress", defaultHeaderNamer())
+		serveStreamUplinkWithCred(w, r, newServerState(1), vc, "slow-progress", cred, defaultHeaderNamer())
 		if time.Since(start) <= streamWatchdogTimeout {
 			t.Fatal("fixture did not cross the original frame deadline")
 		}
@@ -197,7 +220,8 @@ func TestStreamCorruptFrameClosesResumableSession(t *testing.T) {
 	defer vc.Close()
 	r, _ := http.NewRequest(http.MethodPost, "http://fixture/stream", io.NopCloser(&fakeUplinkReader{data: meta}))
 	r.Header.Set(StreamResumeHeader, "1")
-	serveStreamUplink(httptest.NewRecorder(), r, newServerState(1), vc, "corrupt-resume", defaultHeaderNamer())
+	cred := prepareAuthenticatedStreamUplinkRequest(r)
+	serveStreamUplinkWithCred(httptest.NewRecorder(), r, newServerState(1), vc, "corrupt-resume", cred, defaultHeaderNamer())
 	if !vc.isClosed() {
 		t.Fatal("corrupt frame on a resumable POST did not close the session")
 	}
@@ -213,7 +237,8 @@ func TestStreamTransportErrorKeepsResumableSession(t *testing.T) {
 	defer vc.Close()
 	r, _ := http.NewRequest(http.MethodPost, "http://fixture/stream", io.NopCloser(&fakeUplinkReader{err: errors.New("connection reset by peer")}))
 	r.Header.Set(StreamResumeHeader, "1")
-	serveStreamUplink(httptest.NewRecorder(), r, newServerState(1), vc, "transport-resume", defaultHeaderNamer())
+	cred := prepareAuthenticatedStreamUplinkRequest(r)
+	serveStreamUplinkWithCred(httptest.NewRecorder(), r, newServerState(1), vc, "transport-resume", cred, defaultHeaderNamer())
 	if vc.isClosed() {
 		t.Fatal("transport error destroyed resumable application state")
 	}
@@ -222,11 +247,12 @@ func TestStreamTransportErrorKeepsResumableSession(t *testing.T) {
 // TestStreamTransportErrorClosesLegacySession preserves the older contract
 // for clients that do not opt into resume: any read failure ends the session,
 // because those clients have no way to reconnect without losing state.
-func TestStreamTransportErrorClosesLegacySession(t *testing.T) {
+func TestStreamTransportErrorClosesNonResumableSession(t *testing.T) {
 	vc := newMeekVirtualConn("transport-legacy", nil, nil, nil)
 	defer vc.Close()
 	r, _ := http.NewRequest(http.MethodPost, "http://fixture/stream", io.NopCloser(&fakeUplinkReader{err: errors.New("connection reset by peer")}))
-	serveStreamUplink(httptest.NewRecorder(), r, newServerState(1), vc, "transport-legacy", defaultHeaderNamer())
+	cred := prepareAuthenticatedStreamUplinkRequest(r)
+	serveStreamUplinkWithCred(httptest.NewRecorder(), r, newServerState(1), vc, "transport-legacy", cred, defaultHeaderNamer())
 	if !vc.isClosed() {
 		t.Fatal("transport error on a legacy POST did not close the session")
 	}

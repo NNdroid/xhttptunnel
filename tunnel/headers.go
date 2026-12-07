@@ -112,6 +112,13 @@ const StreamUplinkSyncHeader = "X-Sync"
 // Response-only.
 const SessionCreatedHeader = "X-Fresh"
 
+// SessionConfigAnswerHeader and SessionConfigAnswerMACHeader are returned by
+// the authenticated pre-session negotiation exchange. Requests reuse the
+// existing X-Ingest slot for compact offer/confirmation proofs, preserving
+// compatibility with older fallback scrubbers.
+const SessionConfigAnswerHeader = "X-Session-Answer"
+const SessionConfigAnswerMACHeader = "X-Session-Answer-Sig"
+
 // protocolHeaders is every header this protocol reads or writes. It is the
 // registry the fallback scrubber and its completeness test iterate, so a
 // header added here without being classified is caught rather than leaked.
@@ -137,6 +144,8 @@ var protocolHeaders = []string{
 	DownstreamAcceptedHeader,
 	StreamUplinkSyncHeader,
 	SessionCreatedHeader,
+	SessionConfigAnswerHeader,
+	SessionConfigAnswerMACHeader,
 }
 
 // responseOnlyHeaders are the protocol headers the server sends and the client
@@ -179,6 +188,8 @@ const (
 	slotDownstreamAccepted
 	slotStreamUplinkSync
 	slotSessionCreated
+	slotSessionConfigAnswer
+	slotSessionConfigAnswerMAC
 	slotCount
 )
 
@@ -246,6 +257,8 @@ func defaultHeaderNamer() headerNamer {
 			DownstreamAcceptedHeader,
 			StreamUplinkSyncHeader,
 			SessionCreatedHeader,
+			SessionConfigAnswerHeader,
+			SessionConfigAnswerMACHeader,
 		},
 	}
 }

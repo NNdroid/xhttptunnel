@@ -299,9 +299,13 @@ func streamFrameBytes(seq, ack uint64, payload []byte) ([]byte, error) {
 const streamEnvelopeHeader = 22
 
 func streamFrameStorage(scratch []byte, seq, ack uint64, length, pad int) []byte {
+	return streamFrameStorageWithTrailer(scratch, seq, ack, length, pad, 0)
+}
+
+func streamFrameStorageWithTrailer(scratch []byte, seq, ack uint64, length, pad, trailer int) []byte {
 	total := streamEnvelopeHeader + pad + length
-	if cap(scratch) < total {
-		scratch = make([]byte, total)
+	if cap(scratch) < total+trailer {
+		scratch = make([]byte, total, total+trailer)
 	}
 	buf := scratch[:total]
 	binary.BigEndian.PutUint64(buf[0:8], seq)

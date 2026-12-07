@@ -76,6 +76,10 @@ var errStreamUnavailable = errors.New("tunnel: streaming downlink unavailable")
 // (HTTP 401/407). Retrying cannot help, so the tunnel aborts with this.
 var errAuthRejected = errors.New("tunnel: authentication rejected by server")
 
+// errStreamProtocolMismatch means the peer does not implement mandatory
+// protocol-v5 HMAC-SHA256-128 Stream frames. It is fatal, not a poll fallback.
+var errStreamProtocolMismatch = errors.New("tunnel: incompatible Stream protocol; protocol v5 HMAC-SHA256-128 required")
+
 // errTargetDenied reports that the server refused the session's target (HTTP
 // 403). attachOrCreateSession runs the allowlist before it registers the
 // session, so a poll retry cannot succeed — there is no session to poll and
@@ -333,6 +337,7 @@ type streamDialArgs struct {
 	events       *eventHub
 	onReady      func()
 	namer        headerNamer
+	frameKeys    streamFrameKeys
 }
 
 // dialXHTTPStream runs the stream-mode pump: one persistent GET whose
@@ -341,6 +346,11 @@ type streamDialArgs struct {
 // signals DialXHTTP to fall back to the poll mode.
 func dialXHTTPStream(a streamDialArgs) (net.Conn, error) {
 	logger := a.logger
+	keys, keyErr := deriveStreamFrameKeys(a.cfg.Password, a.sessionID, a.network, a.targetAddr)
+	if keyErr != nil {
+		return nil, fmt.Errorf("%w: stream mode requires frame-authentication credentials: %v", errStreamUnavailable, keyErr)
+	}
+	a.frameKeys = keys
 	virtualConn := newMeekVirtualConn(a.sessionID, a.localAddr, a.remoteAddr, logger)
 	virtualConn.namer = a.namer
 	window, err := windowBytes(a.cfg.WindowSizeMB)
@@ -414,6 +424,11 @@ func dialXHTTPStream(a streamDialArgs) (net.Conn, error) {
 			if errors.Is(err, errAuthRejected) {
 				virtualConn.setCloseErr(err)
 				a.events.emit(TunnelDied{SessionID: a.sessionID, Target: a.targetAddr, Network: a.network, Reason: "auth rejected", Detail: err.Error()})
+				return
+			}
+			if errors.Is(err, errStreamProtocolMismatch) {
+				virtualConn.setCloseErr(err)
+				a.events.emit(TunnelDied{SessionID: a.sessionID, Target: a.targetAddr, Network: a.network, Reason: "incompatible Stream protocol", Detail: err.Error()})
 				return
 			}
 			if errors.Is(err, errTargetDenied) {
@@ -720,6 +735,9 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 		if resp.StatusCode == http.StatusProxyAuthRequired || resp.StatusCode == http.StatusUnauthorized {
 			return false, errAuthRejected
 		}
+		if resp.StatusCode == http.StatusUpgradeRequired {
+			return false, errStreamProtocolMismatch
+		}
 		if resp.StatusCode == http.StatusForbidden {
 			a.events.emit(TargetDenied{SessionID: a.sessionID, Target: a.targetAddr, Network: a.network, Remote: resp.Request.RemoteAddr})
 			return false, errTargetDenied
@@ -729,6 +747,12 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 		// the reason travels in the error so an operator can tell them apart
 		// from a genuine "cannot stream" verdict in the log.
 		return false, fmt.Errorf("%w (origin answered HTTP %d)", errStreamUnavailable, resp.StatusCode)
+	}
+	if resp.Header.Get(streamFrameAuthHeader) != streamFrameAuthAlgorithm {
+		// A missing or different algorithm is a protocol mismatch, not a
+		// compatibility signal. Never start an unauthenticated upload.
+		_ = resp.Body.Close()
+		return false, fmt.Errorf("%w (origin does not advertise the required Stream frame algorithm)", errStreamProtocolMismatch)
 	}
 	if resp.Header.Get(a.namer.name(slotDownstreamAccepted)) != "1" {
 		// Old origin or a proxy that dropped the header: it ran the long-poll
@@ -825,6 +849,9 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 			failRound(err)
 			return
 		}
+		// The response selected the MAC for this stream round. This header is
+		// a capability selector only; either accepted algorithm remains keyed.
+		upReq.Header.Set(streamFrameAuthHeader, streamFrameAuthAlgorithm)
 		upResp, uerr := client.Do(upReq)
 		if uerr != nil {
 			failRound(uerr)
@@ -870,15 +897,23 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 		f   streamFrame
 		err error
 	}
+	downMAC, macErr := newStreamFrameMACState(a.frameKeys.serverToClient)
+	if macErr != nil {
+		return false, macErr
+	}
 	firstC := make(chan firstResult, 1)
+	var firstScratch []byte
 	go func() {
-		f, err := readStreamFrame(resp.Body)
+		f, err := readStreamFrameAuthenticatedWithState(resp.Body, &firstScratch, downMAC)
 		firstC <- firstResult{f: f, err: err}
 	}()
 	var first streamFrame
 	select {
 	case res := <-firstC:
 		if res.err != nil {
+			if errors.Is(res.err, errStreamFrameAuthentication) || errors.Is(res.err, errCorruptStreamFrame) {
+				virtualConn.Close()
+			}
 			// Sample the round state BEFORE finish(): it cancels roundCtx, after
 			// which every cancellation looks like ours.
 			canceledByRound := roundCtx.Err() != nil && pumpCtx.Err() == nil
@@ -967,8 +1002,11 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 	var readScratch []byte
 	// Downlink reader (this goroutine): frames into the reassembly buffer.
 	for {
-		f, rerr := readStreamFrameInto(resp.Body, &readScratch)
+		f, rerr := readStreamFrameAuthenticatedWithState(resp.Body, &readScratch, downMAC)
 		if rerr != nil {
+			if errors.Is(rerr, errStreamFrameAuthentication) || errors.Is(rerr, errCorruptStreamFrame) {
+				virtualConn.Close()
+			}
 			// Drain the uplink goroutines before reporting.
 			finish()
 			if uerr := roundErrCause(roundErr); uerr != nil {
@@ -1014,6 +1052,10 @@ func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *mee
 	var lastAckSent uint64
 	lastSent := time.Now().Add(-streamUplinkKeepalive)
 	var sendScratch []byte
+	upMAC, macErr := newStreamFrameMACState(a.frameKeys.clientToServer)
+	if macErr != nil {
+		return macErr
+	}
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1023,7 +1065,7 @@ func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *mee
 			dispatchSeq = currentAck
 		}
 		ack := virtualConn.consumedUpSeq()
-		frame, currentSeq, err := virtualConn.writeBuf.getStreamFrame(currentAck, dispatchSeq, ack, a.uploadChunk, sendScratch)
+		frame, currentSeq, err := virtualConn.writeBuf.getAuthenticatedStreamFrameWithState(currentAck, dispatchSeq, ack, a.uploadChunk, sendScratch, upMAC)
 		if err != nil {
 			return err
 		}
@@ -1037,7 +1079,7 @@ func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *mee
 				// session down and ships the close marker — that is what
 				// lets pumpDone fire in milliseconds. Leaving the pipe open
 				// here made every local Close() burn the full 2s grace.
-				frame, err := streamCloseFrameBytes(dispatchSeq, virtualConn.consumedUpSeq())
+				frame, err := streamCloseFrameBytesAuthenticatedWithState(dispatchSeq, virtualConn.consumedUpSeq(), upMAC)
 				if err != nil {
 					return err
 				}
@@ -1059,7 +1101,7 @@ func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *mee
 			}
 			// Ack-only keepalive: the server frees its downlink buffer from
 			// these, so they must flow even with an idle uplink.
-			frame, err := streamFrameBytesInto(sendScratch, dispatchSeq, ack, nil)
+			frame, err := streamFrameBytesAuthenticatedWithState(sendScratch, dispatchSeq, ack, nil, upMAC)
 			if err != nil {
 				return err
 			}
@@ -1124,6 +1166,7 @@ func applyStreamRequestHeaders(req *http.Request, cfg *DialConfig, targetAddr, n
 		req.Header.Set(namer.name(slotSessionID), sessionID)
 	}
 	req.Header.Set(namer.name(slotProto), strconv.Itoa(offeredProtoVersion))
+	// Protocol v5 requires HMAC-SHA256-128 for every Stream frame.
 	// The PSK itself never goes on the wire, so a captured request leaks
 	// nothing, and the per-request nonce makes replay a no-op.
 	//
@@ -1138,7 +1181,7 @@ func applyStreamRequestHeaders(req *http.Request, cfg *DialConfig, targetAddr, n
 		target:    targetAddr,
 		method:    req.Method,
 		proto:     offeredProtoVersion,
-		caps:      CapPadBody,
+		caps:      sessionPadCapability(cfg),
 		ack:       ack,
 		pad:       strconv.Itoa(pad),
 		bodyKind:  bodyKindFor(req),
@@ -1146,7 +1189,8 @@ func applyStreamRequestHeaders(req *http.Request, cfg *DialConfig, targetAddr, n
 	}, namer); err != nil {
 		return fmt.Errorf("tunnel: could not generate a nonce: %w", err)
 	}
-	// The capability is written by the signer too, since it is signed: an
-	// origin that ignores the header keeps the old shape.
+	if err := setSessionConfigConfirmation(req, cfg, sessionID, namer); err != nil {
+		return fmt.Errorf("tunnel: could not confirm session config: %w", err)
+	}
 	return nil
 }

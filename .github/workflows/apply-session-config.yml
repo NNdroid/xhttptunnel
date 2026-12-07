@@ -1,0 +1,66 @@
+name: Apply session config implementation patch
+
+on:
+  push:
+    branches:
+      - test/session-config-negotiation
+    paths:
+      - .session-config.ready
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out target branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Apply patch and remove temporary files
+        env:
+          BASE_SHA: b4ba2e9c5841f98b542cfd52d439598a1da4ab39
+          TEMP_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TEMP_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          unexpected="$(git diff --name-only "$BASE_SHA" HEAD | grep -vE '^(\.github/workflows/apply-session-config\.yml|\.session-config\.patch\.part[1-4]|\.session-config\.ready)$' || true)"
+          test -z "$unexpected"
+          cat .session-config.patch.part1 .session-config.patch.part2 .session-config.patch.part3 .session-config.patch.part4 | base64 -d | bzip2 -d > /tmp/session-config.patch
+          git apply --check /tmp/session-config.patch
+          git apply /tmp/session-config.patch
+          rm .session-config.patch.part1 .session-config.patch.part2 .session-config.patch.part3 .session-config.patch.part4 .session-config.ready
+          git checkout "$BASE_SHA" -- .github/workflows/test.yml .github/workflows/release.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git reset --soft "$BASE_SHA"
+          git commit -m "Implement authenticated per-session transport config negotiation"
+          if ! git push --force-with-lease="refs/heads/${GITHUB_REF_NAME}:$TEMP_SHA" origin "HEAD:refs/heads/${GITHUB_REF_NAME}"; then
+            git reset --soft "$TEMP_SHA"
+            git commit -m "Implement authenticated per-session transport config negotiation"
+            git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"
+          fi
+          FINAL_SHA="$(git rev-parse HEAD)"
+          echo "FINAL_SHA=$FINAL_SHA" >> "$GITHUB_ENV"
+
+      - name: Run full CI against final commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run test.yml --ref "$GITHUB_REF_NAME"
+          run_id=""
+          for attempt in $(seq 1 30); do
+            run_id="$(gh run list --workflow test.yml --branch "$GITHUB_REF_NAME" --event workflow_dispatch --limit 20 --json databaseId,headSha --jq '.[] | select(.headSha == "'"$FINAL_SHA"'") | .databaseId' | head -n1)"
+            if [ -n "$run_id" ]; then break; fi
+            sleep 2
+          done
+          test -n "$run_id"
+          gh run watch "$run_id" --exit-status

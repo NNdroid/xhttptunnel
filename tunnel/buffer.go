@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -381,6 +382,10 @@ func (rb *reliableBuffer) copyRangeLocked(dst []byte, start int) {
 // getStreamFrame copies from the reliable ring straight into the wire frame,
 // avoiding the intermediate pooled payload and its second bulk copy.
 func (rb *reliableBuffer) getStreamFrame(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte) ([]byte, uint64, error) {
+	return rb.getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack, maxLen, scratch, 0)
+}
+
+func (rb *reliableBuffer) getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte, trailer int) ([]byte, uint64, error) {
 	rb.mu.Lock()
 	seq, length, start := rb.sliceRangeLocked(remoteAck, dispatchSeq, maxLen)
 	if length == 0 {
@@ -390,8 +395,8 @@ func (rb *reliableBuffer) getStreamFrame(remoteAck, dispatchSeq, ack uint64, max
 	// The band measures the wire object, envelope header included: with the
 	// frame layer no longer padding (padInTransport), this is the only pad a
 	// streamed frame carries and it must account for all 22 header bytes.
-	pad := padLenFor(streamEnvelopeHeader + length)
-	frame := streamFrameStorage(scratch, seq, ack, length, pad)
+	pad := padLenFor(streamEnvelopeHeader + length + trailer)
+	frame := streamFrameStorageWithTrailer(scratch, seq, ack, length, pad, trailer)
 	rb.copyRangeLocked(frame[streamEnvelopeHeader+pad:], start)
 	if !rb.pendingBeyond(seq + uint64(length)) {
 		rb.cond.Broadcast()
@@ -400,6 +405,27 @@ func (rb *reliableBuffer) getStreamFrame(remoteAck, dispatchSeq, ack uint64, max
 	_, err := rand.Read(frame[streamEnvelopeHeader : streamEnvelopeHeader+pad])
 	return frame, seq, err
 }
+
+// getAuthenticatedStreamFrame builds a reliable-buffer frame and appends its
+// directional authentication tag. The payload is MACed in place without an
+// intermediate copy; the returned buffer owns both payload and tag.
+func (rb *reliableBuffer) getAuthenticatedStreamFrame(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch, key []byte) ([]byte, uint64, error) {
+	state, err := newStreamFrameMACState(key)
+	if err != nil {
+		return nil, dispatchSeq, err
+	}
+	return rb.getAuthenticatedStreamFrameWithState(remoteAck, dispatchSeq, ack, maxLen, scratch, state)
+}
+
+func (rb *reliableBuffer) getAuthenticatedStreamFrameWithState(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte, state *streamFrameMACState) ([]byte, uint64, error) {
+	frame, seq, err := rb.getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack, maxLen, scratch, streamFrameAuthTagSize)
+	if err != nil || len(frame) == 0 {
+		return frame, seq, err
+	}
+	frame, err = appendStreamFrameMACWithState(frame, state)
+	return frame, seq, err
+}
+
 func (rb *reliableBuffer) sliceRangeLocked(remoteAck uint64, dispatchSeq uint64, maxLen int) (uint64, int, int) {
 	// Discard data the peer has already acknowledged (advance the tail cursor)
 	freed := false
@@ -609,8 +635,13 @@ func (rb *reliableBuffer) setWriteDeadline(t time.Time) error {
 
 type meekVirtualConn struct {
 	sessionID string
-	local     net.Addr
-	remote    net.Addr
+	// sessionConfig is installed before this connection is published in the
+	// server registry and is immutable thereafter. It is zero-valued for
+	// sessions created by peers that do not implement config negotiation.
+	sessionConfig    negotiatedSessionConfig
+	hasSessionConfig bool
+	local            net.Addr
+	remote           net.Addr
 
 	// namer resolves this session's protocol header names. Only the client uses
 	// this field: it is set once at dial time. The server deliberately keeps no
@@ -1002,6 +1033,26 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 			// drainContiguous — called by Read and by the next
 			// successful write — moves it to readBuf when capacity
 			// returns.
+			if existing, dup := c.oooBuf[seq]; dup {
+				// Retransmissions must not reserve the same bytes twice.
+				// Preserve the existing prefix if the retransmission is
+				// shorter; account only for any newly appended suffix.
+				if len(data) <= len(existing) {
+					if len(data) == len(existing) && !bytes.Equal(data, existing) {
+						c.oooBuf[seq] = bytes.Clone(data)
+					}
+					return c.nextReadSeq, nil
+				}
+				growth := len(data) - len(existing)
+				if c.oooBytes+growth <= c.maxOOOBytes {
+					extended := make([]byte, len(data))
+					copy(extended, existing)
+					copy(extended[len(existing):], data[len(existing):])
+					c.oooBuf[seq] = extended
+					c.oooBytes += growth
+				}
+				return c.nextReadSeq, nil
+			}
 			if len(c.oooBuf) < maxOutOfOrderChunks && c.oooBytes+len(data) <= c.maxOOOBytes {
 				dataCopy := bytes.Clone(data)
 				c.oooBuf[seq] = dataCopy
@@ -1070,12 +1121,31 @@ func (c *meekVirtualConn) notifyReceive() {
 // minimum on the way out, so the next call is O(1) instead of another scan.
 // Caller must hold readCond.L.
 func (c *meekVirtualConn) reapStaleOOO() {
-	min, valid := uint64(0), false
-	for seq, data := range c.oooBuf {
+	// Process stale ranges in sequence order. Map iteration is deliberately
+	// randomized by Go; allowing it to choose the winner of overlapping bytes
+	// makes the reconstructed stream nondeterministic.
+	keys := make([]uint64, 0, len(c.oooBuf))
+	for seq := range c.oooBuf {
+		keys = append(keys, seq)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+
+	// An entry already keyed at the cursor starts later than every stale
+	// range. Merge it last so earlier sequence ranges retain precedence over
+	// their overlap while later ranges can still extend the uncovered tail.
+	cursorData := c.oooBuf[c.nextReadSeq]
+	if cursorData != nil {
+		delete(c.oooBuf, c.nextReadSeq)
+		c.oooBytes -= len(cursorData)
+	}
+
+	var merged []byte
+	for _, seq := range keys {
 		if seq >= c.nextReadSeq {
-			if !valid || seq < min {
-				min, valid = seq, true
-			}
+			continue
+		}
+		data := c.oooBuf[seq]
+		if data == nil {
 			continue
 		}
 		delete(c.oooBuf, seq)
@@ -1085,20 +1155,24 @@ func (c *meekVirtualConn) reapStaleOOO() {
 			continue
 		}
 		suffix := data[int(c.nextReadSeq-seq):]
-		if existing, ok := c.oooBuf[c.nextReadSeq]; ok {
-			if len(existing) >= len(suffix) {
-				// The suffix adds nothing; keep the longer cached copy.
-				if !valid || c.nextReadSeq < min {
-					min, valid = c.nextReadSeq, true
-				}
-				continue
-			}
-			c.oooBytes -= len(existing)
+		if len(suffix) > len(merged) {
+			merged = append(merged, suffix[len(merged):]...)
 		}
-		c.oooBuf[c.nextReadSeq] = suffix
-		c.oooBytes += len(suffix)
-		if !valid || c.nextReadSeq < min {
-			min, valid = c.nextReadSeq, true
+	}
+	if len(cursorData) > len(merged) {
+		merged = append(merged, cursorData[len(merged):]...)
+	}
+	if len(merged) > 0 {
+		c.oooBuf[c.nextReadSeq] = merged
+		c.oooBytes += len(merged)
+	}
+
+	// Refresh the cached minimum after re-keying. This is the only full scan
+	// on the stale-entry path; the steady-state drain remains O(1).
+	min, valid := uint64(0), false
+	for seq := range c.oooBuf {
+		if !valid || seq < min {
+			min, valid = seq, true
 		}
 	}
 	c.oooMinSeq = min

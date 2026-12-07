@@ -418,7 +418,14 @@ func maskU16(v int, m []byte, off int) uint16 {
 	if off+2 > len(m) {
 		return uint16(v)
 	}
-	return uint16(v) ^ binary.BigEndian.Uint16(m[off:])
+	mask := binary.BigEndian.Uint16(m[off:])
+	// A zero keystream would put the pad length on the wire unchanged. Map
+	// that single value to a fixed nonzero mask; both masking and unmasking
+	// use this function, so the transform remains reversible.
+	if mask == 0 {
+		mask = 0x8000
+	}
+	return uint16(v) ^ mask
 }
 
 func maskU64(v uint64, m []byte, off int) uint64 {

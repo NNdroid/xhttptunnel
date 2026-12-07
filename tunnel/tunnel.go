@@ -258,25 +258,24 @@ const defaultMaxSessions = 2000
 // single place to change when a frame-format revision lands; clients refuse
 // servers that report a newer generation rather than corrupting silently.
 const (
-	// tunnelProtoVersion names the frame generation the X-Ver header
-	// carries. Servers advertise it and clients refuse a newer one, so it only
-	// moves when the frame layout changes.
+	// tunnelProtoVersion names the baseline frame generation advertised in
+	// X-Ver. It stays at 1 while the legacy frame format remains supported;
+	// authenticated Stream frames are selected independently by generation 4
+	// and the explicit response capability.
 	tunnelProtoVersion = 1
 	// authProtoVersion is the generation that first required the signed
 	// nonce. It is what min_proto_version gates on, separately from what a
 	// current client offers, so raising offeredProtoVersion below does not
 	// quietly reopen the bare-token path for an operator who pinned 2.
 	authProtoVersion = 2
-	// offeredProtoVersion is the generation a current client announces. It
-	// tracks tunnelProtoVersion and additionally advances for changes that do
-	// not alter frames: 2 was the signed-nonce credential scheme and 3 binds
-	// the request metadata and both bodies into that signature, so a request
-	// that a middlebox rewrote is refused instead of being ingested.
-	offeredProtoVersion = 3
+	// offeredProtoVersion is the current authentication/capability generation:
+	// v5 requires HMAC-SHA256-128 authenticated Stream frames.
+	offeredProtoVersion = 5
 	// bodyProtoVersion is the generation that carries a body signature and
 	// masks the sequence counters. Anything below it is authenticated by
 	// credential alone and keeps the old plaintext metadata.
-	bodyProtoVersion = 3
+	streamFrameAuthProtoVersion = 5
+	bodyProtoVersion            = 3
 )
 
 // errProtoTooNew reports a server speaking a protocol generation this client
@@ -344,7 +343,11 @@ type serverState struct {
 	bufferBudget    *bufferBudget
 	sessionsMu      sync.RWMutex
 	sessions        map[string]*meekVirtualConn
-	maxSessions     int
+	// pendingSessionConfigs holds authenticated negotiation results until the
+	// first data request creates the corresponding session. Guarded by
+	// sessionsMu and bounded/expired on insertion.
+	pendingSessionConfigs map[string]pendingSessionConfig
+	maxSessions           int
 	// maxPerIP bounds sessions from one client address (0 = unlimited). The
 	// global cap alone lets a single PSK holder — or one compromised machine —
 	// starve everyone else out of the registry.
@@ -458,15 +461,16 @@ func newServerState(maxSessions int) *serverState {
 		maxSessions = defaultMaxSessions
 	}
 	return &serverState{
-		sessions:             make(map[string]*meekVirtualConn),
-		perIP:                make(map[string]int),
-		maxSessions:          maxSessions,
-		maxUploadsPerSession: maxPumpWorkers,
-		nonces:               newNonceWindow(),
-		brutalRates:          make(map[uint64]uint64),
-		brutalConns:          make(map[uint64]net.Conn),
-		brutalConnIDs:        make(map[net.Conn]uint64),
-		stopCleaner:          make(chan struct{}),
+		sessions:              make(map[string]*meekVirtualConn),
+		pendingSessionConfigs: make(map[string]pendingSessionConfig),
+		perIP:                 make(map[string]int),
+		maxSessions:           maxSessions,
+		maxUploadsPerSession:  maxPumpWorkers,
+		nonces:                newNonceWindow(),
+		brutalRates:           make(map[uint64]uint64),
+		brutalConns:           make(map[uint64]net.Conn),
+		brutalConnIDs:         make(map[net.Conn]uint64),
+		stopCleaner:           make(chan struct{}),
 	}
 }
 

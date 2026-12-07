@@ -123,7 +123,11 @@ func (st *serverState) attachOrCreateSession(xl *XHTTPListener, sessionID, targe
 			return nil, false, http.StatusServiceUnavailable
 		}
 	}
+	config, hasConfig := st.pendingSessionConfigLocked(sessionID)
 	window := st.windowSize
+	if hasConfig && config.WindowSizeBytes > 0 {
+		window = int(config.WindowSizeBytes)
+	}
 	if window == 0 {
 		window = defaultWindowBytes
 	}
@@ -134,7 +138,14 @@ func (st *serverState) attachOrCreateSession(xl *XHTTPListener, sessionID, targe
 		st.events.emit(SessionLimitRejected{SessionID: sessionID, Remote: remoteAddr})
 		return nil, false, http.StatusServiceUnavailable
 	}
+	if hasConfig {
+		st.consumePendingSessionConfigLocked(sessionID)
+	}
 	vConn = newMeekVirtualConn(sessionID, stringAddr(host), stringAddr(remoteAddr), st.lg())
+	if hasConfig {
+		vConn.sessionConfig = config
+		vConn.hasSessionConfig = true
+	}
 	vConn.writeBuf = newReliableBuffer(window)
 	vConn.setReceiveWindow(window)
 	vConn.budget, vConn.reservation = st.bufferBudget, reservation
@@ -172,6 +183,11 @@ func (st *serverState) attachOrCreateSession(xl *XHTTPListener, sessionID, targe
 	default:
 		st.removeSession(sessionID)
 		vConn.Close()
+		if hasConfig {
+			// Admission failed after the pending config was consumed. Restore it
+			// so a retry cannot silently fall back to default session limits.
+			st.rememberPendingSessionConfig(sessionID, config)
+		}
 		lg.Warn("❌ [Server] session queue full, refusing new session", zap.String("session", sessionID), zap.String("remote", remoteAddr))
 		return nil, false, http.StatusServiceUnavailable
 	}
@@ -195,6 +211,19 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 		return
 	}
 	logger := st.lg()
+	if !supportsAuthenticatedStream(cred) {
+		nginxError(w, http.StatusUpgradeRequired)
+		return
+	}
+	var frameMAC *streamFrameMACState
+	keys, err := deriveStreamFrameKeys(cred.key, sessionID, r.Header.Get(namer.name(slotNetwork)), r.Header.Get(namer.name(slotTarget)))
+	if err != nil {
+		return
+	}
+	frameMAC, err = newStreamFrameMACState(keys.serverToClient)
+	if err != nil {
+		return
+	}
 	if created {
 		logger.Debug("📡 [Stream] new session established streaming downlink", zap.String("session", sessionID))
 	} else {
@@ -231,10 +260,11 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 	h.Set("Expires", "0")
 	h.Set("X-Accel-Buffering", "no")
 	h.Set("Access-Control-Allow-Origin", st.corsAllowOrigin())
-	h.Set("Access-Control-Expose-Headers", namer.exposeList(
-		[]headerSlot{slotSeq, slotAck, slotSessionID, slotDownstreamAccepted, slotCaps, slotPollTimeout}))
+	exposed := namer.exposeList([]headerSlot{slotSeq, slotAck, slotSessionID, slotDownstreamAccepted, slotCaps, slotPollTimeout})
+	h.Set("Access-Control-Expose-Headers", exposed+", X-Stream-Frame-Auth")
 	h.Set(namer.name(slotDownstreamAccepted), "1")
 	h.Set(namer.name(slotStreamUplinkSync), "1")
+	h.Set(streamFrameAuthHeader, streamFrameAuthAlgorithm)
 	// Echo the pad-body capability the client announced. It means this side
 	// reads the transport-level pad, so padding belongs in the envelope rather
 	// than the frame: with both ends agreed, a streamed frame carries exactly
@@ -257,7 +287,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 	// The same long-poll window the poll path advertises. The streaming
 	// client runs the same recovery machinery, so it needs the same way to
 	// tell "the path is gone" from "the server had nothing to say".
-	h.Set(namer.name(slotPollTimeout), strconv.Itoa(int(st.longPollTimeout.Seconds())))
+	h.Set(namer.name(slotPollTimeout), strconv.Itoa(int(vConn.sessionPollTimeout(st.longPollTimeout).Seconds())))
 	w.WriteHeader(http.StatusOK)
 
 	rc := http.NewResponseController(w)
@@ -301,7 +331,8 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 	vConn.downWindowMu.Lock()
 	helloSeq := vConn.downDispatchSeq
 	vConn.downWindowMu.Unlock()
-	hello, err := streamFrameBytes(helloSeq, vConn.consumedUpSeq(), nil)
+	var hello []byte
+	hello, err = streamFrameBytesAuthenticatedWithState(nil, helloSeq, vConn.consumedUpSeq(), nil, frameMAC)
 	if err != nil {
 		return
 	}
@@ -319,7 +350,10 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 			vConn.downWindowMu.Lock()
 			byeSeq := vConn.downDispatchSeq
 			vConn.downWindowMu.Unlock()
-			if bye, err := streamCloseFrameBytes(byeSeq, vConn.consumedUpSeq()); err == nil {
+			var bye []byte
+			var err error
+			bye, err = streamCloseFrameBytesAuthenticatedWithState(byeSeq, vConn.consumedUpSeq(), frameMAC)
+			if err == nil {
 				_, _ = w.Write(bye)
 				_ = rc.Flush()
 			}
@@ -355,7 +389,10 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 			vConn.downWindowMu.Lock()
 			byeSeq := vConn.downDispatchSeq
 			vConn.downWindowMu.Unlock()
-			if bye, err := streamCloseFrameBytes(byeSeq, vConn.consumedUpSeq()); err == nil {
+			var bye []byte
+			var err error
+			bye, err = streamCloseFrameBytesAuthenticatedWithState(byeSeq, vConn.consumedUpSeq(), frameMAC)
+			if err == nil {
 				_, _ = w.Write(bye)
 				_ = rc.Flush()
 			}
@@ -385,7 +422,10 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 		} else {
 			scratch = sendScratch
 		}
-		frame, myDownSeq, err := vConn.writeBuf.getStreamFrame(vConn.downPeerAck.Load(), vConn.downDispatchSeq, ack, currentMaxSendBufSize(), scratch)
+		var frame []byte
+		var myDownSeq uint64
+		var err error
+		frame, myDownSeq, err = vConn.writeBuf.getAuthenticatedStreamFrameWithState(vConn.downPeerAck.Load(), vConn.downDispatchSeq, ack, vConn.sessionChunkSize(), scratch, frameMAC)
 		if len(frame) > 0 {
 			vConn.downDispatchSeq = myDownSeq + uint64(binary.BigEndian.Uint32(frame[16:20]))
 		} else {
@@ -410,7 +450,8 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 			// Idle: keepalive frame resets intermediary read timeouts and the
 			// session's idle stamp, then park until data, client departure,
 			// or the next keepalive tick.
-			ka, err := streamFrameBytesInto(scratch, myDownSeq, ack, nil)
+			var ka []byte
+			ka, err = streamFrameBytesAuthenticatedWithState(scratch, myDownSeq, ack, nil, frameMAC)
 			if err != nil {
 				return
 			}
@@ -470,14 +511,39 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 // body is a continuous frame stream. It returns when the client ends the
 // tunnel, so it must run before the bounded-body poll path.
 func serveStreamUplink(w http.ResponseWriter, r *http.Request, st *serverState, vConn *meekVirtualConn, sessionID string, namer headerNamer) {
+	serveStreamUplinkWithCred(w, r, st, vConn, sessionID, requestCred{}, namer)
+}
+
+func serveStreamUplinkWithCred(w http.ResponseWriter, r *http.Request, st *serverState, vConn *meekVirtualConn, sessionID string, cred requestCred, namer headerNamer) {
 	logger := st.lg()
 	defer r.Body.Close()
 	rc := http.NewResponseController(w)
 	var readScratch []byte
 	reader := &streamDeadlineReader{r: r.Body, rc: rc}
+	if !supportsAuthenticatedStream(cred) {
+		nginxError(w, http.StatusUpgradeRequired)
+		return
+	}
+	var frameMAC *streamFrameMACState
+	keys, err := deriveStreamFrameKeys(cred.key, sessionID, r.Header.Get(namer.name(slotNetwork)), r.Header.Get(namer.name(slotTarget)))
+	if err != nil {
+		vConn.Close()
+		return
+	}
+	if r.Header.Get(streamFrameAuthHeader) != streamFrameAuthAlgorithm {
+		vConn.Close()
+		return
+	}
+	frameMAC, err = newStreamFrameMACState(keys.clientToServer)
+	if err != nil {
+		vConn.Close()
+		return
+	}
 
 	for {
-		f, err := readStreamFrameInto(reader, &readScratch)
+		var f streamFrame
+		var err error
+		f, err = readStreamFrameAuthenticatedWithState(reader, &readScratch, frameMAC)
 		if err != nil {
 			if errors.Is(err, errCorruptStreamFrame) {
 				// A protocol violation, not a transport hiccup. Closing is what
