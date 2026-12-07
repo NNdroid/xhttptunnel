@@ -82,7 +82,7 @@ func openV6StreamOpen(layer *v6RecordLayer, record []byte, expectedRole v6Stream
 	return open.ID, nil
 }
 
-const v6StreamOpenHeader = "X-V6-Stream-Open"
+const v6StreamOpenHeader = "X-Packet"
 
 func encodeV6StreamOpenHeader(layer *v6RecordLayer, id [16]byte, role v6StreamRole) (string, error) {
 	record, err := sealV6StreamOpen(layer, id, role)
