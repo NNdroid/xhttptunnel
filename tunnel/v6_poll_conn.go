@@ -228,5 +228,8 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 	session := newV6ClientSession(layer, negotiated, sessionID, targetAddr, network, httpClient, origin, cfg.Path, cfg.Host, releaseTransport)
 	local := net.Addr(stringAddr("tunnel-local"))
 	remote := net.Addr(stringAddr(hostPort))
+	if negotiated.Mode == "stream" {
+		return newV6StreamXHTTPConn(ctx, session, local, remote, cfg.lg())
+	}
 	return newV6PollXHTTPConn(ctx, session, local, remote, cfg.lg()), nil
 }
