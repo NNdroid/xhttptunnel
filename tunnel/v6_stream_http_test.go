@@ -80,21 +80,11 @@ func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	getRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+endpoint+"?"+saltParam+"="+id, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	getRequest.Header.Set(v6StreamOpenHeader, getOpen)
 	type httpResult struct {
 		response *http.Response
 		err      error
 	}
-	getResult := make(chan httpResult, 1)
-	go func() {
-		response, err := server.Client().Do(getRequest)
-		getResult <- httpResult{response: response, err: err}
-	}()
-
+	coordinator := active.streamCoordinator()
 	pipeReader, pipeWriter := io.Pipe()
 	postRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+endpoint+"?"+saltParam+"="+id, pipeReader)
 	if err != nil {
@@ -106,6 +96,46 @@ func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	go func() {
 		response, err := server.Client().Do(postRequest)
 		postResult <- httpResult{response: response, err: err}
+	}()
+
+	// Wait until POST has actually attached before starting GET. The Open
+	// records were sealed GET-first, so this also exercises out-of-order AEAD
+	// record delivery (sequence 1 arrives before sequence 0) end to end.
+	attachedDeadline := time.NewTimer(2 * time.Second)
+	defer attachedDeadline.Stop()
+	attachedTicker := time.NewTicker(time.Millisecond)
+	defer attachedTicker.Stop()
+	for {
+		coordinator.mu.Lock()
+		streamState := coordinator.state
+		coordinator.mu.Unlock()
+		attached := false
+		if streamState != nil {
+			streamState.mu.Lock()
+			attached = streamState.uplink
+			streamState.mu.Unlock()
+		}
+		if attached {
+			break
+		}
+		select {
+		case <-attachedTicker.C:
+		case <-attachedDeadline.C:
+			t.Fatal("POST request did not attach before GET started")
+		case <-ctx.Done():
+			t.Fatalf("POST attach wait: %v", ctx.Err())
+		}
+	}
+
+	getRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+endpoint+"?"+saltParam+"="+id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getRequest.Header.Set(v6StreamOpenHeader, getOpen)
+	getResult := make(chan httpResult, 1)
+	go func() {
+		response, err := server.Client().Do(getRequest)
+		getResult <- httpResult{response: response, err: err}
 	}()
 
 	var getResponse *http.Response
