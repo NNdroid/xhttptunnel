@@ -363,7 +363,7 @@ type serverState struct {
 	minProto int
 	// maxUploadsPerSession caps legacy Poll request handlers per session.
 	// maxV6PollRequestsPerSession separately caps authenticated v6 Polls.
-	maxUploadsPerSession         int
+	maxUploadsPerSession        int
 	maxV6PollRequestsPerSession int
 	// nonces absorbs replayed signed requests. It is shared by every handler
 	// of this server, which is what makes the replay window a property of the
@@ -464,21 +464,21 @@ func newServerState(maxSessions int) *serverState {
 		maxSessions = defaultMaxSessions
 	}
 	return &serverState{
-		sessions:              make(map[string]*meekVirtualConn),
-		pendingSessionConfigs: make(map[string]pendingSessionConfig),
-		pendingV6Sessions:     make(map[string]pendingV6Session),
-		activeV6Sessions:      make(map[string]*activeV6Session),
-		v6HandshakeLimiter:    newV6HandshakeLimiter(),
-		v6PollActive:          make(chan struct{}, v6PollMaxConcurrent),
-		perIP:                 make(map[string]int),
-		maxSessions:           maxSessions,
-		maxUploadsPerSession:         maxPumpWorkers,
+		sessions:                    make(map[string]*meekVirtualConn),
+		pendingSessionConfigs:       make(map[string]pendingSessionConfig),
+		pendingV6Sessions:           make(map[string]pendingV6Session),
+		activeV6Sessions:            make(map[string]*activeV6Session),
+		v6HandshakeLimiter:          newV6HandshakeLimiter(),
+		v6PollActive:                make(chan struct{}, v6PollMaxConcurrent),
+		perIP:                       make(map[string]int),
+		maxSessions:                 maxSessions,
+		maxUploadsPerSession:        maxPumpWorkers,
 		maxV6PollRequestsPerSession: maxPumpWorkers,
-		nonces:                newNonceWindow(),
-		brutalRates:           make(map[uint64]uint64),
-		brutalConns:           make(map[uint64]net.Conn),
-		brutalConnIDs:         make(map[net.Conn]uint64),
-		stopCleaner:           make(chan struct{}),
+		nonces:                      newNonceWindow(),
+		brutalRates:                 make(map[uint64]uint64),
+		brutalConns:                 make(map[uint64]net.Conn),
+		brutalConnIDs:               make(map[net.Conn]uint64),
+		stopCleaner:                 make(chan struct{}),
 	}
 }
 
