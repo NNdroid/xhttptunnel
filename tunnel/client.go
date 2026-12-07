@@ -2659,7 +2659,7 @@ func (c *Client) OpenV6Session(ctx context.Context, network, target string) (*V6
 	}
 	if ownTransport {
 		if rt3, ok := rt.(*http3.Transport); ok {
-			releaseTransport = rt3.Close
+			releaseTransport = func() { _ = rt3.Close() }
 		}
 	}
 	origin := c.serverURL.Scheme + "://" + c.serverURL.Host
