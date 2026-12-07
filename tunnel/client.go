@@ -2278,22 +2278,9 @@ type DialConfig struct {
 	// ChunkSizeKB caps each upstream HTTP request body for this session.
 	// Zero uses the package default configured by SetChunkSizeKB.
 	ChunkSizeKB int
-	// MaxPollWorkers caps the concurrent poll requests one session keeps in
-	// flight in long-poll (non-streaming) mode. 0 selects the default (8);
-	// explicit values are clamped to 2-32. Each worker is one in-flight POST
-	// against the CDN, so the ceiling times the chunk size is the per-session
-	// uplink's bandwidth-delay product; raise it together with the server's
-	// max_poll_workers, which admits them.
-	// MaxConcurrentPollRequests sets the maximum number of v6 Poll HTTP requests
-	// that may be in flight for one session. 0 selects the default (8);
-	// explicit values are 1-32, with 1 selecting serial Poll operation.
-	// The server's MaxConcurrentPollRequests must admit the negotiated value.
-	MaxConcurrentPollRequests int
-	// MaxPollWorkers is the deprecated compatibility alias for
-	// MaxConcurrentPollRequests. Do not set both.
-	// MaxConcurrentPollRequests sets the maximum number of v6 Poll HTTP requests
-	// in flight per session. 0 selects the default (8); explicit values are
-	// 1-32. Set to 1 to disable concurrent Poll requests. See DialConfig.
+	// MaxConcurrentPollRequests caps concurrent v6 Poll HTTP requests per
+	// session. 0 selects the default (8); explicit values are 1-32, and 1
+	// disables concurrency. The server must admit the negotiated value.
 	MaxConcurrentPollRequests int
 	// MaxPollWorkers is the deprecated compatibility alias. Do not set both.
 	MaxPollWorkers int
@@ -2427,10 +2414,11 @@ type ClientConfig struct {
 	// ChunkSizeKB caps each upstream HTTP request body for this client.
 	// Zero uses the package default configured by SetChunkSizeKB.
 	ChunkSizeKB int
-	// MaxPollWorkers caps the concurrent poll requests one session keeps in
-	// flight in long-poll mode (0 = default 8, clamped 2-32). See
-	// DialConfig.MaxPollWorkers; the server's MaxUploadsPerSession must admit
-	// what this produces.
+	// MaxConcurrentPollRequests caps concurrent v6 Poll HTTP requests per
+	// session. 0 selects the default (8); explicit values are 1-32. Set to 1
+	// to disable concurrency. The server must admit the negotiated value.
+	MaxConcurrentPollRequests int
+	// MaxPollWorkers is the deprecated compatibility alias. Do not set both.
 	MaxPollWorkers int
 	// MaxIdleConnsPerHost overrides the shared HTTP/1.1 transport's idle
 	// keep-alive socket pool per endpoint (0 = default 512). See
