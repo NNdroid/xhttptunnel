@@ -829,19 +829,63 @@ func (st *serverState) sweepIdleSessions() {
 	st.sessionsMu.Lock()
 	var victims []*meekVirtualConn
 	for id, v := range st.sessions {
+		// A v6 bridge is owned by its active v6 session and is reaped with
+		// that session below, under the v6 lifetime lock.
+		if _, isV6 := st.activeV6Sessions[id]; isV6 {
+			continue
+		}
 		if now-v.lastActive.Load() > int64(sessionIdleTimeout.Seconds()) {
 			st.lg().Debug("🧹 [Cleaner] found an idle session, reclaiming resources", zap.String("session", id))
 			st.removeSessionLocked(id)
 			victims = append(victims, v)
 		}
 	}
-	for id, v := range st.activeV6Sessions {
-		if now-v.lastActive.Load() > int64(sessionIdleTimeout.Seconds()) {
-			delete(st.activeV6Sessions, id)
+
+	// Snapshot v6 candidates while holding the registry lock, but do not
+	// acquire an active-session lock here: Close takes active.mu before
+	// sessionsMu, so reversing that order would deadlock.
+	type v6ReapCandidate struct {
+		id     string
+		active *activeV6Session
+	}
+	var v6Candidates []v6ReapCandidate
+	for id, active := range st.activeV6Sessions {
+		if now-active.lastActive.Load() > int64(sessionIdleTimeout.Seconds()) {
+			v6Candidates = append(v6Candidates, v6ReapCandidate{id: id, active: active})
 		}
 	}
 	st.expirePendingV6SessionsLocked(wallNow)
 	st.sessionsMu.Unlock()
+
+	// Retire v6 sessions using the same active.mu -> sessionsMu lock order as
+	// authenticated Close. Remove the associated bridge from the legacy
+	// registry atomically with the v6 registry entry, then close it outside
+	// both locks so blocked readers and long-polls are released safely.
+	for _, candidate := range v6Candidates {
+		active := candidate.active
+		active.mu.Lock()
+		st.sessionsMu.Lock()
+		if st.activeV6Sessions[candidate.id] != active ||
+			now-active.lastActive.Load() <= int64(sessionIdleTimeout.Seconds()) {
+			st.sessionsMu.Unlock()
+			active.mu.Unlock()
+			continue
+		}
+		delete(st.activeV6Sessions, candidate.id)
+		active.closed = true
+		vConn := active.vConn
+		active.vConn = nil
+		if vConn != nil {
+			st.removeSessionLocked(candidate.id)
+		}
+		st.sessionsMu.Unlock()
+		active.mu.Unlock()
+		st.events.emit(SessionClosed{SessionID: candidate.id, Reason: "reaped"})
+		st.stats.sessionsReaped.Add(1)
+		if vConn != nil {
+			_ = vConn.Close()
+		}
+	}
 
 	for _, v := range victims {
 		st.events.emit(SessionClosed{SessionID: v.sessionID, Reason: "reaped"})
