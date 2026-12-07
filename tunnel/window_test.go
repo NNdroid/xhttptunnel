@@ -473,14 +473,15 @@ func TestConcurrentOutOfOrderWritersDrainInSequence(t *testing.T) {
 	start := make(chan struct{})
 	for i := 0; i < chunkCount; i++ {
 		i := i
+		payload := []byte{
+			byte(i >> 8),
+			byte(i),
+			byte(i ^ 0x5a),
+			byte(i ^ 0xa5),
+		}
+		expected = append(expected, payload...)
 		wg.Go(func() {
 			<-start
-			payload := []byte{
-				byte(i >> 8),
-				byte(i),
-				byte(i ^ 0x5a),
-				byte(i ^ 0xa5),
-			}
 			_, err := vc.PutReadDataContext(
 				context.Background(),
 				uint64(readWindow+i*chunkSize),
@@ -490,8 +491,6 @@ func TestConcurrentOutOfOrderWritersDrainInSequence(t *testing.T) {
 				errs <- fmt.Errorf("writer %d: %w", i, err)
 			}
 		})
-		expected = append(expected,
-			byte(i>>8), byte(i), byte(i^0x5a), byte(i^0xa5))
 	}
 	close(start)
 	wg.Wait()
@@ -529,4 +528,3 @@ func TestConcurrentOutOfOrderWritersDrainInSequence(t *testing.T) {
 		t.Fatalf("next read sequence = %d, want %d", vc.nextReadSeq, len(expected))
 	}
 }
-
