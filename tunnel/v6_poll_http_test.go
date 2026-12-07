@@ -145,3 +145,29 @@ func TestV6PollHTTPRejectsUnauthenticatedBodyBeforeBridgeCreation(t *testing.T) 
 	}
 	_ = clientLayer
 }
+
+type v6PollBodyProbe struct {
+	read bool
+}
+
+func (p *v6PollBodyProbe) Read([]byte) (int, error) {
+	p.read = true
+	return 0, io.EOF
+}
+
+func TestV6PollHTTPDoesNotReadBodyForUnknownSession(t *testing.T) {
+	state := newServerState(8)
+	probe := &v6PollBodyProbe{}
+	const endpoint = "/tunnel/.well-known/v6/poll"
+	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+saltParam+"=51525300000000000000000000000000", nil)
+	request.Body = io.NopCloser(probe)
+	request.Header.Set("Content-Type", "application/octet-stream")
+	response := httptest.NewRecorder()
+	state.handleV6PollHTTP(response, request, endpoint, &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+	if probe.read {
+		t.Fatal("request body was read before resolving an active authenticated session")
+	}
+}

@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const v6PollMaxConcurrent = 128
+
 func v6PollEndpointPath(basePath string) string {
 	return strings.TrimRight(basePath, "/") + "/.well-known/v6/poll"
 }
@@ -44,14 +46,6 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	id := hex.EncodeToString(sessionID[:])
-	body, err := io.ReadAll(io.LimitReader(r.Body, int64(v6RecordHeaderSize+v6MaxRecordSize)+1))
-	if err != nil || len(body) < v6RecordHeaderSize+v6RecordTagSize ||
-		len(body) > v6RecordHeaderSize+v6MaxRecordSize ||
-		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-
 	st.sessionsMu.RLock()
 	active := st.activeV6Sessions[id]
 	st.sessionsMu.RUnlock()
@@ -71,6 +65,24 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		defer func() { <-active.pollSlots }()
 	default:
 		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	select {
+	case st.v6PollActive <- struct{}{}:
+		defer func() { <-st.v6PollActive }()
+	default:
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+
+	// Do not buffer attacker-controlled request bodies until the session ID
+	// has resolved to a live authenticated session and both concurrency
+	// budgets have been acquired.
+	body, err := io.ReadAll(io.LimitReader(r.Body, int64(v6RecordHeaderSize+v6MaxRecordSize)+1))
+	if err != nil || len(body) < v6RecordHeaderSize+v6RecordTagSize ||
+		len(body) > v6RecordHeaderSize+v6MaxRecordSize ||
+		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
+		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 

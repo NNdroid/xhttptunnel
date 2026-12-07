@@ -350,6 +350,7 @@ type serverState struct {
 	pendingV6Sessions     map[string]pendingV6Session
 	activeV6Sessions      map[string]*activeV6Session
 	v6HandshakeLimiter    *v6HandshakeLimiter
+	v6PollActive          chan struct{}
 	maxSessions           int
 	// maxPerIP bounds sessions from one client address (0 = unlimited). The
 	// global cap alone lets a single PSK holder — or one compromised machine —
@@ -469,6 +470,7 @@ func newServerState(maxSessions int) *serverState {
 		pendingV6Sessions:     make(map[string]pendingV6Session),
 		activeV6Sessions:      make(map[string]*activeV6Session),
 		v6HandshakeLimiter:    newV6HandshakeLimiter(),
+		v6PollActive:          make(chan struct{}, v6PollMaxConcurrent),
 		perIP:                 make(map[string]int),
 		maxSessions:           maxSessions,
 		maxUploadsPerSession:  maxPumpWorkers,
