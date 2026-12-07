@@ -429,14 +429,14 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 	delete(st.pendingV6Sessions, id)
 	lifetimeCtx, cancelLifetime := context.WithCancel(context.Background())
 	active := &activeV6Session{
-		recordLayer: pending.recordLayer,
-		lifetimeCtx: lifetimeCtx,
+		recordLayer:    pending.recordLayer,
+		lifetimeCtx:    lifetimeCtx,
 		cancelLifetime: cancelLifetime,
-		target:      pending.target,
-		network:     pending.network,
-		remoteIP:    pending.remoteIP,
-		config:      pending.config,
-		pollSlots:   make(chan struct{}, pollWorkerLimit(pending.config.MaxPollWorkers)),
+		target:         pending.target,
+		network:        pending.network,
+		remoteIP:       pending.remoteIP,
+		config:         pending.config,
+		pollSlots:      make(chan struct{}, pollWorkerLimit(pending.config.MaxPollWorkers)),
 	}
 	active.lastActive.Store(now.Unix())
 	st.activeV6Sessions[id] = active
