@@ -343,7 +343,6 @@ func TestDialXHTTPProtocolV6EndToEndUDP(t *testing.T) {
 	}
 }
 
-
 type v6CloseFlushSession struct {
 	info    V6SessionInfo
 	entered chan struct{}
