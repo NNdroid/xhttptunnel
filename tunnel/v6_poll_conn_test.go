@@ -87,7 +87,6 @@ func TestV6PollConnCarriesRawBidirectionalBytesAndClosesSession(t *testing.T) {
 	}
 }
 
-
 func TestDialXHTTPProtocolV6EndToEndTCP(t *testing.T) {
 	const (
 		basePath = "/tunnel"
