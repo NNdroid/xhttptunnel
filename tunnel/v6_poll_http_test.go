@@ -3,11 +3,14 @@ package tunnel
 import (
 	"bytes"
 	"context"
+	"errors"
 	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"sync/atomic"
+	"strings"
 	"time"
 )
 
@@ -255,4 +258,123 @@ func TestV6PollHTTPReturnsAuthenticatedCloseForClosedBridge(t *testing.T) {
 	if !result.Closed {
 		t.Fatalf("second Poll result = %+v, want authenticated Closed=true after final ACK", result)
 	}
+}
+
+
+// v6DropPollResponseTransport lets the real server process a Poll, then
+// simulates the network losing its HTTP response before the client receives it.
+type v6DropPollResponseTransport struct {
+	base http.RoundTripper
+	drop atomic.Bool
+}
+
+func (rt *v6DropPollResponseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := rt.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasSuffix(req.URL.Path, "/.well-known/v6/poll") && rt.drop.CompareAndSwap(false, true) {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return nil, errors.New("simulated lost Poll HTTP response")
+	}
+	return resp, nil
+}
+
+func TestV6PollHTTPRetryAfterLostHTTPResponseDoesNotDuplicateUplink(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	sessionID := [16]byte{0x71, 0x72, 0x73}
+	id := hex.EncodeToString(sessionID[:])
+	state := newServerState(8)
+	config := negotiatedSessionConfig{
+		ProtocolVersion: 6,
+		ChunkSizeBytes:  1024,
+		WindowSizeBytes: 1 << 20,
+		MaxPollWorkers:  1,
+		LongPollTimeout: 25 * time.Millisecond,
+		Mode:            "poll",
+	}
+	state.activeV6Sessions[id] = &activeV6Session{
+		recordLayer: serverLayer,
+		target:      "example.test:443",
+		network:     "tcp",
+		remoteIP:    "198.51.100.77",
+		config:      config,
+		pollSlots:   make(chan struct{}, 1),
+	}
+	const basePath = "/tunnel"
+	pollPath := v6PollEndpointPath(basePath)
+	mux := http.NewServeMux()
+	mux.HandleFunc(pollPath, func(w http.ResponseWriter, r *http.Request) {
+		state.handleV6PollHTTP(w, r, pollPath, &XHTTPListener{connCh: targetConnCh})
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	targetConnCh := make(chan *XHTTPConn, 1)
+	targetRead := make(chan error, 1)
+	checkDuplicate := make(chan struct{})
+	duplicateRead := make(chan error, 1)
+	go func() {
+		conn := <-targetConnCh
+		payload := make([]byte, len("exactly-once"))
+		_, err := io.ReadFull(conn, payload)
+		if err == nil && string(payload) != "exactly-once" {
+			err = errors.New("target received unexpected uplink payload: " + string(payload))
+		}
+		targetRead <- err
+		<-checkDuplicate
+		_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+		one := make([]byte, 1)
+		_, err = conn.Read(one)
+		if ne, ok := err.(interface{ Timeout() bool }); ok && ne.Timeout() {
+			duplicateRead <- nil
+			return
+		}
+		if err == nil {
+			duplicateRead <- errors.New("retry delivered duplicate uplink bytes to target")
+			return
+		}
+		duplicateRead <- err
+	}()
+
+	dropTransport := &v6DropPollResponseTransport{base: server.Client().Transport}
+	client := newV6ClientSession(
+		clientLayer, config, sessionID, "example.test:443", "tcp",
+		&http.Client{Transport: dropTransport}, server.URL, basePath, "", nil,
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := client.Poll(ctx, 0, 0, []byte("exactly-once")); err == nil {
+		t.Fatal("first Poll unexpectedly succeeded despite simulated response loss")
+	}
+	select {
+	case err := <-targetRead:
+		if err != nil {
+			t.Fatalf("target did not receive original uplink exactly: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("target did not receive uplink before retry: %v", ctx.Err())
+	}
+
+	retry, err := client.PollRetry(ctx, 0, 0, []byte("exactly-once"))
+	if err != nil {
+		t.Fatalf("PollRetry after lost HTTP response: %v", err)
+	}
+	if retry.Ack != uint64(len("exactly-once")) {
+		t.Fatalf("retry cumulative ACK = %d, want %d", retry.Ack, len("exactly-once"))
+	}
+	close(checkDuplicate)
+	select {
+	case err := <-duplicateRead:
+		if err != nil {
+			t.Fatalf("duplicate delivery check: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("duplicate delivery check timed out: %v", ctx.Err())
+	}
+	if !dropTransport.drop.Load() {
+		t.Fatal("test did not drop the first Poll response")
+	}
+	_ = client.Close()
 }
