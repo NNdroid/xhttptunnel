@@ -42,6 +42,13 @@ func (s *v6RecordStream) Read(p []byte) (int, error) {
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
 
+	s.stateMu.Lock()
+	closed := s.closed
+	s.stateMu.Unlock()
+	if closed {
+		return 0, net.ErrClosed
+	}
+
 	for len(s.readBuf) == 0 {
 		s.stateMu.Lock()
 		closed, readClosed := s.closed, s.readClosed
