@@ -166,7 +166,6 @@ func TestAuthenticatedStreamMACStateReuseAndProtocolV5Only(t *testing.T) {
 	}
 }
 
-
 func TestStreamUplinkRejectsMissingOrDifferentMACAlgorithm(t *testing.T) {
 	for _, algorithm := range []string{"", "hmac-sha256-128-v1", "unknown"} {
 		t.Run(algorithm, func(t *testing.T) {
