@@ -2,11 +2,11 @@ package tunnel
 
 import (
 	"crypto/hmac"
-	"fmt"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 
