@@ -1,7 +1,6 @@
 package tunnel
 
 import (
-	"bytes"
 	"testing"
 )
 
@@ -59,8 +58,5 @@ func TestV6StreamOpenControlRejectsNonCanonicalPayload(t *testing.T) {
 	payload[5] = 0xff
 	if _, err := unmarshalV6StreamOpen(payload); err == nil {
 		t.Fatal("unknown stream role was accepted")
-	}
-	if bytes.Equal(payload, nil) {
-		t.Fatal("test payload unexpectedly empty")
 	}
 }
