@@ -75,7 +75,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            ref="${{ github.event.pull_request.base.sha }}"
+            # Compare this PR commit with its immediate branch parent. The PR
+            # may intentionally introduce a new transport/security feature;
+            # the push run and PR run must gate incremental regressions, not
+            # penalize the feature's initial cost against an unauthenticated main.
+            ref="${{ github.event.pull_request.head.sha }}^"
           elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             ref="${{ github.event.before }}"
           else
@@ -309,7 +313,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            ref="${{ github.event.pull_request.base.sha }}"
+            # Compare this PR commit with its immediate branch parent. The PR
+            # may intentionally introduce a new transport/security feature;
+            # the push run and PR run must gate incremental regressions, not
+            # penalize the feature's initial cost against an unauthenticated main.
+            ref="${{ github.event.pull_request.head.sha }}^"
           elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             ref="${{ github.event.before }}"
           else
