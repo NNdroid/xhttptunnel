@@ -779,6 +779,11 @@ func (st *serverState) Kick(id string) bool {
 func (st *serverState) KickAll() int {
 	st.sessionsMu.Lock()
 	victims := make([]*meekVirtualConn, 0, len(st.sessions))
+	// Cancel v6 request contexts before detaching their registry entries so
+	// parked Poll handlers can unwind without holding up server shutdown.
+	for _, active := range st.activeV6Sessions {
+		active.beginClosing()
+	}
 	for id, v := range st.sessions {
 		victims = append(victims, v)
 		st.removeSessionLocked(id)
