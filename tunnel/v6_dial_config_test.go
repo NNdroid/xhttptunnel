@@ -7,6 +7,37 @@ import (
 	"testing"
 )
 
+func TestV6ClientSessionOfferConcurrentPollRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cfg   DialConfig
+		want  int
+		bad   bool
+	}{
+		{name: "default", want: maxPumpWorkers},
+		{name: "serial", cfg: DialConfig{MaxConcurrentPollRequests: 1}, want: 1},
+		{name: "parallel", cfg: DialConfig{MaxConcurrentPollRequests: 12}, want: 12},
+		{name: "legacy alias", cfg: DialConfig{MaxPollWorkers: 4}, want: 4},
+		{name: "conflicting aliases", cfg: DialConfig{MaxConcurrentPollRequests: 4, MaxPollWorkers: 8}, bad: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			offer, err := v6ClientSessionOffer(&tc.cfg)
+			if tc.bad {
+				if err == nil {
+					t.Fatal("expected conflicting Poll concurrency aliases to fail")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("build v6 client offer: %v", err)
+			}
+			if offer.MaxPollWorkers != tc.want {
+				t.Fatalf("negotiated Poll request offer = %d, want %d", offer.MaxPollWorkers, tc.want)
+			}
+		})
+	}
+}
+
 func TestV6ClientSessionOfferRespectsExplicitTransportMode(t *testing.T) {
 	cfg := &DialConfig{Password: strings.Repeat("00", 32), StreamMode: "auto"}
 	offer, err := v6ClientSessionOffer(cfg)

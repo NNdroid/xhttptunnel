@@ -373,6 +373,51 @@ limits use the smaller offer, the server controls the long-poll timeout, and
 transport mode follows the client's preference. If an older server does not
 advertise this exchange, the client falls back to the legacy data path.
 
+### v6 concurrent Poll requests
+
+The v6 Poll client uses a buffer-driven bounded scheduler. While the send
+buffer contains unacknowledged data and a request slot is available, it submits
+another authenticated POST without waiting for earlier responses. Each request
+owns a distinct byte range; responses may arrive out of order, while the
+receiver's cumulative byte ACK and bounded out-of-order buffer preserve
+exactly-once stream delivery. A failed request retries its original range
+rather than allocating a new stream offset.
+
+The Go library exposes `MaxConcurrentPollRequests` on both `ClientConfig` and
+`DialConfig`, and `ServerConfig` uses the same name. The JSON key and CLI
+flag are `max_concurrent_poll_requests` and
+`--max-concurrent-poll-requests`:
+
+| Value | Behavior |
+| ---: | --- |
+| `0` | Automatic default: 8 |
+| `1` | Serial single-flight Poll |
+| `2–32` | Maximum concurrent in-flight Poll requests |
+
+The negotiated limit is the lower of the client and server settings. It is
+independent of HTTP version: H1 uses concurrent connections, while H2 and H3
+can multiplex the requests over their respective connections. The transport
+may impose a lower peer stream limit. The setting affects Poll mode only; the
+persistent v6 GET/POST Stream pair is unchanged. `MaxPollWorkers` and
+`MaxUploadsPerSession` remain compatibility aliases for existing Go callers
+and configurations.
+
+Example:
+
+```go
+client, err := tunnel.NewClient(tunnel.ClientConfig{
+    ServerURL:                 serverURL,
+    PSK:                       psk,
+    ProtocolVersion:           6,
+    StreamMode:                "poll",
+    MaxConcurrentPollRequests: 8,
+})
+```
+
+Set `ServerConfig.MaxConcurrentPollRequests` to the server's admission ceiling
+as well. A value of 1 on either side limits the negotiated session to serial
+Poll requests.
+
 Size the send window from the bandwidth-delay product, with headroom for ACK
 delivery: a 1 Gbit/s path at 100 ms RTT has about 12 MB in flight, so 16 MiB is
 a reasonable starting point for measurement. Increasing the window reserves

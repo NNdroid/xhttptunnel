@@ -25,12 +25,12 @@ const (
 // V6SessionInfo is the immutable identity and negotiated configuration of an
 // authenticated v6 record session.
 type V6SessionInfo struct {
-	SessionID       string
-	Target          string
-	Network         string
-	ProtocolVersion int
-	ChunkSizeBytes  int
-	WindowSizeBytes int64
+	SessionID                 string
+	Target                    string
+	Network                   string
+	ProtocolVersion           int
+	ChunkSizeBytes            int
+	WindowSizeBytes           int64
 	MaxConcurrentPollRequests int
 	// MaxPollWorkers is retained as a compatibility view of the negotiated limit.
 	MaxPollWorkers  int
@@ -111,17 +111,17 @@ func newV6ClientSession(
 		recordLayer: layer,
 		sessionID:   sessionID,
 		info: V6SessionInfo{
-			SessionID:       hex.EncodeToString(sessionID[:]),
-			Target:          target,
-			Network:         network,
-			ProtocolVersion: negotiated.ProtocolVersion,
-			ChunkSizeBytes:  negotiated.ChunkSizeBytes,
-			WindowSizeBytes: negotiated.WindowSizeBytes,
+			SessionID:                 hex.EncodeToString(sessionID[:]),
+			Target:                    target,
+			Network:                   network,
+			ProtocolVersion:           negotiated.ProtocolVersion,
+			ChunkSizeBytes:            negotiated.ChunkSizeBytes,
+			WindowSizeBytes:           negotiated.WindowSizeBytes,
 			MaxConcurrentPollRequests: negotiated.MaxPollWorkers,
-			MaxPollWorkers:             negotiated.MaxPollWorkers,
-			LongPollTimeout: negotiated.LongPollTimeout,
-			Mode:            negotiated.Mode,
-			PadBody:         negotiated.PadBody,
+			MaxPollWorkers:            negotiated.MaxPollWorkers,
+			LongPollTimeout:           negotiated.LongPollTimeout,
+			Mode:                      negotiated.Mode,
+			PadBody:                   negotiated.PadBody,
 		},
 		httpClient:   client,
 		origin:       origin,
