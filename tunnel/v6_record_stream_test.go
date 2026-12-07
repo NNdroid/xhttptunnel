@@ -146,7 +146,6 @@ func TestV6RecordStreamLatchesAuthenticationFailure(t *testing.T) {
 	}
 }
 
-
 type v6CloseTrackingWriter struct {
 	bytes.Buffer
 	closed bool
