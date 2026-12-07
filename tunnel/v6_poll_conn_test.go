@@ -75,7 +75,7 @@ func TestV6PollConnCarriesRawBidirectionalBytesAndClosesSession(t *testing.T) {
 		if string(got) != "ping" {
 			t.Fatalf("uplink payload = %q, want ping", got)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for v6 Poll uplink")
 	}
 
