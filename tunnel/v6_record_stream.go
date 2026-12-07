@@ -142,7 +142,13 @@ func (s *v6RecordStream) CloseWrite() error {
 	}
 	s.writeClosed = true
 	s.stateMu.Unlock()
-	return writeV6StreamRecord(s.writer, s.layer, v6RecordTypeClose, nil)
+	writeErr := writeV6StreamRecord(s.writer, s.layer, v6RecordTypeClose, nil)
+	if closer, ok := s.writer.(io.Closer); ok {
+		if closeErr := closer.Close(); writeErr == nil {
+			writeErr = closeErr
+		}
+	}
+	return writeErr
 }
 
 // Close sends the write-side close record, then closes the read body when it
