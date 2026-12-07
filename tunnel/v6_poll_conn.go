@@ -193,7 +193,7 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 	if err != nil {
 		return nil, err
 	}
-	rt, _ := selectTransport(protocol, cfg, nextProtos, isTLS, hostPort)
+	rt, ownTransport := selectTransport(protocol, cfg, nextProtos, isTLS, hostPort)
 	if rt == nil {
 		return nil, fmt.Errorf("tunnel: could not create HTTP transport for v6 dial")
 	}
@@ -207,12 +207,20 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 		ctx, httpClient, origin, cfg.Path, cfg.Password, targetAddr, network, offer, cfg.Host,
 	)
 	if err != nil {
-		if rt3, ok := rt.(*http3.Transport); ok {
-			rt3.Close()
+		if ownTransport {
+			if rt3, ok := rt.(*http3.Transport); ok {
+				rt3.Close()
+			}
 		}
 		return nil, err
 	}
-	session := newV6ClientSession(layer, negotiated, sessionID, targetAddr, network, httpClient, origin, cfg.Path, cfg.Host, nil)
+	var releaseTransport func()
+	if ownTransport {
+		if rt3, ok := rt.(*http3.Transport); ok {
+			releaseTransport = rt3.Close
+		}
+	}
+	session := newV6ClientSession(layer, negotiated, sessionID, targetAddr, network, httpClient, origin, cfg.Path, cfg.Host, releaseTransport)
 	local := net.Addr(stringAddr("tunnel-local"))
 	remote := net.Addr(stringAddr(hostPort))
 	return newV6PollXHTTPConn(ctx, session, local, remote, cfg.lg()), nil
