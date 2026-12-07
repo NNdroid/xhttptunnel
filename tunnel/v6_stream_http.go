@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -64,6 +62,10 @@ func (st *serverState) handleV6StreamHTTP(w http.ResponseWriter, r *http.Request
 	st.sessionsMu.RUnlock()
 	if active == nil {
 		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if active.config.Mode != "stream" {
+		w.WriteHeader(http.StatusUpgradeRequired)
 		return
 	}
 
@@ -325,7 +327,11 @@ func (st *serverState) serveV6StreamUplink(
 		switch recordType {
 		case v6RecordTypeData:
 			envelope, decodeErr := unmarshalV6PollEnvelope(plaintext)
-			if decodeErr != nil || envelope.Retry || len(envelope.Payload) > active.config.ChunkSizeBytes {
+			maxPayload := active.config.ChunkSizeBytes
+			if maxPayload <= 0 || maxPayload > v6MaxPollPayload {
+				maxPayload = v6MaxPollPayload
+			}
+			if decodeErr != nil || envelope.Retry || len(envelope.Payload) > maxPayload {
 				lease.Abort()
 				st.retireV6StreamSession(vConn.sessionID, active)
 				return
@@ -401,5 +407,3 @@ func (st *serverState) retireV6StreamSession(id string, active *activeV6Session)
 	}
 }
 
-var _ = io.EOF
-var _ = strconv.Itoa
