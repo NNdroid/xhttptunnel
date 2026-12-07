@@ -104,6 +104,19 @@ func TestReliableBufferRejectsExtremeOffsets(t *testing.T) {
 	}
 }
 
+type observedDoneContext struct {
+	context.Context
+	doneCalled chan struct{}
+}
+
+func (c observedDoneContext) Done() <-chan struct{} {
+	select {
+	case c.doneCalled <- struct{}{}:
+	default:
+	}
+	return c.Context.Done()
+}
+
 func TestPutReadDataContextCancellationKeepsSessionUsable(t *testing.T) {
 	vc := newMeekVirtualConn("backpressure", nil, nil, nil)
 	defer vc.Close()
@@ -111,12 +124,25 @@ func TestPutReadDataContextCancellationKeepsSessionUsable(t *testing.T) {
 		t.Fatalf("fill reassembly buffer: ack=%d err=%v", ack, err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	baseCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := observedDoneContext{
+		Context:    baseCtx,
+		doneCalled: make(chan struct{}, 1),
+	}
 	done := make(chan error, 1)
 	go func() {
 		_, err := vc.PutReadDataContext(ctx, maxReassemblyBytes, []byte{1})
 		done <- err
 	}()
+
+	// Done is queried only after admission fails and the producer enters the
+	// condition-variable wait path. Cancel only after observing that point.
+	select {
+	case <-ctx.doneCalled:
+	case <-time.After(time.Second):
+		t.Fatal("producer did not reach the backpressure wait path")
+	}
 	cancel()
 	select {
 	case err := <-done:
