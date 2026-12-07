@@ -53,19 +53,20 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 
 	// The normal accept loop owns the XHTTPConn and bridges it to a target.
 	// This test substitutes a deterministic in-memory target endpoint.
+	targetDone := make(chan struct{})
+	defer close(targetDone)
 	go func() {
 		conn := <-listener.connCh
-		go func() {
-			defer conn.Close()
-			request := make([]byte, len("client bytes"))
-			if _, err := io.ReadFull(conn, request); err != nil {
-				return
-			}
-			if !bytes.Equal(request, []byte("client bytes")) {
-				return
-			}
-			_, _ = conn.Write([]byte("server bytes"))
-		}()
+		request := make([]byte, len("client bytes"))
+		if _, err := io.ReadFull(conn, request); err != nil {
+			return
+		}
+		if !bytes.Equal(request, []byte("client bytes")) {
+			return
+		}
+		_, _ = conn.Write([]byte("server bytes"))
+		<-targetDone
+		_ = conn.Close()
 	}()
 
 	clientSession := newV6ClientSession(
@@ -119,7 +120,7 @@ func TestV6PollHTTPRejectsUnauthenticatedBodyBeforeBridgeCreation(t *testing.T) 
 		pollSlots:   make(chan struct{}, 1),
 	}
 	const endpoint = "/tunnel/.well-known/v6/poll"
-	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+saltParam+"="+id, bytes.NewReader([]byte("not an AEAD record")))
+	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+saltParam+"="+id, bytes.NewReader(make([]byte, v6RecordHeaderSize+v6RecordTagSize)))
 	request.Header.Set("Content-Type", "application/octet-stream")
 	response := httptest.NewRecorder()
 	state.handleV6PollHTTP(response, request, endpoint, &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
