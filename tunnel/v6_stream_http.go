@@ -197,7 +197,9 @@ func (st *serverState) serveV6StreamDownlink(
 	vConn.AcquireDownWriter(ticket)
 	defer vConn.ReleaseDownWriter(ticket)
 
+	var writeDeadlineRefreshed time.Time
 	sendEnvelope := func(envelope V6PollEnvelope) error {
+		refreshStreamDeadline(&writeDeadlineRefreshed, rc.SetWriteDeadline)
 		plain, err := marshalV6PollEnvelope(envelope)
 		if err != nil {
 			return err
@@ -271,6 +273,7 @@ func (st *serverState) serveV6StreamDownlink(
 			continue
 		}
 		if vConn.isClosed() {
+			refreshStreamDeadline(&writeDeadlineRefreshed, rc.SetWriteDeadline)
 			err := writeV6StreamRecord(w, active.recordLayer, v6RecordTypeClose, nil)
 			if err == nil {
 				err = rc.Flush()
@@ -327,8 +330,9 @@ func (st *serverState) serveV6StreamUplink(
 		return
 	}
 
+	reader := &streamDeadlineReader{r: r.Body, rc: rc}
 	for {
-		recordType, plaintext, err := readV6StreamRecord(r.Body, active.recordLayer)
+		recordType, plaintext, err := readV6StreamRecord(reader, active.recordLayer)
 		if err != nil {
 			lease.Abort()
 			st.retireV6StreamSession(vConn.sessionID, active)
@@ -360,10 +364,6 @@ func (st *serverState) serveV6StreamUplink(
 					st.retireV6StreamSession(vConn.sessionID, active)
 					return
 				}
-			} else if envelope.Seq != vConn.consumedUpSeq() {
-				lease.Abort()
-				st.retireV6StreamSession(vConn.sessionID, active)
-				return
 			}
 		case v6RecordTypeKeepalive:
 			if len(plaintext) != 0 {
