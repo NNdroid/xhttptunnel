@@ -2612,7 +2612,13 @@ func (c *Client) OpenV6Session(ctx context.Context, network, target string) (*V6
 		c.dialCount.Add(-1)
 		return nil, fmt.Errorf("tunnel: %w (limit %d)", ErrSessionLimit, c.maxConns)
 	}
-	release := func() { c.dialCount.Add(-1) }
+	var releaseTransport func()
+	release := func() {
+		if releaseTransport != nil {
+			releaseTransport()
+		}
+		c.dialCount.Add(-1)
+	}
 	failed := true
 	defer func() {
 		if failed {
@@ -2627,9 +2633,14 @@ func (c *Client) OpenV6Session(ctx context.Context, network, target string) (*V6
 	if err != nil {
 		return nil, err
 	}
-	rt, _ := selectTransport(protocol, cfg, nextProtos, isTLS, hostPort)
+	rt, ownTransport := selectTransport(protocol, cfg, nextProtos, isTLS, hostPort)
 	if rt == nil {
 		return nil, fmt.Errorf("tunnel: could not create HTTP transport for v6 session")
+	}
+	if ownTransport {
+		if rt3, ok := rt.(*http3.Transport); ok {
+			releaseTransport = rt3.Close
+		}
 	}
 	origin := c.serverURL.Scheme + "://" + c.serverURL.Host
 	offer, err := v6ClientSessionOffer(cfg)
