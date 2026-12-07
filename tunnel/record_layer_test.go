@@ -236,7 +236,6 @@ func TestV6RecordLayerBindsSessionIDAndRejectsExhaustion(t *testing.T) {
 	}
 }
 
-
 func TestReplayWindowShiftAcrossEveryWordBoundary(t *testing.T) {
 	const oldHighest = uint64(8192)
 	committedOffsets := []uint64{0, 1, 2, 7, 31, 62, 63, 64, 65, 66, 95, 126, 127, 128, 129, 191, 192, 255, 256, 1023, 2047, 4030, 4093, 4094, 4095}
