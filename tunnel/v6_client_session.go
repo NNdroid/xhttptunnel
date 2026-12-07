@@ -218,6 +218,12 @@ func (s *V6Session) OpenPoll(record []byte) (V6PollEnvelope, error) {
 	if err != nil {
 		return V6PollEnvelope{}, err
 	}
+	if recordType == V6RecordClose {
+		if len(plaintext) != 0 {
+			return V6PollEnvelope{}, errV6RecordMalformed
+		}
+		return V6PollEnvelope{Closed: true}, nil
+	}
 	if recordType != V6RecordData {
 		return V6PollEnvelope{}, errV6RecordType
 	}
