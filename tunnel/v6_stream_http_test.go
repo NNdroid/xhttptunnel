@@ -1,0 +1,253 @@
+package tunnel
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	sessionID := [16]byte{0x71, 0x72, 0x73}
+	streamID := testV6StreamID(0x74)
+	id := hex.EncodeToString(sessionID[:])
+	state := newServerState(8)
+	listener := &XHTTPListener{connCh: make(chan *XHTTPConn, 1)}
+	config := negotiatedSessionConfig{
+		ProtocolVersion: 6,
+		ChunkSizeBytes:  1024,
+		WindowSizeBytes: 1 << 20,
+		MaxPollWorkers:  1,
+		LongPollTimeout: 25 * time.Millisecond,
+		Mode:            "stream",
+	}
+	lifetimeCtx, cancelLifetime := context.WithCancel(context.Background())
+	defer cancelLifetime()
+	active := &activeV6Session{
+		recordLayer:    serverLayer,
+		target:         "example.test:443",
+		network:        "tcp",
+		remoteIP:       "198.51.100.77",
+		config:         config,
+		lifetimeCtx:    lifetimeCtx,
+		cancelLifetime: cancelLifetime,
+	}
+	active.lastActive.Store(time.Now().Unix())
+	state.activeV6Sessions[id] = active
+
+	endpoint := v6StreamEndpointPath("/tunnel")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		state.handleV6StreamHTTP(w, r, endpoint, listener)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	targetRead := make(chan error, 1)
+	targetWrite := make(chan error, 1)
+	targetEOF := make(chan error, 1)
+	go func() {
+		conn := <-listener.connCh
+		request := make([]byte, len("client bytes"))
+		_, err := io.ReadFull(conn, request)
+		if err == nil && !bytes.Equal(request, []byte("client bytes")) {
+			err = io.ErrUnexpectedEOF
+		}
+		targetRead <- err
+		if err == nil {
+			_, err = conn.Write([]byte("server bytes"))
+		}
+		targetWrite <- err
+		var probe [1]byte
+		_, err = conn.Read(probe[:])
+		targetEOF <- err
+		_ = conn.Close()
+	}()
+
+	getOpen, err := encodeV6StreamOpenHeader(clientLayer, streamID, v6StreamDownlink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postOpen, err := encodeV6StreamOpenHeader(clientLayer, streamID, v6StreamUplink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	getRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+endpoint+"?"+saltParam+"="+id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getRequest.Header.Set(v6StreamOpenHeader, getOpen)
+	type httpResult struct {
+		response *http.Response
+		err      error
+	}
+	getResult := make(chan httpResult, 1)
+	go func() {
+		response, err := server.Client().Do(getRequest)
+		getResult <- httpResult{response: response, err: err}
+	}()
+
+	pipeReader, pipeWriter := io.Pipe()
+	postRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+endpoint+"?"+saltParam+"="+id, pipeReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postRequest.Header.Set("Content-Type", "application/octet-stream")
+	postRequest.Header.Set(v6StreamOpenHeader, postOpen)
+	postResult := make(chan httpResult, 1)
+	go func() {
+		response, err := server.Client().Do(postRequest)
+		postResult <- httpResult{response: response, err: err}
+	}()
+
+	var getResponse, postResponse *http.Response
+	select {
+	case result := <-getResult:
+		if result.err != nil {
+			t.Fatalf("GET stream: %v", result.err)
+		}
+		getResponse = result.response
+	case <-ctx.Done():
+		t.Fatalf("GET stream headers: %v", ctx.Err())
+	}
+	defer getResponse.Body.Close()
+	if getResponse.StatusCode != http.StatusOK {
+		t.Fatalf("GET status = %d, want 200", getResponse.StatusCode)
+	}
+	select {
+	case result := <-postResult:
+		if result.err != nil {
+			t.Fatalf("POST stream: %v", result.err)
+		}
+		postResponse = result.response
+	case <-ctx.Done():
+		t.Fatalf("POST stream headers: %v", ctx.Err())
+	}
+	if postResponse.StatusCode != http.StatusOK {
+		t.Fatalf("POST status = %d, want 200", postResponse.StatusCode)
+	}
+	postDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, postResponse.Body)
+		postDone <- err
+	}()
+	defer postResponse.Body.Close()
+
+	readEnvelope := func() (V6PollEnvelope, byte, error) {
+		recordType, plain, err := readV6StreamRecord(getResponse.Body, clientLayer)
+		if err != nil {
+			return V6PollEnvelope{}, recordType, err
+		}
+		if recordType != v6RecordTypeData {
+			return V6PollEnvelope{}, recordType, errV6RecordType
+		}
+		envelope, err := unmarshalV6PollEnvelope(plain)
+		return envelope, recordType, err
+	}
+	hello, _, err := readEnvelope()
+	if err != nil {
+		t.Fatalf("read stream hello: %v", err)
+	}
+	if len(hello.Payload) != 0 || hello.Seq != 0 {
+		t.Fatalf("unexpected stream hello: %+v", hello)
+	}
+
+	uplinkPlain, err := marshalV6PollEnvelope(V6PollEnvelope{Seq: 0, Ack: 0, Payload: []byte("client bytes")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uplinkRecord, err := clientLayer.Seal(v6RecordTypeData, uplinkPlain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pipeWriter.Write(uplinkRecord); err != nil {
+		t.Fatalf("write uplink record: %v", err)
+	}
+	select {
+	case err := <-targetRead:
+		if err != nil {
+			t.Fatalf("target read: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("target did not receive uplink: %v", ctx.Err())
+	}
+	select {
+	case err := <-targetWrite:
+		if err != nil {
+			t.Fatalf("target write: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("target did not produce downlink: %v", ctx.Err())
+	}
+
+	var down V6PollEnvelope
+	for {
+		down, _, err = readEnvelope()
+		if err != nil {
+			t.Fatalf("read downlink record: %v", err)
+		}
+		if len(down.Payload) != 0 {
+			break
+		}
+	}
+	if string(down.Payload) != "server bytes" || down.Seq != 0 {
+		t.Fatalf("downlink envelope = %+v, want seq=0 payload=server bytes", down)
+	}
+
+	ackPlain, err := marshalV6PollEnvelope(V6PollEnvelope{
+		Seq: uint64(len("client bytes")), Ack: uint64(len("server bytes")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ackRecord, err := clientLayer.Seal(v6RecordTypeData, ackPlain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pipeWriter.Write(ackRecord); err != nil {
+		t.Fatalf("write downlink ACK: %v", err)
+	}
+	closeRecord, err := clientLayer.Seal(v6RecordTypeClose, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pipeWriter.Write(closeRecord); err != nil {
+		t.Fatalf("write uplink Close: %v", err)
+	}
+	if err := pipeWriter.Close(); err != nil {
+		t.Fatalf("close POST body: %v", err)
+	}
+
+	select {
+	case err := <-targetEOF:
+		if err != io.EOF {
+			t.Fatalf("target uplink half-close = %v, want EOF", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("target did not observe uplink half-close: %v", ctx.Err())
+	}
+
+	recordType, plaintext, err := readV6StreamRecord(getResponse.Body, clientLayer)
+	if err != nil {
+		t.Fatalf("read downlink Close: %v", err)
+	}
+	if recordType != v6RecordTypeClose || len(plaintext) != 0 {
+		t.Fatalf("downlink terminal record = type %d payload %x, want empty Close", recordType, plaintext)
+	}
+	select {
+	case err := <-postDone:
+		if err != nil {
+			t.Fatalf("drain POST response: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("POST response did not finish: %v", ctx.Err())
+	}
+}
