@@ -61,15 +61,15 @@ func (s *v6PollSessionStub) CloseContext(context.Context) error {
 }
 
 type v6ConcurrentPollSessionStub struct {
-	info V6SessionInfo
-	mu sync.Mutex
-	active int
+	info      V6SessionInfo
+	mu        sync.Mutex
+	active    int
 	maxActive int
-	ranges map[uint64]uint64
-	started chan struct{}
-	release chan struct{}
-	closed chan struct{}
-	once sync.Once
+	ranges    map[uint64]uint64
+	started   chan struct{}
+	release   chan struct{}
+	closed    chan struct{}
+	once      sync.Once
 }
 
 func (s *v6ConcurrentPollSessionStub) Info() V6SessionInfo { return s.info }
@@ -124,12 +124,12 @@ func (s *v6ConcurrentPollSessionStub) CloseContext(context.Context) error {
 func TestV6PollConnDispatchesConcurrentRequests(t *testing.T) {
 	session := &v6ConcurrentPollSessionStub{
 		info: V6SessionInfo{
-			SessionID: "v6-poll-concurrency-test",
-			ChunkSizeBytes: 1024,
-			WindowSizeBytes: 1 << 20,
-			MaxPollWorkers: 4,
+			SessionID:                 "v6-poll-concurrency-test",
+			ChunkSizeBytes:            1024,
+			WindowSizeBytes:           1 << 20,
+			MaxPollWorkers:             4,
 			MaxConcurrentPollRequests: 4,
-			LongPollTimeout: time.Second,
+			LongPollTimeout:            time.Second,
 		},
 		ranges: make(map[uint64]uint64),
 		started: make(chan struct{}, 8),
@@ -161,6 +161,28 @@ func TestV6PollConnDispatchesConcurrentRequests(t *testing.T) {
 	case <-session.closed:
 	case <-time.After(time.Second):
 		t.Fatal("v6 session was not closed")
+	}
+}
+
+func TestValidateConcurrentPollRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		value   int
+		wantErr bool
+	}{
+		{name: "automatic", value: 0},
+		{name: "serial", value: 1},
+		{name: "parallel", value: 8},
+		{name: "maximum", value: maxPollWorkersLimit},
+		{name: "negative", value: -1, wantErr: true},
+		{name: "over limit", value: maxPollWorkersLimit + 1, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateConcurrentPollRequests(tc.value)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateConcurrentPollRequests(%d) error = %v, wantErr %v", tc.value, err, tc.wantErr)
+			}
+		})
 	}
 }
 

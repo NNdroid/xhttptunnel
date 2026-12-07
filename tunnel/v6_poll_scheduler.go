@@ -262,6 +262,7 @@ func runV6ConcurrentPollPump(
 				if job.idle {
 					idleRetryAt = time.Now().Add(delay)
 				} else if job.end > acked {
+					job.retry = true
 					retries = append(retries, job)
 					retryAt = time.Now().Add(delay)
 				}
