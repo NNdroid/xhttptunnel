@@ -117,7 +117,7 @@ Do not use byte-stream sequence/ack offsets as AEAD nonces. They may repeat for 
 
 ### 5A. Canonical Poll inner envelope
 
-A Poll request or response carries exactly one v6 Data record. After the record layer authenticates and decrypts it, the plaintext is this fixed envelope:
+A Poll request carries exactly one v6 Data record. A normal response carries one v6 Data record; after the target bridge closes and queued downlink bytes are drained, the response carries one authenticated empty Close record. After the record layer authenticates and decrypts it, the plaintext is this fixed envelope:
 
 | Offset | Size | Field |
 |---:|---:|---|
