@@ -374,5 +374,5 @@ func (n headerNamer) requestScrubNames() []string {
 		}
 		names = append(names, n.name(slot))
 	}
-	return append(names, "X-Auth-Token")
+	return append(names, "X-Auth-Token", v6StreamOpenHeader)
 }
