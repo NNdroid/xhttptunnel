@@ -96,6 +96,10 @@ func newV6PollXHTTPConn(ctx context.Context, session v6PollSession, local, remot
 					select {
 					case <-vc.closedSignal():
 						cancelIdle()
+					case <-vc.writeBuf.changed:
+						// A new local write must interrupt an empty long poll so
+						// it can be sent immediately in a data-bearing request.
+						cancelIdle()
 					case <-idleCtx.Done():
 					}
 				}()
@@ -117,6 +121,13 @@ func newV6PollXHTTPConn(ctx context.Context, session v6PollSession, local, remot
 					return
 				}
 				if vc.closePending() && len(pending) == 0 {
+					continue
+				}
+				if len(pending) == 0 && vc.writeBuf.Len() > 0 {
+					// The idle request was interrupted by a newly queued write;
+					// no data-bearing request was sent, so this is not a retry.
+					retry = false
+					failures = 0
 					continue
 				}
 				retry = true
