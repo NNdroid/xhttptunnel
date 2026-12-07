@@ -2,7 +2,6 @@ package tunnel
 
 import (
 	"context"
-	"net"
 	"sync"
 	"testing"
 	"time"
@@ -84,12 +83,3 @@ func TestV6PollConnCarriesRawBidirectionalBytesAndClosesSession(t *testing.T) {
 	}
 }
 
-func TestV6PollConnRejectsNilSession(t *testing.T) {
-	// Keep this test at the API boundary: callers must not be able to create
-	// a live raw connection without an authenticated session object.
-	var session v6PollSession
-	if session != nil {
-		t.Fatal("nil interface unexpectedly non-nil")
-	}
-	_ = net.Addr(stringAddr("local"))
-}
