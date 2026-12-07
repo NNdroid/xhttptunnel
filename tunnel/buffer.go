@@ -979,6 +979,18 @@ func (c *meekVirtualConn) PutReadData(seq uint64, data []byte) uint64 {
 // capacity. Cancellation releases its payload without closing the session;
 // the peer can retransmit from the returned cumulative acknowledgement.
 func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, data []byte) (uint64, error) {
+	return c.putReadDataContext(ctx, seq, data, false)
+}
+
+// PutReadDataContextStrict additionally rejects conflicting overlapping
+// retransmissions while their original bytes remain in the bounded receive
+// buffers. The authenticated v6 Poll path uses this to make replay handling
+// deterministic without changing legacy transport overlap semantics.
+func (c *meekVirtualConn) PutReadDataContextStrict(ctx context.Context, seq uint64, data []byte) (uint64, error) {
+	return c.putReadDataContext(ctx, seq, data, true)
+}
+
+func (c *meekVirtualConn) putReadDataContext(ctx context.Context, seq uint64, data []byte, strictOverlap bool) (uint64, error) {
 	c.readCond.L.Lock()
 	before := c.nextReadSeq
 	defer func() {
@@ -1006,8 +1018,10 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 		if c.isClosed() {
 			return c.nextReadSeq, io.ErrClosedPipe
 		}
-		if err := c.validateReceiveOverlapLocked(seq, data); err != nil {
-			return c.nextReadSeq, err
+		if strictOverlap {
+			if err := c.validateReceiveOverlapLocked(seq, data); err != nil {
+				return c.nextReadSeq, err
+			}
 		}
 		if seq < c.nextReadSeq {
 			skip := c.nextReadSeq - seq
@@ -1111,7 +1125,6 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 		c.readCond.Wait()
 	}
 }
-
 
 // validateReceiveOverlapLocked rejects conflicting retransmissions while the
 // original bytes are still retained in the unread buffer or OOO cache.
