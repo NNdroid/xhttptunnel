@@ -33,3 +33,26 @@ func TestDialXHTTPProtocolV6RejectsNonCanonicalPSKBeforeTransport(t *testing.T) 
 		t.Fatalf("DialXHTTP v6 invalid PSK error = %v, want strict PSK validation", err)
 	}
 }
+
+func TestNewClientV6RequiresCanonicalPSK(t *testing.T) {
+	_, err := NewClient(ClientConfig{
+		ServerURL:       "https://example.test/tunnel",
+		PSK:             "legacy-passphrase",
+		ProtocolVersion: 6,
+	})
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "psk") {
+		t.Fatalf("NewClient v6 invalid PSK error = %v, want strict PSK validation", err)
+	}
+}
+
+func TestNewClientV6RejectsUnimplementedStreamMode(t *testing.T) {
+	_, err := NewClient(ClientConfig{
+		ServerURL:       "https://example.test/tunnel",
+		PSK:             strings.Repeat("00", 32),
+		ProtocolVersion: 6,
+		StreamMode:      "stream",
+	})
+	if err == nil || !strings.Contains(err.Error(), "Poll mode only") {
+		t.Fatalf("NewClient v6 StreamMode error = %v, want Poll-only rejection", err)
+	}
+}
