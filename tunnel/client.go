@@ -2589,9 +2589,8 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 }
 
 // OpenV6Session establishes an authenticated v6 Noise/AEAD session without
-// entering the legacy Poll or Stream handlers. It exposes record operations
-// for protocol integrations; it is not a net.Conn and does not yet transport
-// application bytes through the Poll/Stream data plane.
+// entering the legacy Poll or Stream handlers. It exposes low-level record
+// operations; callers wanting a byte-stream net.Conn should use DialV6Context.
 func (c *Client) OpenV6Session(ctx context.Context, network, target string) (*V6Session, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("tunnel: v6 session requires a context")
@@ -2652,6 +2651,28 @@ func (c *Client) OpenV6Session(ctx context.Context, network, target string) (*V6
 	}
 	failed = false
 	return session, nil
+}
+
+// DialV6Context opens a v6-only Noise/AEAD tunnel and returns a raw net.Conn.
+// It never falls back to the legacy HMAC Poll or Stream paths. The configured
+// PSK must be a canonical 32-byte random key encoding accepted by decodePSK.
+// The returned connection owns the v6 session and releases its MaxConns slot
+// when it is closed or the peer closes the authenticated session.
+func (c *Client) DialV6Context(ctx context.Context, network, addr string) (net.Conn, error) {
+	session, err := c.OpenV6Session(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	local := stringAddr("tunnel-local")
+	remote := stringAddr(c.serverURL.Host)
+	return newV6PollXHTTPConn(ctx, session, local, remote, c.lg()), nil
+}
+
+// DialV6UDP opens a v6-only UDP tunnel. The returned conn carries the same
+// length-prefixed datagram contract as DialUDP; use WriteUDPFrame and
+// ReadUDPFrameInto rather than treating it as a datagram socket.
+func (c *Client) DialV6UDP(ctx context.Context, addr string) (net.Conn, error) {
+	return c.DialV6Context(ctx, "udp", addr)
 }
 
 // DialContext opens a tunnelled stream to addr on the server side. network
