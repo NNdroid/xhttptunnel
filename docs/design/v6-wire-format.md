@@ -144,6 +144,8 @@ After authenticating and decoding the Poll envelope, the server obtains target a
 
 A Poll carrying uplink payload returns without long-polling. An empty-uplink Poll may park for the negotiated long-poll timeout. Concurrent Poll handlers are bounded by the negotiated per-session worker count and a server-wide 128-request admission limit. The server resolves the active session and acquires both slots before reading the request body, bounding unauthenticated memory use. Record-layer sequence/replay state and reliable byte offsets remain independent. Invalid AEAD records never create a target bridge or expose plaintext to it. An HTTP retry must seal a fresh AEAD record while preserving the stream Seq/Ack values of the retried byte range.
 
+The target-facing `XHTTPConn` for a v6 Poll bridge uses raw byte-stream mode: the authenticated Poll envelope already supplies record and byte-stream boundaries, so the legacy XHTTP frame/padding codec is bypassed for that bridge only. Legacy sessions retain their existing framing unchanged. The bridge's remote address is taken from the authenticated handshake source, not the later Poll request's transport peer. Idle-session cleanup removes the v6 registry entry and attached bridge as one lifecycle operation.
+
 ## 6. Concurrency and bounded replay window
 
 HTTP/2 and HTTP/3 may deliver independent Poll requests and responses out of order. The record layer therefore cannot rely on the Noise library's implicit ordered `Encrypt`/`Decrypt` counter API across concurrent HTTP requests.
