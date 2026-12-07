@@ -2253,8 +2253,9 @@ type DialConfig struct {
 	SNI string
 	// Host overrides the HTTP Host header (ClientConfig.Host in the SDK path).
 	Host string
-	// Password is the pre-shared token (ClientConfig.PSK in the SDK path).
-	// ProtocolVersion 6 requires a canonical encoding of exactly 32 random PSK bytes.
+	// Password is the pre-shared key (ClientConfig.PSK in the SDK path).
+	// ProtocolVersion 0 uses the legacy token format; version 6 requires a
+	// canonical encoding of exactly 32 random PSK bytes and never sends the key.
 	Password string
 	// ProtocolVersion selects the wire protocol. Zero keeps the legacy path;
 	// 6 selects the strict Noise/AEAD Poll path with no legacy fallback.
