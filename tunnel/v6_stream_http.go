@@ -271,7 +271,8 @@ func (st *serverState) serveV6StreamDownlink(
 			continue
 		}
 		if vConn.isClosed() {
-			if err := writeV6StreamRecord(w, active.recordLayer, v6RecordTypeClose, nil); err == nil {
+			err := writeV6StreamRecord(w, active.recordLayer, v6RecordTypeClose, nil)
+			if err == nil {
 				err = rc.Flush()
 			}
 			if err != nil {
