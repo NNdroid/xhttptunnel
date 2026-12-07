@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -217,5 +218,137 @@ func TestV6PollConnPreservesUDPDatagramFraming(t *testing.T) {
 	}
 	if err := conn.Close(); err != nil {
 		t.Fatalf("close v6 UDP conn: %v", err)
+	}
+}
+
+
+// TestDialXHTTPProtocolV6EndToEndUDP exercises a complete v6 Noise session,
+// authenticated Poll records, the UDP target bridge, and the existing
+// datagram framing helpers.
+func TestDialXHTTPProtocolV6EndToEndUDP(t *testing.T) {
+	const basePath = "/tunnel"
+	psk := [pskSize]byte{0x19, 0x2a, 0x3b, 0x4c, 0x5d}
+
+	echoPC, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen UDP echo: %v", err)
+	}
+	defer echoPC.Close()
+	echoAddr := echoPC.LocalAddr().String()
+	go func() {
+		buf := make([]byte, maxUDPFrameSize)
+		for {
+			n, addr, readErr := echoPC.ReadFrom(buf)
+			if readErr != nil {
+				return
+			}
+			if _, writeErr := echoPC.WriteTo(buf[:n], addr); writeErr != nil {
+				return
+			}
+		}
+	}()
+
+	state := newServerState(8)
+	listener := &XHTTPListener{connCh: make(chan *XHTTPConn, 1)}
+	handshakePath := v6HandshakeEndpointPath(basePath)
+	confirmPath := v6ConfirmEndpointPath(basePath)
+	pollPath := v6PollEndpointPath(basePath)
+	closePath := v6CloseEndpointPath(basePath)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case handshakePath:
+			state.handleV6HandshakeHTTP(w, r, handshakePath, encodePSK(psk))
+		case confirmPath:
+			state.handleV6ConfirmHTTP(w, r, confirmPath)
+		case pollPath:
+			state.handleV6PollHTTP(w, r, pollPath, listener)
+		case closePath:
+			state.handleV6CloseHTTP(w, r, closePath)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	bridgeDone := make(chan struct{})
+	go func() {
+		defer close(bridgeDone)
+		var targetConn *XHTTPConn
+		select {
+		case targetConn = <-listener.connCh:
+		case <-time.After(5 * time.Second):
+			return
+		}
+		defer targetConn.Close()
+		udpConn, dialErr := net.Dial("udp", targetConn.TargetAddr())
+		if dialErr != nil {
+			return
+		}
+		defer udpConn.Close()
+
+		uplinkDone := make(chan struct{})
+		go func() {
+			defer close(uplinkDone)
+			frame := make([]byte, maxUDPFrameSize)
+			for {
+				n, readErr := ReadUDPFrameInto(targetConn, frame)
+				if readErr != nil {
+					return
+				}
+				if _, writeErr := udpConn.Write(frame[:n]); writeErr != nil {
+					return
+				}
+			}
+		}()
+
+		frame := make([]byte, maxUDPFrameSize)
+		for {
+			n, readErr := udpConn.Read(frame)
+			if readErr != nil {
+				return
+			}
+			if writeErr := WriteUDPFrame(targetConn, frame[:n]); writeErr != nil {
+				return
+			}
+		}
+	}()
+
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	conn, err := DialXHTTP(ctx, serverURL, &DialConfig{
+		ProtocolVersion: 6,
+		Password:        encodePSK(psk),
+		Path:            basePath,
+		ALPN:            "h1",
+		WindowSizeMB:    1,
+		ChunkSizeKB:     16,
+		StreamMode:      "poll",
+	}, echoAddr, "udp")
+	if err != nil {
+		t.Fatalf("DialXHTTP v6 UDP: %v", err)
+	}
+	defer conn.Close()
+
+	const payload = "v6-authenticated-udp-datagram"
+	if err := WriteUDPFrame(conn, []byte(payload)); err != nil {
+		t.Fatalf("write UDP datagram through v6 tunnel: %v", err)
+	}
+	got := make([]byte, maxUDPFrameSize)
+	n, err := ReadUDPFrameInto(conn, got)
+	if err != nil {
+		t.Fatalf("read UDP datagram through v6 tunnel: %v", err)
+	}
+	if string(got[:n]) != payload {
+		t.Fatalf("UDP echo = %q, want %q", got[:n], payload)
+	}
+	select {
+	case <-bridgeDone:
+	case <-ctx.Done():
 	}
 }
