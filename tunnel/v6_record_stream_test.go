@@ -175,7 +175,6 @@ func TestV6RecordStreamCloseWriteClosesRequestBodyWriter(t *testing.T) {
 	}
 }
 
-
 type v6CloseErrorWriter struct {
 	bytes.Buffer
 	err error
