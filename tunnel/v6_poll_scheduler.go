@@ -99,11 +99,16 @@ func runV6ConcurrentPollPump(
 	if info.WindowSizeBytes > 0 && int64(maxInFlightBytes) > info.WindowSizeBytes {
 		maxInFlightBytes = int(info.WindowSizeBytes)
 	}
+	if vc.maxOOOBytes > 0 && maxInFlightBytes > vc.maxOOOBytes {
+		maxInFlightBytes = vc.maxOOOBytes
+	}
 	if maxInFlightBytes < chunkSize {
 		maxInFlightBytes = chunkSize
 	}
 
 	results := make(chan v6ConcurrentPollResult, workers)
+	downlinkDone := make(chan error, workers*4)
+	downlinkPending := 0
 	inFlight := make(map[*v6ConcurrentPollJob]struct{}, workers)
 	retries := make([]*v6ConcurrentPollJob, 0, workers)
 	var idle *v6ConcurrentPollJob
@@ -170,7 +175,7 @@ func runV6ConcurrentPollPump(
 				continue
 			}
 
-			if !vc.closePending() {
+			if !vc.closePending() && downlinkPending < workers {
 				if dispatchSeq < acked {
 					dispatchSeq = acked
 				}
@@ -201,7 +206,7 @@ func runV6ConcurrentPollPump(
 			// Keep one long poll parked only when no data-bearing request is
 			// currently active. A new write cancels it and immediately fills
 			// the freed slot with data.
-			if len(inFlight) == 0 && idle == nil && len(retries) == 0 {
+			if len(inFlight) == 0 && idle == nil && len(retries) == 0 && downlinkPending < workers {
 				if vc.closePending() && vc.writeBuf.Len() == 0 {
 					return
 				}
@@ -284,19 +289,31 @@ func runV6ConcurrentPollPump(
 				removeAckedRetries()
 			}
 			if len(completed.result.Payload) > 0 {
-				if _, err := vc.PutReadDataContext(ctx, completed.result.Seq, completed.result.Payload); err != nil {
-					if ctx.Err() != nil || vc.isClosed() {
-						return
+				seq := completed.result.Seq
+				payload := completed.result.Payload
+				downlinkPending++
+				go func() {
+					_, err := vc.PutReadDataContext(ctx, seq, payload)
+					select {
+					case downlinkDone <- err:
+					case <-ctx.Done():
 					}
-					vc.setCloseErr(fmt.Errorf("tunnel: accept v6 downlink: %w", err))
-					return
-				}
+				}()
 			}
 			if completed.result.Closed {
 				return
 			}
 			vc.updateActive()
 
+		case err := <-downlinkDone:
+			downlinkPending--
+			if err != nil {
+				if ctx.Err() != nil || vc.isClosed() {
+					return
+				}
+				vc.setCloseErr(fmt.Errorf("tunnel: accept v6 downlink: %w", err))
+				return
+			}
 		case <-vc.writeBuf.changed:
 			if idle != nil {
 				idle.cancel()

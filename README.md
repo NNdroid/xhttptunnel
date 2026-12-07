@@ -380,7 +380,10 @@ buffer contains unacknowledged data and a request slot is available, it submits
 another authenticated POST without waiting for earlier responses. Each request
 owns a distinct byte range; responses may arrive out of order, while the
 receiver's cumulative byte ACK and bounded out-of-order buffer preserve
-exactly-once stream delivery. A failed request retries its original range
+exactly-once stream delivery. Downlink ingestion is decoupled from request
+completion so a later response waiting for receive capacity cannot prevent an
+earlier missing range from being processed. The scheduler also bounds the
+uplink flight window against the receiver's configured out-of-order budget. A failed request retries its original range
 rather than allocating a new stream offset.
 
 The Go library exposes `MaxConcurrentPollRequests` on both `ClientConfig` and
