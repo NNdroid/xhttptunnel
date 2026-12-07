@@ -269,7 +269,7 @@ const (
 	// quietly reopen the bare-token path for an operator who pinned 2.
 	authProtoVersion = 2
 	// offeredProtoVersion is the current authentication/capability generation:
-	// v5 requires keyed-BLAKE2s authenticated Stream frames.
+	// v5 requires HMAC-SHA256-128 authenticated Stream frames.
 	offeredProtoVersion = 5
 	// bodyProtoVersion is the generation that carries a body signature and
 	// masks the sequence counters. Anything below it is authenticated by
