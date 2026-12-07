@@ -276,9 +276,9 @@ const (
 	// bodyProtoVersion is the generation that carries a body signature and
 	// masks the sequence counters. Anything below it is authenticated by
 	// credential alone and keeps the old plaintext metadata.
-	streamFrameAuthProtoVersion      = 4
+	streamFrameAuthProtoVersion = 4
 	streamFrameBlake2sProtoVersion = 5
-	bodyProtoVersion                = 3
+	bodyProtoVersion = 3
 )
 
 // errProtoTooNew reports a server speaking a protocol generation this client
