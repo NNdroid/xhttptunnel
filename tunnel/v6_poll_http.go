@@ -129,7 +129,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		// do not attempt to append bytes to a closed bridge.
 		upAck = vConn.consumedUpSeq()
 	} else {
-		upAck, err = vConn.PutReadDataContext(r.Context(), envelope.Seq, envelope.Payload)
+		upAck, err = vConn.PutReadDataContextStrict(r.Context(), envelope.Seq, envelope.Payload)
 		if err != nil {
 			if vConn.isClosed() {
 				upAck = vConn.consumedUpSeq()
