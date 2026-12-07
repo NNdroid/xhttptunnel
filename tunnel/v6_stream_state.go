@@ -7,10 +7,10 @@ import (
 )
 
 var (
-	errV6StreamBusy      = errors.New("tunnel: v6 stream direction already attached")
-	errV6StreamMismatch  = errors.New("tunnel: v6 stream identifier mismatch")
+	errV6StreamBusy       = errors.New("tunnel: v6 stream direction already attached")
+	errV6StreamMismatch   = errors.New("tunnel: v6 stream identifier mismatch")
 	errV6StreamTerminated = errors.New("tunnel: v6 stream is terminated")
-	errV6StreamRole      = errors.New("tunnel: invalid v6 stream role")
+	errV6StreamRole       = errors.New("tunnel: invalid v6 stream role")
 )
 
 type v6StreamRole uint8
@@ -37,9 +37,9 @@ type v6StreamLeaseState struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	pairReady chan struct{}
-	downlink  bool
-	uplink    bool
+	pairReady  chan struct{}
+	downlink   bool
+	uplink     bool
 	downClosed bool
 	upClosed   bool
 	terminal   bool
