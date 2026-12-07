@@ -310,6 +310,76 @@ func TestForcedStreamDialWaitsForUplinkAdmission(t *testing.T) {
 	}
 }
 
+func TestMultipleBlockedOOOWritersCancelIndependently(t *testing.T) {
+	vc := newMeekVirtualConn("ooo-multiple-cancel", nil, nil, nil)
+	defer vc.Close()
+
+	vc.readCond.L.Lock()
+	vc.maxReadBytes = 4
+	vc.maxOOOBytes = 1
+	vc.readCond.L.Unlock()
+	if _, err := vc.PutReadDataContext(context.Background(), 0, []byte("full")); err != nil {
+		t.Fatalf("fill read buffer: %v", err)
+	}
+	if _, err := vc.PutReadDataContext(context.Background(), 8, []byte("x")); err != nil {
+		t.Fatalf("fill OOO budget: %v", err)
+	}
+
+	type blockedWriter struct {
+		cancel context.CancelFunc
+		done   chan error
+		ready  chan struct{}
+	}
+	writers := make([]blockedWriter, 2)
+	for i, seq := range []uint64{9, 10} {
+		base, cancel := context.WithCancel(context.Background())
+		observed := observedDoneContext{Context: base, doneCalled: make(chan struct{}, 1)}
+		writers[i] = blockedWriter{cancel: cancel, done: make(chan error, 1), ready: observed.doneCalled}
+		go func(seq uint64, ctx observedDoneContext, result chan<- error) {
+			_, err := vc.PutReadDataContext(ctx, seq, []byte{byte(seq)})
+			result <- err
+		}(seq, observed, writers[i].done)
+	}
+
+	// Both producers must reach the condition-variable wait path before
+	// cancellation; this avoids relying on scheduler timing or sleeps.
+	for i := range writers {
+		select {
+		case <-writers[i].ready:
+		case <-time.After(time.Second):
+			t.Fatalf("writer %d did not reach OOO backpressure", i)
+		}
+	}
+	for _, writer := range writers {
+		writer.cancel()
+	}
+	for i, writer := range writers {
+		select {
+		case err := <-writer.done:
+			if err != context.Canceled {
+				t.Errorf("writer %d returned %v, want context.Canceled", i, err)
+			}
+		case <-time.After(time.Second):
+			t.Errorf("writer %d remained blocked after cancellation", i)
+		}
+	}
+
+	vc.readCond.L.Lock()
+	entries, reserved, closed := len(vc.oooBuf), vc.oooBytes, vc.isClosed()
+	vc.readCond.L.Unlock()
+	if entries != 1 || reserved != 1 {
+		t.Fatalf("cancelled writers changed OOO cache: %d entries / %d bytes, want 1 / 1", entries, reserved)
+	}
+	if closed {
+		t.Fatal("cancelling blocked producers closed the session")
+	}
+
+	buf := make([]byte, 4)
+	if n, err := io.ReadFull(vc, buf); err != nil || n != 4 || string(buf) != "full" {
+		t.Fatalf("session unusable after concurrent cancellation: n=%d data=%q err=%v", n, buf, err)
+	}
+}
+
 func fmtUint(v uint64) string { // keep test names architecture-independent
 	if v == math.MaxUint64 {
 		return "max-uint64"
