@@ -262,20 +262,20 @@ const (
 	// X-Ver. It stays at 1 while the legacy frame format remains supported;
 	// authenticated Stream frames are selected independently by generation 4
 	// and the explicit response capability.
-	tunnelProtoVersion = 1
+	tunnelProtoVersion              = 1
 	// authProtoVersion is the generation that first required the signed
 	// nonce. It is what min_proto_version gates on, separately from what a
 	// current client offers, so raising offeredProtoVersion below does not
 	// quietly reopen the bare-token path for an operator who pinned 2.
-	authProtoVersion = 2
+	authProtoVersion                = 2
 	// offeredProtoVersion is the authentication/capability generation a
 	// current client announces: 2 requires signed nonces, 3 binds request
 	// metadata and bodies, and 4 requires authenticated Stream frames.
-	offeredProtoVersion = 4
+	offeredProtoVersion             = 4
 	// bodyProtoVersion is the generation that carries a body signature and
 	// masks the sequence counters. Anything below it is authenticated by
 	// credential alone and keeps the old plaintext metadata.
-	streamFrameAuthProtoVersion = 4
+	streamFrameAuthProtoVersion     = 4
 	bodyProtoVersion            = 3
 )
 
