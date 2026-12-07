@@ -133,9 +133,10 @@ type FileConfig struct {
 	// AllowedTargets (server) restricts which targets clients may request.
 	// Entries may be "host:port", ":port" or "host:". Empty = allow all.
 	AllowedTargets []string `json:"allowed_targets"`
-	// StreamMode (client) selects the downlink transport: "" / "auto" runs
-	// the automatic negotiation, "poll" forces the legacy long-poll mode,
-	// "stream" forces the streaming downlink. Invalid values fail startup.
+	// StreamMode (client) selects the negotiated transport: "" / "auto" uses
+	// automatic selection, "poll" forces long polling, and "stream" forces
+	// continuous HTTP streaming (for v6, an authenticated GET/POST pair).
+	// Invalid values fail startup.
 	StreamMode string `json:"stream_mode"`
 	// TrustProxyHeaders (server) makes the client address logged via
 	// CF-Connecting-IP / X-Forwarded-For / X-Real-IP headers instead of the
