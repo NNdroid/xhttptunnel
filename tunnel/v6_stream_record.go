@@ -27,6 +27,10 @@ func readV6StreamRecord(reader io.Reader, layer *v6RecordLayer) (byte, []byte, e
 		return 0, nil, err
 	}
 
+	if string(header[:4]) != "XTV6" || header[4] != 6 ||
+		header[5] != layer.recvDir || header[7] != 0 || !validV6RecordType(header[6]) {
+		return 0, nil, errV6RecordMalformed
+	}
 	ciphertextLength := binary.BigEndian.Uint32(header[16:20])
 	if ciphertextLength < v6RecordTagSize || ciphertextLength > v6MaxRecordSize {
 		return 0, nil, errV6StreamRecordLength
