@@ -283,3 +283,30 @@ func TestV6ConfirmRejectsAuthenticatedNonConfirmationRecord(t *testing.T) {
 		t.Fatalf("wrong first record left pending=%d active=%d", pendingCount, activeCount)
 	}
 }
+
+
+func TestRememberPendingV6SessionHonorsMaxSessionsAcrossActiveProtocols(t *testing.T) {
+	st := newServerState(1)
+	st.activeV6Sessions["already-active"] = &activeV6Session{
+		remoteIP: "192.0.2.10",
+	}
+	if st.rememberPendingV6Session("new-pending", pendingV6Session{
+		remoteIP: "192.0.2.11",
+	}) {
+		t.Fatal("pending v6 handshake reserved a slot after MaxSessions was reached")
+	}
+	if got := len(st.pendingV6Sessions); got != 0 {
+		t.Fatalf("pending session count = %d, want 0", got)
+	}
+
+	st = newServerState(2)
+	st.sessions["legacy-active"] = &meekVirtualConn{}
+	if !st.rememberPendingV6Session("v6-pending", pendingV6Session{
+		remoteIP: "192.0.2.12",
+	}) {
+		t.Fatal("pending v6 handshake should reserve the second available session slot")
+	}
+	if got := len(st.pendingV6Sessions); got != 1 {
+		t.Fatalf("pending session count = %d, want 1", got)
+	}
+}
