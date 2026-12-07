@@ -323,9 +323,9 @@ func (st *serverState) serveV6StreamUplink(
 	w.Header().Set("Cache-Control", "no-store")
 
 	abort := func(status int) {
+		w.WriteHeader(status)
 		lease.Abort()
 		st.retireV6StreamSession(vConn.sessionID, active)
-		w.WriteHeader(status)
 	}
 	reader := &streamDeadlineReader{r: r.Body, rc: rc}
 	for {
@@ -369,11 +369,11 @@ func (st *serverState) serveV6StreamUplink(
 				return
 			}
 			_ = vConn.CloseRead()
+			w.WriteHeader(http.StatusOK)
 			lease.Complete()
 			if lease.Context().Err() != nil {
 				st.retireV6StreamSession(vConn.sessionID, active)
 			}
-			w.WriteHeader(http.StatusOK)
 			return
 		default:
 			abort(http.StatusBadRequest)
