@@ -182,7 +182,7 @@ func (st *serverState) attachOrCreateSessionWithConfig(xl *XHTTPListener, sessio
 	st.stats.sessionsTotal.Add(1)
 	st.sessionsMu.Unlock()
 
-	xConn := newXHTTPConn(vConn, vConn, func() error {
+	closeSession := func() error {
 		// Give an in-flight poll a moment to pick up the queued close frame
 		// before the session vanishes from the registry; otherwise the client
 		// keeps re-creating the session and the target connection lingers
@@ -196,7 +196,13 @@ func (st *serverState) attachOrCreateSessionWithConfig(xl *XHTTPListener, sessio
 		st.events.emit(SessionClosed{SessionID: sessionID, Reason: reason})
 		lg.Debug("💀 [Server] session fully removed and destroyed", zap.String("session", sessionID))
 		return vConn.Close()
-	}, vConn.local, vConn.remote, vConn)
+	}
+	var xConn *XHTTPConn
+	if forcedConfig != nil {
+		xConn = newRawXHTTPConn(vConn, vConn, closeSession, vConn.local, vConn.remote, vConn)
+	} else {
+		xConn = newXHTTPConn(vConn, vConn, closeSession, vConn.local, vConn.remote, vConn)
+	}
 	xConn.targetAddr = target
 	xConn.network = network
 

@@ -131,6 +131,7 @@ type XHTTPConn struct {
 	// vc is the underlying session, when this conn wraps one (nil in tests
 	// that build the conn from raw pipes). It backs Done() and Err().
 	vc               *meekVirtualConn
+	raw              bool
 	mu               sync.Mutex
 	readMu           sync.Mutex
 	readPending      []byte
@@ -158,6 +159,15 @@ func newXHTTPConn(r io.Reader, w io.Writer, closer func() error, local, remote n
 		hdrBuf:  make([]byte, 6),
 		closeCh: make(chan struct{}),
 	}
+}
+
+// newRawXHTTPConn is used by v6 Poll sessions: the authenticated Poll envelope
+// already carries byte-stream offsets and payload boundaries, so the legacy
+// XHTTP frame/padding layer must not be applied a second time.
+func newRawXHTTPConn(r io.Reader, w io.Writer, closer func() error, local, remote net.Addr, vc *meekVirtualConn) *XHTTPConn {
+	conn := newXHTTPConn(r, w, closer, local, remote, vc)
+	conn.raw = true
+	return conn
 }
 
 // Done returns a channel closed when the underlying session begins closing —
@@ -399,6 +409,9 @@ func (c *XHTTPConn) Write(p []byte) (int, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.raw {
+		return c.w.Write(p)
+	}
 	if len(p) == 0 {
 		return 0, c.writeSingleFrame(nil)
 	}
@@ -430,6 +443,9 @@ func (c *XHTTPConn) Read(p []byte) (int, error) {
 		if err := c.vc.readDeadlineError(); err != nil {
 			return 0, err
 		}
+	}
+	if c.raw {
+		return c.r.Read(p)
 	}
 	for {
 		if len(c.readPending) > 0 {
