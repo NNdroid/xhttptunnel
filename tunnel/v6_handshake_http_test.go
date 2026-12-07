@@ -254,7 +254,7 @@ func TestV6ConfirmRejectsAuthenticatedNonConfirmationRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrongFirstRecord, err := clientLayer.Seal(v6RecordTypeData, []byte("not a key confirmation"))
+	wrongFirstRecord, err := clientLayer.Seal(v6RecordTypeData, []byte(v6KeyConfirmPayload))
 	if err != nil {
 		t.Fatal(err)
 	}
