@@ -154,7 +154,6 @@ func TestV6HandshakeLimiterBoundsPerSourceAndConcurrency(t *testing.T) {
 	}
 }
 
-
 func TestV6NoiseHandshakeHTTPClientConfirmsAndProtectsRecords(t *testing.T) {
 	psk := [pskSize]byte{0x51, 0x52, 0x53}
 	st := newServerState(8)
