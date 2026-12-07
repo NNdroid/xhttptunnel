@@ -11,6 +11,97 @@ import (
 	"time"
 )
 
+
+func TestV6StreamHTTPRequestCancellationWhileWaitingForPairRetiresSession(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	sessionID := [16]byte{0x81, 0x82, 0x83}
+	streamID := testV6StreamID(0x84)
+	id := hex.EncodeToString(sessionID[:])
+	state := newServerState(8)
+	listener := &XHTTPListener{connCh: make(chan *XHTTPConn, 1)}
+	lifetimeCtx, cancelLifetime := context.WithCancel(context.Background())
+	defer cancelLifetime()
+	active := &activeV6Session{
+		recordLayer:    serverLayer,
+		target:         "example.test:443",
+		network:        "tcp",
+		remoteIP:       "198.51.100.78",
+		config: negotiatedSessionConfig{
+			ProtocolVersion: 6,
+			ChunkSizeBytes:  1024,
+			WindowSizeBytes: 1 << 20,
+			MaxPollWorkers:  1,
+			LongPollTimeout: 25 * time.Millisecond,
+			Mode:            "stream",
+		},
+		lifetimeCtx:    lifetimeCtx,
+		cancelLifetime: cancelLifetime,
+	}
+	active.lastActive.Store(time.Now().Unix())
+	state.activeV6Sessions[id] = active
+	coordinator := active.streamCoordinator()
+
+	open, err := encodeV6StreamOpenHeader(clientLayer, streamID, v6StreamUplink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestCtx, cancelRequest := context.WithCancel(context.Background())
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/tunnel/.well-known/v6/stream?"+saltParam+"="+id,
+		bytes.NewReader(nil),
+	).WithContext(requestCtx)
+	request.Header.Set("Content-Type", "application/octet-stream")
+	request.Header.Set(v6StreamOpenHeader, open)
+	response := httptest.NewRecorder()
+	handlerDone := make(chan struct{})
+	go func() {
+		state.handleV6StreamHTTP(response, request, v6StreamEndpointPath("/tunnel"), listener)
+		close(handlerDone)
+	}()
+
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		coordinator.mu.Lock()
+		streamState := coordinator.state
+		coordinator.mu.Unlock()
+		attached := false
+		if streamState != nil {
+			streamState.mu.Lock()
+			attached = streamState.uplink
+			streamState.mu.Unlock()
+		}
+		if attached {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			cancelRequest()
+			t.Fatal("POST request did not attach before cancellation")
+		}
+	}
+
+	cancelRequest()
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled stream handler did not return")
+	}
+	if response.Code != http.StatusGone {
+		t.Fatalf("cancelled pairing response = %d, want %d", response.Code, http.StatusGone)
+	}
+	state.sessionsMu.RLock()
+	remaining := state.activeV6Sessions[id]
+	state.sessionsMu.RUnlock()
+	if remaining != nil {
+		t.Fatal("cancelled one-shot stream did not retire its active session")
+	}
+}
+
 func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	sessionID := [16]byte{0x71, 0x72, 0x73}
