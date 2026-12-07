@@ -82,6 +82,12 @@ func TestV6RecordStreamCloseWriteIsOrderedAndIdempotent(t *testing.T) {
 	if err := stream.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := stream.Write([]byte("after-close")); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("Write after CloseWrite = %v, want net.ErrClosed", err)
 	}
