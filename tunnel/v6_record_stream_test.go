@@ -145,3 +145,32 @@ func TestV6RecordStreamLatchesAuthenticationFailure(t *testing.T) {
 		t.Fatalf("second Read() = (%d, %v), want latched authentication failure", n, err)
 	}
 }
+
+
+type v6CloseTrackingWriter struct {
+	bytes.Buffer
+	closed bool
+}
+
+func (w *v6CloseTrackingWriter) Close() error {
+	w.closed = true
+	return nil
+}
+
+func TestV6RecordStreamCloseWriteClosesRequestBodyWriter(t *testing.T) {
+	client, _ := newV6RecordLayerPair(t)
+	writer := &v6CloseTrackingWriter{}
+	stream, err := newV6RecordStream(bytes.NewReader(nil), writer, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if !writer.closed {
+		t.Fatal("CloseWrite did not close the streaming request body writer")
+	}
+	if _, err := stream.Write([]byte("after-close")); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Write after CloseWrite = %v, want net.ErrClosed", err)
+	}
+}
