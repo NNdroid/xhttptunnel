@@ -72,6 +72,7 @@ type v6ConcurrentPollSessionStub struct {
 	closed       chan struct{}
 	once         sync.Once
 	sendDownlink bool
+	holdAck      bool
 }
 
 func (s *v6ConcurrentPollSessionStub) Info() V6SessionInfo { return s.info }
@@ -113,6 +114,9 @@ func (s *v6ConcurrentPollSessionStub) Poll(ctx context.Context, seq, ack uint64,
 			break
 		}
 		contiguous = end
+	}
+	if s.holdAck {
+		contiguous = 0
 	}
 	s.mu.Unlock()
 	result := V6PollEnvelope{Ack: contiguous}
@@ -219,6 +223,7 @@ func TestV6PollConnRefillsFreedPollSlot(t *testing.T) {
 		started:      make(chan struct{}, 8),
 		releaseBySeq: releases,
 		closed:       make(chan struct{}),
+		holdAck:      true,
 	}
 	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
 	defer conn.Close()
@@ -240,6 +245,7 @@ func TestV6PollConnRefillsFreedPollSlot(t *testing.T) {
 	}
 	session.mu.Lock()
 	gotMax := session.maxActive
+	session.holdAck = false
 	session.mu.Unlock()
 	if gotMax > 4 {
 		t.Fatalf("maximum concurrent Poll requests = %d, exceeds configured limit 4", gotMax)

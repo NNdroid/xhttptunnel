@@ -106,8 +106,12 @@ func runV6ConcurrentPollPump(
 	oooBudget := vc.maxOOOBytes
 	vc.readCond.L.Unlock()
 
+	// The byte flight window is independent of the request-count limit. A
+	// completed HTTP request frees a worker even when the cumulative ACK has
+	// not advanced yet; continue filling that worker until the negotiated
+	// receive/window budget is exhausted.
 	maxInFlightBytes := workers * chunkSize
-	if info.WindowSizeBytes > 0 && int64(maxInFlightBytes) > info.WindowSizeBytes {
+	if info.WindowSizeBytes > 0 {
 		maxInFlightBytes = int(info.WindowSizeBytes)
 	}
 	if oooBudget > 0 && maxInFlightBytes > oooBudget {
