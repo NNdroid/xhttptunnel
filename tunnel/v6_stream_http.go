@@ -308,12 +308,23 @@ func (st *serverState) serveV6StreamUplink(
 	ctx context.Context,
 ) {
 	rc := http.NewResponseController(w)
+	if err := rc.EnableFullDuplex(); err != nil {
+		lease.Abort()
+		st.retireV6StreamSession(vConn.sessionID, active)
+		w.WriteHeader(http.StatusNotImplemented)
+		return
+	}
+	defer r.Body.Close()
 	stopBody := context.AfterFunc(ctx, func() { _ = r.Body.Close() })
 	defer stopBody()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_ = rc.Flush()
+	if err := rc.Flush(); err != nil {
+		lease.Abort()
+		st.retireV6StreamSession(vConn.sessionID, active)
+		return
+	}
 
 	for {
 		recordType, plaintext, err := readV6StreamRecord(r.Body, active.recordLayer)
