@@ -14,15 +14,15 @@ import (
 )
 
 type v6PollSessionStub struct {
-	info       V6SessionInfo
-	uplink       chan []byte
+	info        V6SessionInfo
+	uplink      chan []byte
 	idleStarted chan struct{}
 	idleOnce    sync.Once
 	closeOnce   sync.Once
-	closed     chan struct{}
-	responseMu sync.Mutex
-	responded  bool
-	downlink   []byte
+	closed      chan struct{}
+	responseMu  sync.Mutex
+	responded   bool
+	downlink    []byte
 }
 
 func (s *v6PollSessionStub) Info() V6SessionInfo { return s.info }
