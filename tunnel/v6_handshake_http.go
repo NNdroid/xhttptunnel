@@ -306,7 +306,7 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if r.ContentLength > v6ConfirmMaxRecordBytes || r.Header.Get("Content-Encoding") != "" {
+	if r.ContentLength > int64(v6ConfirmMaxRecordBytes) || r.Header.Get("Content-Encoding") != "" {
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -333,7 +333,7 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	defer st.v6HandshakeLimiter.release()
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, v6ConfirmMaxRecordBytes+1))
+	body, err := io.ReadAll(io.LimitReader(r.Body, int64(v6ConfirmMaxRecordBytes)+1))
 	if err != nil || len(body) != v6ConfirmMaxRecordBytes ||
 		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
 		w.WriteHeader(http.StatusBadRequest)
