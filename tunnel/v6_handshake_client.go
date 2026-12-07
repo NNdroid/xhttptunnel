@@ -171,21 +171,21 @@ func readV6HandshakeResponse(resp *http.Response, status, maxBody int, requireOc
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != status || !strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "no-store") {
-		return nil, errV6HandshakeHTTP
+		return nil, fmt.Errorf("%w: unexpected HTTP status %d (want %d)", errV6HandshakeHTTP, resp.StatusCode, status)
 	}
 	if requireOctetStream {
 		mediaType, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 		if err != nil || mediaType != "application/octet-stream" || len(params) != 0 {
-			return nil, errV6HandshakeHTTP
+			return nil, fmt.Errorf("%w: unexpected handshake content type %q", errV6HandshakeHTTP, resp.Header.Get("Content-Type"))
 		}
 	}
 	if resp.ContentLength > int64(maxBody) {
-		return nil, errV6HandshakeHTTP
+		return nil, fmt.Errorf("%w: handshake response exceeds %d bytes", errV6HandshakeHTTP, maxBody)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBody)+1))
 	if err != nil || len(body) > maxBody ||
 		(resp.ContentLength >= 0 && int64(len(body)) != resp.ContentLength) {
-		return nil, errV6HandshakeHTTP
+		return nil, fmt.Errorf("%w: invalid handshake response body", errV6HandshakeHTTP)
 	}
 	return body, nil
 }
