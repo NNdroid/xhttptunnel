@@ -66,16 +66,15 @@ func v6ClientSessionOffer(cfg *DialConfig) (sessionConfigOffer, error) {
 		chunk = chunkSizeBytes(cfg.ChunkSizeKB)
 	}
 	mode := strings.ToLower(strings.TrimSpace(cfg.StreamMode))
-	modes := []string{"stream", "poll"}
-	switch mode {
-	case "", "auto":
-	case "poll":
-		modes = []string{"poll"}
-	case "stream":
-		modes = []string{"stream"}
-	default:
+	if mode == "stream" {
+		return sessionConfigOffer{}, fmt.Errorf("tunnel: protocol v6 currently supports Poll mode only")
+	}
+	if mode != "" && mode != "auto" && mode != "poll" {
 		return sessionConfigOffer{}, fmt.Errorf("tunnel: invalid v6 stream mode %q", cfg.StreamMode)
 	}
+	// Do not negotiate a transport the client has not implemented. A v6
+	// session is Poll-only until the authenticated Stream record path lands.
+	modes := []string{"poll"}
 	offer := sessionConfigOffer{
 		ProtocolVersion: 6,
 		ChunkSizeBytes:  chunk,
