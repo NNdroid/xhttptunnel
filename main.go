@@ -105,12 +105,10 @@ type FileConfig struct {
 	// default (256) leaves headroom under the 1MB body limit that nginx and
 	// many CDN/WAF tiers enforce. Must be raised on BOTH ends together.
 	ChunkSizeKB int `json:"chunk_size_kb"`
-	// MaxPollWorkers caps the concurrent poll requests one session keeps in
-	// flight in long-poll mode (0 = default 8, clamped 2-32). Each worker is
-	// one in-flight POST, so the ceiling × chunk_size_kb is the per-session
-	// bandwidth-delay product in poll mode. On the client it is how many the
-	// pump may spawn; on the server it is how many per session are admitted.
-	// Raise on BOTH ends together.
+	// MaxConcurrentPollRequests caps the v6 Poll HTTP requests in flight per
+	// session. 0 selects 8; explicit values are 1-32. Set to 1 for serial Poll.
+	MaxConcurrentPollRequests int `json:"max_concurrent_poll_requests"`
+	// MaxPollWorkers is the deprecated JSON compatibility alias.
 	MaxPollWorkers int `json:"max_poll_workers"`
 	// MaxIdleConnsPerHost (client) overrides the shared HTTP/1.1 transport's
 	// idle keep-alive socket pool per endpoint (0 = default 512). A value
@@ -638,7 +636,8 @@ func startClient(ctx context.Context, cfg *FileConfig) {
 		IdleTimeout:         time.Duration(cfg.IdleTimeout) * time.Second,
 		StreamMode:          cfg.StreamMode,
 		WindowSizeMB:        cfg.WindowSizeMB,
-		MaxPollWorkers:      cfg.MaxPollWorkers,
+		MaxConcurrentPollRequests: cfg.MaxConcurrentPollRequests,
+		MaxPollWorkers:             cfg.MaxPollWorkers,
 		MaxIdleConnsPerHost: cfg.MaxIdleConnsPerHost,
 		Dump:                cfg.Dump,
 		Brutal:              cfg.Brutal,
@@ -670,7 +669,8 @@ func startServer(ctx context.Context, cfg *FileConfig) {
 		MaxSessionsPerIP:     cfg.MaxSessionsPerIP,
 		HealthPath:           cfg.HealthPath,
 		MinProtoVersion:      cfg.MinProtoVersion,
-		MaxUploadsPerSession: cfg.MaxPollWorkers,
+		MaxConcurrentPollRequests: cfg.MaxConcurrentPollRequests,
+		MaxUploadsPerSession:      cfg.MaxPollWorkers,
 		LongPollTimeout:      time.Duration(cfg.LongPollTimeout) * time.Second,
 		Dump:                 cfg.Dump,
 		Brutal:               cfg.Brutal,

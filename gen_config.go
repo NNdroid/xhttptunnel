@@ -70,9 +70,10 @@ type genSpec struct {
 	MaxSessionsPerIP int
 	HealthPath       string
 	MinProtoVersion  int
-	ChunkSizeKB      int
-	MaxPollWorkers   int
-	Padding          string
+	ChunkSizeKB                int
+	MaxConcurrentPollRequests int
+	MaxPollWorkers             int
+	Padding                    string
 	WindowSizeMB     int
 	BufferBudgetMB   int
 	LongPollTimeout  int
@@ -225,7 +226,8 @@ func (s *genSpec) build() (*FileConfig, error) {
 		HealthPath:          s.HealthPath,
 		MinProtoVersion:     s.MinProtoVersion,
 		ChunkSizeKB:         s.ChunkSizeKB,
-		MaxPollWorkers:      s.MaxPollWorkers,
+		MaxConcurrentPollRequests: s.MaxConcurrentPollRequests,
+		MaxPollWorkers:             s.MaxPollWorkers,
 		Padding:             s.Padding,
 		WindowSizeMB:        s.WindowSizeMB,
 		BufferBudgetMB:      s.BufferBudgetMB,
@@ -449,7 +451,15 @@ func checkConfig(cfg *FileConfig, explicitPSK bool) *configCheck {
 	if cfg.ChunkSizeKB != 0 && (cfg.ChunkSizeKB < 16 || cfg.ChunkSizeKB > 900) {
 		c.fail("chunk_size_kb %d must be 0 or 16-900; the engine clamps to that range, so raising the ceiling means raising it on BOTH ends", cfg.ChunkSizeKB)
 	}
-	if err := tunnel.ValidatePollWorkers(cfg.MaxPollWorkers); err != nil {
+	if cfg.MaxConcurrentPollRequests != 0 && cfg.MaxPollWorkers != 0 &&
+		cfg.MaxConcurrentPollRequests != cfg.MaxPollWorkers {
+		c.fail("max_concurrent_poll_requests and deprecated max_poll_workers disagree")
+	}
+	if cfg.MaxConcurrentPollRequests != 0 {
+		if err := tunnel.ValidateConcurrentPollRequests(cfg.MaxConcurrentPollRequests); err != nil {
+			c.fail("%s", err)
+		}
+	} else if err := tunnel.ValidatePollWorkers(cfg.MaxPollWorkers); err != nil {
 		c.fail("%s", err)
 	}
 	if err := tunnel.ValidatePadding(cfg.Padding); err != nil {
@@ -711,6 +721,7 @@ func renderServerConfig(cfg *FileConfig, withDocs bool) ([]byte, error) {
 		jsonLine{key: "health_path", val: cfg.HealthPath},
 		jsonLine{key: "min_proto_version", val: cfg.MinProtoVersion},
 		jsonLine{key: "chunk_size_kb", val: cfg.ChunkSizeKB},
+		jsonLine{key: "max_concurrent_poll_requests", val: cfg.MaxConcurrentPollRequests},
 		jsonLine{key: "max_poll_workers", val: cfg.MaxPollWorkers},
 		jsonLine{key: "padding", val: cfg.Padding},
 		jsonLine{key: "trust_proxy_headers", val: cfg.TrustProxyHeaders},
@@ -788,7 +799,8 @@ func serverFieldDocs() []stringDoc {
 		{"min_proto_version", "Reject (HTTP 426) clients advertising an X-Ver below this. 0 (default) accepts all clients, including legacy header-less ones. Set 2 to force the signed-nonce scheme: a client advertising v2 is admitted only by signature, which closes the bare-token fallback."},
 		{"window_size_mb", "Reliable send window per session in MiB (0 = 8; explicit 1-64). Also sets this endpoint's in-order and out-of-order receive budgets to max(4 MiB, window/2). Matching the peer is not required for correctness, but similar values avoid asymmetric BDP limits."},
 		{"chunk_size_kb", "Caps the upstream payload carried by one poll request (clamped 16-900, default 256). Must be raised on BOTH ends together."},
-		{"max_poll_workers", "Caps the concurrent poll requests one session keeps in flight in long-poll mode (0 = default 8, clamped 2-32). Each worker is one in-flight POST, so the ceiling times chunk_size_kb is the per-session uplink's bandwidth-delay product. The client spawns them and this server admits them, so raise on BOTH ends together. Streaming downlink sessions are not affected."},
+		{"max_concurrent_poll_requests", "Maximum concurrent v6 Poll HTTP requests per session (0 = default 8, 1 = serial, 1-32). The scheduler fills free request slots while the send buffer has data. Configure both client and server; the negotiated value is the lower limit."},
+		{"max_poll_workers", "Deprecated compatibility alias for max_concurrent_poll_requests. Do not set both."},
 		{"padding", paddingFieldDoc},
 		{"trust_proxy_headers", "Honour CF-Connecting-IP / X-Forwarded-For / X-Real-IP for client-address logging. Those headers are spoofable; enable only behind a trusted proxy that strips them."},
 		{"brutal", "TCP Brutal (Linux kernel module only; inert on other platforms). Caps the send rate of this server's TCP tunnel sockets in bytes/s. The HTTP/3 socket is never affected. Nested object: enabled (default false; off means setsockopt is never called), rate (bytes/s; 0 is illegal unless bw_exchange supplies one), cwnd_gain (tenths, so 20 = 2.0x; 0 = default 20, max 100), group_id (0 = per-connection only), group_from_remote (derive the group from the peer's address instead of group_id; a static group_id on a server pools every client into one aggregate ceiling), bw_exchange (accept the _BrutalBwExchange protocol), bw_advertise (bytes/s this server can ingest; the peer applies it as its own send rate), bw_interval (seconds between exchange attempts, default 60). Exchange requests are authenticated but do not count against max_sessions. A socket failure never breaks a tunnel: the connection continues uncapped and the failure is logged once."},
@@ -813,7 +825,8 @@ func clientFieldDocs() []stringDoc {
 		{"key", "Optional path to the server's TLS private key. Not used by the client at all."},
 		{"window_size_mb", "Reliable send window per session in MiB (0 = 8; explicit 1-64). Also sets this endpoint's in-order and out-of-order receive budgets to max(4 MiB, window/2). Matching the peer is not required for correctness, but similar values avoid asymmetric BDP limits."},
 		{"chunk_size_kb", "Caps the upstream payload carried by one poll request (clamped 16-900, default 256). Must match the server value; raise on BOTH ends together."},
-		{"max_poll_workers", "Caps the concurrent poll requests one session keeps in flight in long-poll mode (0 = default 8, clamped 2-32). Each worker is one in-flight POST, so the ceiling times chunk_size_kb is the per-session uplink's bandwidth-delay product. This client spawns them and the server admits them, so raise on BOTH ends together. Streaming downlink sessions are not affected."},
+		{"max_concurrent_poll_requests", "Maximum concurrent v6 Poll HTTP requests per session (0 = default 8, 1 = serial, 1-32). The scheduler fills free request slots while the send buffer has data. Configure both client and server; the negotiated value is the lower limit."},
+		{"max_poll_workers", "Deprecated compatibility alias for max_concurrent_poll_requests. Do not set both."},
 		{"padding", paddingFieldDoc},
 		{"idle_timeout", "Drop a local connection after this many seconds without traffic (default 900). Idle SSH sessions need a keepalive below it."},
 		{"max_conns", "Maximum concurrent client connections allowed (0 = default 2000)"},
@@ -898,7 +911,8 @@ func bindGenConfigFlags(cmd *flag.FlagSet, s *genSpec) {
 	cmd.StringVar(&s.HealthPath, "health-path", "", "Unauthenticated stats path on the tunnel listener; empty disables it")
 	cmd.IntVar(&s.MinProtoVersion, "min-proto-version", 0, "Reject clients advertising an older X-Ver (0 = accept all)")
 	cmd.IntVar(&s.ChunkSizeKB, "chunk-size-kb", 0, "Upstream payload per poll request, 16-900 (0 = 256)")
-	cmd.IntVar(&s.MaxPollWorkers, "max-poll-workers", 0, "Concurrent poll requests per session, 2-32 (0 = 8); raise on BOTH ends together")
+	cmd.IntVar(&s.MaxConcurrentPollRequests, "max-concurrent-poll-requests", 0, "Maximum concurrent v6 Poll HTTP requests per session, 1-32 (0 = 8; 1 = serial); configure both ends")
+	cmd.IntVar(&s.MaxPollWorkers, "max-poll-workers", 0, "Deprecated alias for --max-concurrent-poll-requests")
 	cmd.IntVar(&s.MaxIdleConns, "max-idle-conns-per-host", 0, "Client h1 idle keep-alive sockets per endpoint (0 = 512)")
 	cmd.StringVar(&s.Padding, "padding", "", `Frame padding rule: "off", "MIN-MAX" or "BELOW:MIN-MAX" bands (default 400-600)`)
 	cmd.IntVar(&s.WindowSizeMB, "window-size-mb", 0, "Reliable send window per session in MiB, 1-64 (0 = 8)")
