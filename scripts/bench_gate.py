@@ -4,19 +4,16 @@
 Compares two `go test -bench` text outputs (baseline vs current) and exits
 non-zero when a benchmark regresses by more than the threshold ratio.
 
-The decision statistic is the **minimum** ns/op by default: the run-to-run
-floor. On shared CI runners the per-count mean is dominated by transient
-GC/scheduler/noisy-neighbour spikes, so identical code can "regress" ~1.5x on
-the mean alone (observed: ThroughCDN). A genuine algorithmic regression (e.g.
-the 2s-close stall, the CDN buffering stall) also lifts the floor, so min
-still catches it while ignoring single-iteration noise. Choose the statistic
-with --stat {min,mean,median}.
+The decision statistic is the **median** ns/op by default. It is robust to
+isolated low/high samples caused by shared-runner scheduling, GC, and noisy
+neighbours, while a sustained algorithmic regression shifts the median.
+Choose another statistic explicitly with --stat {min,mean,median}.
 
 The pass/fail decision is made here, on the stable `go test` output format,
 rather than by parsing benchstat's table (whose layout has changed across
 versions). benchstat is still run in the workflow for the human-readable log.
 
-Usage: bench_gate.py BASE_FILE NEW_FILE [--threshold 1.25] [--stat min]
+Usage: bench_gate.py BASE_FILE NEW_FILE [--threshold 1.25] [--stat median]
 """
 import argparse
 import re
@@ -66,8 +63,8 @@ def main():
     ap.add_argument(
         "--stat",
         choices=("min", "mean", "median"),
-        default="min",
-        help="per-benchmark statistic compared (default min: robust to CI noise)",
+        default="median",
+        help="per-benchmark statistic compared (default median: robust to CI outliers)",
     )
     args = ap.parse_args()
     agg = _stat(args.stat)
