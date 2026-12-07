@@ -89,10 +89,33 @@ jobs:
           if [ -z "$ref" ] || [ "$ref" = "$zero" ] || ! git cat-file -e "${ref}^{commit}" 2>/dev/null; then
             ref="HEAD~1"
           fi
-          if git cat-file -e "${ref}^{commit}" 2>/dev/null; then
-            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          # The 32-bit baseline must itself compile for linux/386; walk back
+          # past transient broken commits rather than failing before compare.
+          candidate="$ref"
+          selected=""
+          for attempt in $(seq 1 12); do
+            if ! git cat-file -e "${candidate}^{commit}" 2>/dev/null; then
+              break
+            fi
+            probe="$RUNNER_TEMP/bench-baseline-probe-386"
+            git worktree add --quiet --detach "$probe" "$candidate"
+            if ( cd "$probe" && CGO_ENABLED=0 GOOS=linux GOARCH=386 go test ./... -run "^$" -count=1 >/dev/null 2>&1 ); then
+              git worktree remove --force "$probe"
+              selected="$candidate"
+              break
+            fi
+            git worktree remove --force "$probe"
+            parent="$(git rev-parse "${candidate}^" 2>/dev/null || true)"
+            if [ -z "$parent" ]; then
+              break
+            fi
+            candidate="$parent"
+          done
+          if [ -n "$selected" ]; then
+            echo "ref=$selected" >> "$GITHUB_OUTPUT"
+            echo "32-bit benchmark baseline: $selected (nearest linux/386-buildable ancestor)." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "No reachable baseline (first commit / shallow clone); skipping the 32-bit gate." >> "$GITHUB_STEP_SUMMARY"
+            echo "No linux/386-buildable ancestor found; skipping the 32-bit benchmark gate." >> "$GITHUB_STEP_SUMMARY"
             echo "ref=" >> "$GITHUB_OUTPUT"
           fi
 
