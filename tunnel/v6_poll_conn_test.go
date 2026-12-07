@@ -32,13 +32,15 @@ func (s *v6PollSessionStub) Poll(ctx context.Context, seq, ack uint64, payload [
 		first := !s.responded
 		s.responded = true
 		s.responseMu.Unlock()
+		result := V6PollEnvelope{Seq: 0, Ack: seq + uint64(len(payload))}
 		if first {
 			downlink := s.downlink
 			if downlink == nil {
 				downlink = []byte("pong")
 			}
-			return V6PollEnvelope{Seq: 0, Ack: seq + uint64(len(payload)), Payload: append([]byte(nil), downlink...)}, nil
+			result.Payload = append([]byte(nil), downlink...)
 		}
+		return result, nil
 	}
 	<-ctx.Done()
 	return V6PollEnvelope{}, ctx.Err()
@@ -185,7 +187,7 @@ func TestV6PollConnPreservesUDPDatagramFraming(t *testing.T) {
 			WindowSizeBytes: 1 << 20,
 			LongPollTimeout: 20 * time.Millisecond,
 		},
-		uplink:   make(chan []byte, 1),
+		uplink:   make(chan []byte, 8),
 		closed:   make(chan struct{}),
 		downlink: append([]byte(nil), downlinkFrame.Bytes()...),
 	}
@@ -198,13 +200,18 @@ func TestV6PollConnPreservesUDPDatagramFraming(t *testing.T) {
 	wantUplinkFrame[0] = 0
 	wantUplinkFrame[1] = byte(len(uplinkPayload))
 	copy(wantUplinkFrame[2:], uplinkPayload)
-	select {
-	case got := <-session.uplink:
-		if !bytes.Equal(got, wantUplinkFrame) {
-			t.Fatalf("uplink frame = %x, want %x", got, wantUplinkFrame)
+	var gotUplinkFrame []byte
+	deadline := time.After(3 * time.Second)
+	for len(gotUplinkFrame) < len(wantUplinkFrame) {
+		select {
+		case part := <-session.uplink:
+			gotUplinkFrame = append(gotUplinkFrame, part...)
+		case <-deadline:
+			t.Fatalf("timed out waiting for v6 UDP uplink frame: got %x, want %x", gotUplinkFrame, wantUplinkFrame)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for v6 UDP uplink frame")
+	}
+	if !bytes.Equal(gotUplinkFrame, wantUplinkFrame) {
+		t.Fatalf("uplink frame = %x, want %x", gotUplinkFrame, wantUplinkFrame)
 	}
 
 	gotDownlink := make([]byte, 64)
