@@ -24,8 +24,8 @@ type v6RecordStream struct {
 	writeClosed   bool
 	writeCloseErr error
 	closed        bool
-	closeOnce   sync.Once
-	closeErr    error
+	closeOnce     sync.Once
+	closeErr      error
 }
 
 func newV6RecordStream(reader io.Reader, writer io.Writer, layer *v6RecordLayer) (*v6RecordStream, error) {
