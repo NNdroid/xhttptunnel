@@ -152,7 +152,7 @@ func TestAuthenticatedStreamMACStateReuseAndProtocolV5Only(t *testing.T) {
 		wireScratch = wire
 	}
 
-	if got := streamFrameAuthAlgorithm; got != "blake2s-128-v1" {
+	if got := streamFrameAuthAlgorithm; got != "hmac-sha256-128-v2" {
 		t.Fatalf("protocol-v5 MAC algorithm = %q", got)
 	}
 	if supportsAuthenticatedStream(requestCred{key: "psk", proto: streamFrameAuthProtoVersion - 1}) {
@@ -167,7 +167,7 @@ func TestAuthenticatedStreamMACStateReuseAndProtocolV5Only(t *testing.T) {
 }
 
 func TestStreamUplinkRejectsMissingOrDifferentMACAlgorithm(t *testing.T) {
-	for _, algorithm := range []string{"", "hmac-sha256-128-v1", "unknown"} {
+	for _, algorithm := range []string{"", "hmac-sha256-128-v1", "blake2s-128-v1", "unknown"} {
 		t.Run(algorithm, func(t *testing.T) {
 			vc := newMeekVirtualConn("strict-mac", nil, nil, nil)
 			namer := defaultHeaderNamer()

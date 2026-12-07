@@ -10,7 +10,6 @@ import (
 	"hash"
 	"io"
 
-	"golang.org/x/crypto/blake2s"
 )
 
 const (
@@ -33,7 +32,7 @@ func deriveStreamFrameKeys(psk, sessionID, network, target string) (streamFrameK
 		return streamFrameKeys{}, errors.New("stream frame authentication requires PSK, session ID, network and target")
 	}
 	info := make([]byte, 0, 128+len(sessionID)+len(network)+len(target))
-	info = append(info, "xhttptunnel/stream-frame-auth/v1"...)
+	info = append(info, "xhttptunnel/stream-frame-auth/v2"...)
 	for _, value := range []string{sessionID, network, target} {
 		var length [4]byte
 		binary.BigEndian.PutUint32(length[:], uint32(len(value)))
@@ -44,7 +43,7 @@ func deriveStreamFrameKeys(psk, sessionID, network, target string) (streamFrameK
 		// RFC 5869 HKDF-SHA256, one expand block (32 bytes). Keeping this
 		// tiny implementation local avoids introducing a runtime dependency
 		// solely for a fixed-length key derivation.
-		extract := hmac.New(sha256.New, []byte("xhttptunnel/stream-frame-auth/salt/v1"))
+		extract := hmac.New(sha256.New, []byte("xhttptunnel/stream-frame-auth/salt/v2"))
 		_, _ = extract.Write([]byte(psk))
 		prk := extract.Sum(nil)
 		infoWithDirection := append(append([]byte(nil), info...), []byte("/"+direction)...)
@@ -66,29 +65,25 @@ func deriveStreamFrameKeys(psk, sessionID, network, target string) (streamFrameK
 
 const (
 	streamFrameAuthHeader    = "X-Stream-Frame-Auth"
-	streamFrameAuthAlgorithm = "blake2s-128-v1"
+	streamFrameAuthAlgorithm = "hmac-sha256-128-v2"
 )
 
 // supportsAuthenticatedStream rejects pre-v5 peers. Stream frames are never
-// decoded or emitted without the single mandatory keyed-BLAKE2s algorithm.
+// decoded or emitted without the single mandatory HMAC-SHA256-128 algorithm.
 func supportsAuthenticatedStream(cred requestCred) bool {
 	return cred.proto >= streamFrameAuthProtoVersion && cred.key != ""
 }
 
 type streamFrameMACState struct {
 	mac    hash.Hash
-	sumBuf [streamFrameAuthTagSize]byte
+	sumBuf [sha256.Size]byte
 }
 
 func newStreamFrameMACState(key []byte) (*streamFrameMACState, error) {
 	if len(key) != streamFrameAuthKeySize {
 		return nil, errors.New("invalid stream frame authentication key")
 	}
-	mac, err := blake2s.New128(key)
-	if err != nil {
-		return nil, err
-	}
-	return &streamFrameMACState{mac: mac}, nil
+	return &streamFrameMACState{mac: hmac.New(sha256.New, key)}, nil
 }
 
 // sum reuses one keyed hash state per direction. Callers must not share a

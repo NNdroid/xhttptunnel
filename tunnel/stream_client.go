@@ -77,8 +77,8 @@ var errStreamUnavailable = errors.New("tunnel: streaming downlink unavailable")
 var errAuthRejected = errors.New("tunnel: authentication rejected by server")
 
 // errStreamProtocolMismatch means the peer does not implement mandatory
-// protocol-v5 keyed-BLAKE2s Stream frames. It is fatal, not a poll fallback.
-var errStreamProtocolMismatch = errors.New("tunnel: incompatible Stream protocol; protocol v5 keyed BLAKE2s required")
+// protocol-v5 HMAC-SHA256-128 Stream frames. It is fatal, not a poll fallback.
+var errStreamProtocolMismatch = errors.New("tunnel: incompatible Stream protocol; protocol v5 HMAC-SHA256-128 required")
 
 // errTargetDenied reports that the server refused the session's target (HTTP
 // 403). attachOrCreateSession runs the allowlist before it registers the
@@ -1166,7 +1166,7 @@ func applyStreamRequestHeaders(req *http.Request, cfg *DialConfig, targetAddr, n
 		req.Header.Set(namer.name(slotSessionID), sessionID)
 	}
 	req.Header.Set(namer.name(slotProto), strconv.Itoa(offeredProtoVersion))
-	// Protocol v5 requires keyed BLAKE2s-128 for every Stream frame.
+	// Protocol v5 requires HMAC-SHA256-128 for every Stream frame.
 	// The PSK itself never goes on the wire, so a captured request leaks
 	// nothing, and the per-request nonce makes replay a no-op.
 	//
