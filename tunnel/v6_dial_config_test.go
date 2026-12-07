@@ -1,6 +1,8 @@
 package tunnel
 
 import (
+	"context"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -22,7 +24,8 @@ func TestV6ClientSessionOfferIsPollOnly(t *testing.T) {
 }
 
 func TestDialXHTTPProtocolV6RejectsNonCanonicalPSKBeforeTransport(t *testing.T) {
-	_, err := DialXHTTP(nil, nil, &DialConfig{
+	serverURL, _ := url.Parse("https://example.test/tunnel")
+	_, err := DialXHTTP(context.Background(), serverURL, &DialConfig{
 		ProtocolVersion: 6,
 		Password:        "not-a-32-byte-key",
 	}, "example.test:443", "tcp")
