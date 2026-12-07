@@ -383,8 +383,12 @@ receiver's cumulative byte ACK and bounded out-of-order buffer preserve
 exactly-once stream delivery. Downlink ingestion is decoupled from request
 completion so a later response waiting for receive capacity cannot prevent an
 earlier missing range from being processed. The scheduler also bounds the
-uplink flight window against the receiver's configured out-of-order budget. A failed request retries its original range
-rather than allocating a new stream offset.
+unacknowledged byte window by the negotiated receive window and the receiver's
+out-of-order budget. This byte window is independent of the request-count
+limit, so a completed HTTP request can free a worker and trigger another Poll
+even before the cumulative ACK advances. A failed request retries its original
+range rather than allocating a new stream offset. Increase `WindowSizeMB` to
+allow a larger unacknowledged byte window.
 
 The Go library exposes `MaxConcurrentPollRequests` on both `ClientConfig` and
 `DialConfig`, and `ServerConfig` uses the same name. The JSON key and CLI
@@ -418,6 +422,14 @@ client, err := tunnel.NewClient(tunnel.ClientConfig{
     StreamMode:                "poll",
     MaxConcurrentPollRequests: 8,
 })
+if err != nil {
+    return err
+}
+conn, err := client.DialV6Context(ctx, "tcp", target)
+if err != nil {
+    return err
+}
+defer conn.Close()
 ```
 
 Set `ServerConfig.MaxConcurrentPollRequests` to the server's admission ceiling
