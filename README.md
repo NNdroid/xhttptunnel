@@ -445,6 +445,37 @@ go get github.com/NNdroid/xhttptunnel/tunnel
 `http.Transport`, gRPC, database drivers — anything that accepts a dial
 function:
 
+#### Noise/AEAD protocol v6
+
+Set `ProtocolVersion: 6` to route the ordinary `Client.DialContext` and
+`Client.DialUDP` APIs through the authenticated v6 Poll data plane. The PSK
+must be 32 bytes from a cryptographically secure random generator, encoded as
+64 hexadecimal characters or canonical unpadded Base64URL. It is never sent
+on the wire. v6 is fail-closed: it does not fall back to the legacy HMAC or
+plaintext data paths. The authenticated Stream transport is not yet enabled;
+v6 currently accepts `StreamMode: "auto"` or `"poll"` only.
+
+```go
+c, err := tunnel.NewClient(tunnel.ClientConfig{
+	ServerURL:       "https://cdn.example.com:8443/stream",
+	PSK:             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	ProtocolVersion: 6,
+	StreamMode:      "poll",
+})
+if err != nil {
+	log.Fatal(err)
+}
+conn, err := c.DialContext(ctx, "tcp", "127.0.0.1:22")
+if err != nil {
+	log.Fatal(err)
+}
+defer conn.Close()
+```
+
+Use a newly generated 256-bit key for deployment; the fixed value above is
+only a format example. Existing configurations remain on their current
+protocol until explicitly switched to version 6.
+
 ```go
 import "github.com/NNdroid/xhttptunnel/tunnel"
 
