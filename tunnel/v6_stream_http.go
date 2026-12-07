@@ -348,28 +348,24 @@ func (st *serverState) serveV6StreamUplink(
 				return
 			}
 			if !vConn.writeBuf.validAck(envelope.Ack) {
-				lease.Abort()
-				st.retireV6StreamSession(vConn.sessionID, active)
+				abort(http.StatusBadRequest)
 				return
 			}
 			vConn.noteDownPeerAck(envelope.Ack)
 			if len(envelope.Payload) > 0 {
 				if _, err := vConn.PutReadDataContextStrict(ctx, envelope.Seq, envelope.Payload); err != nil {
-					lease.Abort()
-					st.retireV6StreamSession(vConn.sessionID, active)
+					abort(http.StatusBadRequest)
 					return
 				}
 			}
 		case v6RecordTypeKeepalive:
 			if len(plaintext) != 0 {
-				lease.Abort()
-				st.retireV6StreamSession(vConn.sessionID, active)
+				abort(http.StatusBadRequest)
 				return
 			}
 		case v6RecordTypeClose:
 			if len(plaintext) != 0 {
-				lease.Abort()
-				st.retireV6StreamSession(vConn.sessionID, active)
+				abort(http.StatusBadRequest)
 				return
 			}
 			_ = vConn.CloseRead()
