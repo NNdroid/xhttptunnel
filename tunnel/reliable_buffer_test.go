@@ -1,6 +1,8 @@
 package tunnel
 
 import (
+	"context"
+	"io"
 	"sync"
 	"testing"
 	"time"
@@ -319,6 +321,29 @@ func TestMeekVirtualConn_OutOfOrderBackpressure(t *testing.T) {
 	conn.readCond.L.Unlock()
 	if stranded != 0 {
 		t.Fatalf("woken chunk was stranded in the ooo cache (%d entries); it should have been delivered contiguously", stranded)
+	}
+	_ = conn.Close()
+}
+
+
+func TestMeekVirtualConnCloseReadDrainsQueuedUplinkBeforeEOF(t *testing.T) {
+	conn := newMeekVirtualConn("v6-half-close", stringAddr("local"), stringAddr("peer"), nil)
+	if _, err := conn.PutReadDataContext(context.Background(), 0, []byte("queued")); err != nil {
+		t.Fatalf("queue uplink data: %v", err)
+	}
+	if err := conn.CloseRead(); err != nil {
+		t.Fatalf("CloseRead: %v", err)
+	}
+	buf := make([]byte, 16)
+	n, err := conn.Read(buf)
+	if err != nil || string(buf[:n]) != "queued" {
+		t.Fatalf("read queued data = %q, %v; want queued, nil", buf[:n], err)
+	}
+	if n, err := conn.Read(buf); n != 0 || err != io.EOF {
+		t.Fatalf("read after draining half-closed uplink = %d, %v; want 0, EOF", n, err)
+	}
+	if _, err := conn.PutReadDataContext(context.Background(), 6, []byte("late")); err != io.ErrClosedPipe {
+		t.Fatalf("PutReadData after CloseRead = %v, want io.ErrClosedPipe", err)
 	}
 	_ = conn.Close()
 }
