@@ -161,6 +161,18 @@ func decodeV6SessionID(value string) ([16]byte, error) {
 // requestContext ties in-flight Poll work to both the HTTP request and the
 // authenticated session lifetime. The AfterFunc callback is stopped when the
 // handler exits; it does not leave a goroutine behind for idle sessions.
+func (active *activeV6Session) streamCoordinator() *v6StreamCoordinator {
+	if active == nil {
+		return nil
+	}
+	active.streamMu.Lock()
+	defer active.streamMu.Unlock()
+	if active.stream == nil {
+		active.stream = newV6StreamCoordinator(active.lifetimeCtx)
+	}
+	return active.stream
+}
+
 func (active *activeV6Session) requestContext(parent context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(parent)
 	if active == nil || active.lifetimeCtx == nil {
