@@ -46,6 +46,10 @@ type activeV6Session struct {
 	mu     sync.RWMutex
 	closed bool
 
+	// activityMu serializes activity refreshes with idle retirement claims.
+	activityMu sync.Mutex
+	retiring   bool
+
 	// lifetimeCtx is cancelled as soon as an authenticated Close is accepted.
 	// Poll handlers derive their request work from it so a parked long-poll can
 	// release mu before Close waits for exclusive ownership.
@@ -167,10 +171,56 @@ func (active *activeV6Session) requestContext(parent context.Context) (context.C
 	}
 }
 
-func (active *activeV6Session) cancelRequests() {
-	if active != nil && active.cancelLifetime != nil {
+// touch refreshes the idle deadline unless retirement has already claimed
+// the session. Poll admission calls it before releasing active.mu, so a reaper
+// cannot mistake an in-flight request for an idle session.
+func (active *activeV6Session) touch() bool {
+	if active == nil {
+		return false
+	}
+	active.activityMu.Lock()
+	defer active.activityMu.Unlock()
+	if active.retiring {
+		return false
+	}
+	active.lastActive.Store(time.Now().Unix())
+	return true
+}
+
+// beginClosing claims the terminal transition exactly once and cancels all
+// request contexts before the caller waits for active.mu.
+func (active *activeV6Session) beginClosing() bool {
+	if active == nil {
+		return false
+	}
+	active.activityMu.Lock()
+	defer active.activityMu.Unlock()
+	if active.retiring {
+		return false
+	}
+	active.retiring = true
+	if active.cancelLifetime != nil {
 		active.cancelLifetime()
 	}
+	return true
+}
+
+// beginRetireIfIdle atomically checks activity and claims retirement. Once it
+// succeeds, touch can no longer move the deadline and parked Polls are woken.
+func (active *activeV6Session) beginRetireIfIdle(now, idleSeconds int64) bool {
+	if active == nil {
+		return false
+	}
+	active.activityMu.Lock()
+	defer active.activityMu.Unlock()
+	if active.retiring || now-active.lastActive.Load() <= idleSeconds {
+		return false
+	}
+	active.retiring = true
+	if active.cancelLifetime != nil {
+		active.cancelLifetime()
+	}
+	return true
 }
 
 func (st *serverState) expirePendingV6SessionsLocked(now time.Time) {
