@@ -19,22 +19,25 @@ func TestV6ReceiveRejectsConflictingRetransmissionsInRetainedWindow(t *testing.T
 	conn.maxReadBytes = 4
 	conn.maxOOOBytes = 32
 
-	if ack, err := conn.PutReadDataContext(context.Background(), 0, []byte("abcd")); err != nil || ack != 4 {
+	if ack, err := conn.PutReadDataContextStrict(context.Background(), 0, []byte("abcd")); err != nil || ack != 4 {
 		t.Fatalf("initial receive = ack %d, err %v; want ack 4", ack, err)
 	}
-	if ack, err := conn.PutReadDataContext(context.Background(), 4, []byte("efgh")); err != nil || ack != 4 {
+	if _, err := conn.PutReadDataContextStrict(context.Background(), 0, []byte("wxyz")); err == nil {
+		t.Fatal("conflicting retransmission overlapping unread bytes was accepted")
+	}
+	if ack, err := conn.PutReadDataContextStrict(context.Background(), 4, []byte("efgh")); err != nil || ack != 4 {
 		t.Fatalf("out-of-order receive = ack %d, err %v; want ack 4", ack, err)
 	}
-	if ack, err := conn.PutReadDataContext(context.Background(), 4, []byte("efgh")); err != nil || ack != 4 {
+	if ack, err := conn.PutReadDataContextStrict(context.Background(), 4, []byte("efgh")); err != nil || ack != 4 {
 		t.Fatalf("identical retransmission = ack %d, err %v; want ack 4", ack, err)
 	}
-	if _, err := conn.PutReadDataContext(context.Background(), 4, []byte("xxxx")); err == nil {
+	if _, err := conn.PutReadDataContextStrict(context.Background(), 4, []byte("xxxx")); err == nil {
 		t.Fatal("conflicting same-sequence retransmission was accepted")
 	}
-	if _, err := conn.PutReadDataContext(context.Background(), 6, []byte("XX")); err == nil {
+	if _, err := conn.PutReadDataContextStrict(context.Background(), 6, []byte("XX")); err == nil {
 		t.Fatal("conflicting overlapping retransmission was accepted")
 	}
-	if _, err := conn.PutReadDataContext(context.Background(), 6, []byte("gh")); err != nil {
+	if _, err := conn.PutReadDataContextStrict(context.Background(), 6, []byte("gh")); err != nil {
 		t.Fatalf("identical overlapping retransmission rejected: %v", err)
 	}
 	_ = conn.Close()
