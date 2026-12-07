@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"io"
 	"mime"
@@ -44,6 +45,12 @@ type activeV6Session struct {
 	// mu protects the active-session lifetime against concurrent Poll/Close.
 	mu     sync.RWMutex
 	closed bool
+
+	// lifetimeCtx is cancelled as soon as an authenticated Close is accepted.
+	// Poll handlers derive their request work from it so a parked long-poll can
+	// release mu before Close waits for exclusive ownership.
+	lifetimeCtx    context.Context
+	cancelLifetime context.CancelFunc
 
 	// bridgeMu serializes the one-time admission of the v6 session into the
 	// existing target bridge. pollSlots bounds concurrent long-poll handlers.
@@ -143,6 +150,27 @@ func decodeV6SessionID(value string) ([16]byte, error) {
 		return [16]byte{}, errV6HandshakePayload
 	}
 	return sessionID, nil
+}
+
+// requestContext ties in-flight Poll work to both the HTTP request and the
+// authenticated session lifetime. The AfterFunc callback is stopped when the
+// handler exits; it does not leave a goroutine behind for idle sessions.
+func (active *activeV6Session) requestContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	if active == nil || active.lifetimeCtx == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(active.lifetimeCtx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+func (active *activeV6Session) cancelRequests() {
+	if active != nil && active.cancelLifetime != nil {
+		active.cancelLifetime()
+	}
 }
 
 func (st *serverState) expirePendingV6SessionsLocked(now time.Time) {
@@ -399,8 +427,11 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	delete(st.pendingV6Sessions, id)
+	lifetimeCtx, cancelLifetime := context.WithCancel(context.Background())
 	active := &activeV6Session{
 		recordLayer: pending.recordLayer,
+		lifetimeCtx: lifetimeCtx,
+		cancelLifetime: cancelLifetime,
 		target:      pending.target,
 		network:     pending.network,
 		remoteIP:    pending.remoteIP,
@@ -474,6 +505,10 @@ func (st *serverState) handleV6CloseHTTP(w http.ResponseWriter, r *http.Request,
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	// Wake parked Poll handlers before waiting for active.mu. They hold its
+	// read lock for the request lifetime, and otherwise a long-poll could
+	// delay authenticated Close until the full long-poll timeout expires.
+	active.cancelRequests()
 	active.mu.Lock()
 	if active.closed {
 		active.mu.Unlock()
