@@ -547,8 +547,7 @@ func TestOverlappingStaleOOORangesMergeInSequenceOrder(t *testing.T) {
 		data string
 	}{
 		{seq: 8, data: "ABCD"},
-		{seq: 9, data: "abcdef"},		{seq: 10, data: "uvwxyz"},
-		{seq: 12, data: "QRSTUV"},
+		{seq: 9, data: "abcdef"},		{seq: 10, data: "uvwxyz"},		{seq: 12, data: "QRSTUV"},
 	} {
 		if _, err := vc.PutReadDataContext(context.Background(), chunk.seq, []byte(chunk.data)); err != nil {
 			t.Fatalf("cache OOO range at %d: %v", chunk.seq, err)
