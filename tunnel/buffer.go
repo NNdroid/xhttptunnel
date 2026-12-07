@@ -1006,6 +1006,9 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 		if c.isClosed() {
 			return c.nextReadSeq, io.ErrClosedPipe
 		}
+		if err := c.validateReceiveOverlapLocked(seq, data); err != nil {
+			return c.nextReadSeq, err
+		}
 		if seq < c.nextReadSeq {
 			skip := c.nextReadSeq - seq
 			if skip >= uint64(len(data)) {
@@ -1107,6 +1110,44 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 		}
 		c.readCond.Wait()
 	}
+}
+
+
+// validateReceiveOverlapLocked rejects conflicting retransmissions while the
+// original bytes are still retained in the unread buffer or OOO cache.
+// Bytes already consumed by the application are intentionally outside this
+// bounded comparison window.
+func (c *meekVirtualConn) validateReceiveOverlapLocked(seq uint64, data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	end := seq + uint64(len(data))
+
+	readEnd := c.nextReadSeq
+	readStart := readEnd - uint64(c.readBuf.Len())
+	if overlapStart := max(seq, readStart); overlapStart < min(end, readEnd) {
+		overlapEnd := min(end, readEnd)
+		incoming := data[int(overlapStart-seq):int(overlapEnd-seq)]
+		buffered := c.readBuf.Bytes()[int(overlapStart-readStart):int(overlapEnd-readStart)]
+		if !bytes.Equal(incoming, buffered) {
+			return fmt.Errorf("tunnel: conflicting retransmission at sequence %d", overlapStart)
+		}
+	}
+
+	for existingSeq, existing := range c.oooBuf {
+		existingEnd := existingSeq + uint64(len(existing))
+		overlapStart := max(seq, existingSeq)
+		overlapEnd := min(end, existingEnd)
+		if overlapStart >= overlapEnd {
+			continue
+		}
+		incoming := data[int(overlapStart-seq):int(overlapEnd-seq)]
+		buffered := existing[int(overlapStart-existingSeq):int(overlapEnd-existingSeq)]
+		if !bytes.Equal(incoming, buffered) {
+			return fmt.Errorf("tunnel: conflicting retransmission at sequence %d", overlapStart)
+		}
+	}
+	return nil
 }
 
 func (c *meekVirtualConn) notifyReceive() {
