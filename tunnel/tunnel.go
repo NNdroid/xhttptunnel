@@ -347,6 +347,8 @@ type serverState struct {
 	// first data request creates the corresponding session. Guarded by
 	// sessionsMu and bounded/expired on insertion.
 	pendingSessionConfigs map[string]pendingSessionConfig
+	pendingV6Sessions     map[string]pendingV6Session
+	v6HandshakeLimiter    *v6HandshakeLimiter
 	maxSessions           int
 	// maxPerIP bounds sessions from one client address (0 = unlimited). The
 	// global cap alone lets a single PSK holder — or one compromised machine —
@@ -463,6 +465,8 @@ func newServerState(maxSessions int) *serverState {
 	return &serverState{
 		sessions:              make(map[string]*meekVirtualConn),
 		pendingSessionConfigs: make(map[string]pendingSessionConfig),
+		pendingV6Sessions:     make(map[string]pendingV6Session),
+		v6HandshakeLimiter:    newV6HandshakeLimiter(),
 		perIP:                 make(map[string]int),
 		maxSessions:           maxSessions,
 		maxUploadsPerSession:  maxPumpWorkers,
@@ -810,7 +814,8 @@ func (st *serverState) startSessionCleaner() {
 }
 
 func (st *serverState) sweepIdleSessions() {
-	now := time.Now().Unix()
+	wallNow := time.Now()
+	now := wallNow.Unix()
 
 	// Collect first, then act without holding sessionsMu. Closing a session
 	// takes its own locks (readCond/writeBuf) and wakes parked goroutines;
@@ -826,6 +831,7 @@ func (st *serverState) sweepIdleSessions() {
 			victims = append(victims, v)
 		}
 	}
+	st.expirePendingV6SessionsLocked(wallNow)
 	st.sessionsMu.Unlock()
 
 	for _, v := range victims {
@@ -860,6 +866,7 @@ func (st *serverState) sweepAllSessions() {
 		st.removeSessionLocked(id)
 		victims = append(victims, v)
 	}
+	clear(st.pendingV6Sessions)
 	st.sessionsMu.Unlock()
 
 	for _, v := range victims {

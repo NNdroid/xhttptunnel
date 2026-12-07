@@ -228,10 +228,10 @@ jobs:
         shell: bash
         run: |
           mapfile -t go_files < <(git ls-files '*.go')
-          unformatted="$(gofmt -l "${go_files[@]}")"
-          if [[ -n "${unformatted}" ]]; then
-            echo "The following files need gofmt:" >&2
-            echo "${unformatted}" >&2
+          diff="$(gofmt -d "${go_files[@]}" || true)"
+          if [[ -n "${diff}" ]]; then
+            echo "The following Go files need gofmt:" >&2
+            echo "${diff}" >&2
             exit 1
           fi
 

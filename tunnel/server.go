@@ -558,8 +558,15 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 		})
 	}
 	sessionConfigPath := strings.TrimRight(path, "/") + "/.well-known/session-config"
+	v6HandshakePath := v6HandshakeEndpointPath(path)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		clientIP := st.getClientIP(r)
+		if r.URL.Path == v6HandshakePath {
+			xl.RequestCount.Add(1)
+			st.stats.requests.Add(1)
+			st.handleV6HandshakeHTTP(w, r, v6HandshakePath, token)
+			return
+		}
 		if r.URL.Path == sessionConfigPath {
 			xl.RequestCount.Add(1)
 			st.stats.requests.Add(1)

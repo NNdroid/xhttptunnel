@@ -1,0 +1,274 @@
+package tunnel
+
+import (
+	"encoding/hex"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	v6HandshakePendingTTL      = 10 * time.Second
+	v6HandshakeRateWindow      = time.Second
+	v6HandshakeRateLimit       = 8
+	v6HandshakeRateMapLimit    = 4096
+	v6HandshakeMaxConcurrent   = 32
+	v6HandshakePendingPerIPCap = 4
+)
+
+type pendingV6Session struct {
+	recordLayer *v6RecordLayer
+	target      string
+	network     string
+	remoteIP    string
+	config      negotiatedSessionConfig
+	expiresAt   time.Time
+}
+
+type v6HandshakeRateBucket struct {
+	start time.Time
+	count int
+}
+
+type v6HandshakeLimiter struct {
+	mu      sync.Mutex
+	active  chan struct{}
+	buckets map[string]v6HandshakeRateBucket
+}
+
+func newV6HandshakeLimiter() *v6HandshakeLimiter {
+	return &v6HandshakeLimiter{
+		active:  make(chan struct{}, v6HandshakeMaxConcurrent),
+		buckets: make(map[string]v6HandshakeRateBucket),
+	}
+}
+
+// acquire applies a per-source fixed-window rate limit and a global concurrent
+// Noise-work limit before parsing attacker-controlled handshake bytes.
+func (l *v6HandshakeLimiter) acquire(source string, now time.Time) bool {
+	if l == nil {
+		return false
+	}
+	if source == "" {
+		source = "unknown"
+	}
+	l.mu.Lock()
+	bucket, ok := l.buckets[source]
+	if !ok {
+		if len(l.buckets) >= v6HandshakeRateMapLimit {
+			for key, candidate := range l.buckets {
+				if now.Sub(candidate.start) >= time.Minute {
+					delete(l.buckets, key)
+				}
+			}
+		}
+		if len(l.buckets) >= v6HandshakeRateMapLimit {
+			l.mu.Unlock()
+			return false
+		}
+		bucket = v6HandshakeRateBucket{start: now}
+	} else if now.Sub(bucket.start) >= v6HandshakeRateWindow {
+		bucket = v6HandshakeRateBucket{start: now}
+	}
+	if bucket.count >= v6HandshakeRateLimit {
+		l.mu.Unlock()
+		return false
+	}
+	bucket.count++
+	l.buckets[source] = bucket
+	l.mu.Unlock()
+
+	select {
+	case l.active <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *v6HandshakeLimiter) release() {
+	<-l.active
+}
+
+func v6HandshakeEndpointPath(basePath string) string {
+	return strings.TrimRight(basePath, "/") + "/.well-known/v6/handshake"
+}
+
+func decodeV6SessionID(value string) ([16]byte, error) {
+	var sessionID [16]byte
+	if len(value) != 32 || strings.ToLower(value) != value {
+		return sessionID, errV6HandshakePayload
+	}
+	decoded, err := hex.DecodeString(value)
+	if err != nil || len(decoded) != len(sessionID) {
+		return sessionID, errV6HandshakePayload
+	}
+	copy(sessionID[:], decoded)
+	if hex.EncodeToString(sessionID[:]) != value {
+		return [16]byte{}, errV6HandshakePayload
+	}
+	return sessionID, nil
+}
+
+func (st *serverState) expirePendingV6SessionsLocked(now time.Time) {
+	for id, pending := range st.pendingV6Sessions {
+		if !pending.expiresAt.After(now) {
+			delete(st.pendingV6Sessions, id)
+		}
+	}
+}
+
+func (st *serverState) rememberPendingV6Session(sessionID string, pending pendingV6Session) bool {
+	st.sessionsMu.Lock()
+	defer st.sessionsMu.Unlock()
+	if st.sessions[sessionID] != nil {
+		return false
+	}
+	now := time.Now()
+	st.expirePendingV6SessionsLocked(now)
+	if _, exists := st.pendingV6Sessions[sessionID]; exists {
+		return false
+	}
+	limit := st.maxSessions * 2
+	if limit < 1 {
+		limit = 1
+	}
+	if len(st.pendingV6Sessions) >= limit {
+		return false
+	}
+	perIPLimit := st.maxPerIP
+	if perIPLimit <= 0 || perIPLimit > v6HandshakePendingPerIPCap {
+		perIPLimit = v6HandshakePendingPerIPCap
+	}
+	if pending.remoteIP != "" {
+		count := st.perIP[pending.remoteIP]
+		for _, existing := range st.pendingV6Sessions {
+			if existing.remoteIP == pending.remoteIP {
+				count++
+			}
+		}
+		if count >= perIPLimit {
+			return false
+		}
+	}
+	pending.expiresAt = now.Add(v6HandshakePendingTTL)
+	st.pendingV6Sessions[sessionID] = pending
+	return true
+}
+
+func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Request, endpointPath, token string) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.Method != http.MethodPost || r.URL.Path != endpointPath {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if r.ContentLength > v6NoiseMaxMessage || r.Header.Get("Content-Encoding") != "" {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/octet-stream" || len(params) != 0 {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	sessionID, err := decodeV6SessionID(query.Get(saltParam))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	source := ipOnly(st.getClientIP(r))
+	if st.v6HandshakeLimiter == nil || !st.v6HandshakeLimiter.acquire(source, time.Now()) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	defer st.v6HandshakeLimiter.release()
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, v6NoiseMaxMessage+1))
+	if err != nil || len(body) < 48 || len(body) > v6NoiseMaxMessage ||
+		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	keys, err := decodePSKSet(token)
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	prologue, err := buildV6NoisePrologue(v6NoiseContext{SessionID: sessionID, Path: endpointPath})
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	handshakeState, clientPayloadBytes, err := readV6NoiseHandshakeMessageWithPSKSet(keys, prologue, body)
+	if err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	clientPayload, err := unmarshalV6ClientHandshakePayload(clientPayloadBytes)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if !st.targetAllowed(clientPayload.Target, clientPayload.Network) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+
+	serverOffer := st.serverSessionOffer()
+	serverOffer.ProtocolVersion = 6
+	negotiated, err := negotiateV6SessionConfig(clientPayload.Offer, serverOffer)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	negotiatedOffer := configAsOffer(negotiated)
+	negotiatedOffer.ProtocolVersion = 6
+	answerBytes, err := marshalV6ServerHandshakePayload(v6ServerHandshakePayload{
+		Network:     clientPayload.Network,
+		Target:      clientPayload.Target,
+		ServerOffer: serverOffer,
+		Negotiated:  negotiatedOffer,
+	})
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	message2, transportStates, err := writeV6NoiseHandshakeMessage(handshakeState, answerBytes, false)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	recordLayer, err := newV6RecordLayer(
+		transportStates.Send, transportStates.Receive, sessionID,
+		v6DirectionServerToClient, v6DirectionClientToServer,
+	)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	pending := pendingV6Session{
+		recordLayer: recordLayer,
+		target:      clientPayload.Target,
+		network:     clientPayload.Network,
+		remoteIP:    ipOnly(source),
+		config:      negotiated,
+	}
+	if !st.rememberPendingV6Session(hex.EncodeToString(sessionID[:]), pending) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(message2)
+}
