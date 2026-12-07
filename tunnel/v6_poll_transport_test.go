@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/url"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -45,14 +46,14 @@ func TestV6ConcurrentPollE2E_H1H2H3(t *testing.T) {
 				t.Fatalf("parse %s URL: %v", tc.name, err)
 			}
 			conn, err := DialXHTTP(ctx, serverURL, &DialConfig{
-				Password:               secret,
-				Path:                   "/stream",
-				SNI:                    "localhost",
-				ALPN:                   tc.alpn,
-				CertificateFingerprint: testCertificateFingerprint(t, certFile),
-				ProtocolVersion:        6,
-				StreamMode:             "poll",
-				ChunkSizeKB:            64,
+				Password:                  secret,
+				Path:                      "/stream",
+				SNI:                       "localhost",
+				ALPN:                      tc.alpn,
+				CertificateFingerprint:    testCertificateFingerprint(t, certFile),
+				ProtocolVersion:           6,
+				StreamMode:                "poll",
+				ChunkSizeKB:               64,
 				MaxConcurrentPollRequests: 4,
 			}, echoAddr, "tcp")
 			if err != nil {
