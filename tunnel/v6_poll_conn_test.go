@@ -140,7 +140,7 @@ func TestDialXHTTPProtocolV6EndToEndTCP(t *testing.T) {
 		Path:            basePath,
 		ALPN:            "h1",
 		WindowSizeMB:    1,
-		ChunkSizeKB:     1,
+		ChunkSizeKB:     16,
 		StreamMode:      "poll",
 	}, target, "tcp")
 	if err != nil {
