@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"errors"
 	"testing"
 )
 
@@ -73,5 +74,30 @@ func TestV6StreamOpenHeaderRequiresCanonicalBase64URL(t *testing.T) {
 	}
 	if _, err := decodeV6StreamOpenHeader(server, value+"=", v6StreamDownlink); err == nil {
 		t.Fatal("padded Base64URL stream-open header was accepted")
+	}
+}
+
+
+func TestV6StreamOpenControlAcceptsConcurrentHTTPArrivalOrder(t *testing.T) {
+	client, server := newV6RecordLayerPair(t)
+	downlink, err := sealV6StreamOpen(client, testV6StreamID(0x61), v6StreamDownlink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uplink, err := sealV6StreamOpen(client, testV6StreamID(0x61), v6StreamUplink)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The two HTTP requests may be reordered by a CDN or HTTP/2 scheduler.
+	// The shared Noise receive replay window must accept either arrival order.
+	if _, err := openV6StreamOpen(server, uplink, v6StreamUplink); err != nil {
+		t.Fatalf("open POST control record first: %v", err)
+	}
+	if _, err := openV6StreamOpen(server, downlink, v6StreamDownlink); err != nil {
+		t.Fatalf("open GET control record second: %v", err)
+	}
+	if _, err := openV6StreamOpen(server, downlink, v6StreamDownlink); !errors.Is(err, errV6RecordReplay) {
+		t.Fatalf("duplicate GET control record error = %v, want replay rejection", err)
 	}
 }
