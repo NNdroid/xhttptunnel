@@ -23,6 +23,9 @@ type V6PollEnvelope struct {
 	Ack     uint64
 	Retry   bool
 	Payload []byte
+	// Closed is set only when OpenPoll authenticates a peer Close record;
+	// it is not part of the serialized XVP6 envelope.
+	Closed bool
 }
 
 func marshalV6PollEnvelope(envelope V6PollEnvelope) ([]byte, error) {
