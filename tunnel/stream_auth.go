@@ -7,8 +7,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"hash"
+	"io"
 
 	"golang.org/x/crypto/blake2s"
 )
