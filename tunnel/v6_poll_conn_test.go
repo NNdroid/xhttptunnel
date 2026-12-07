@@ -68,6 +68,7 @@ type v6ConcurrentPollSessionStub struct {
 	ranges       map[uint64]uint64
 	started      chan struct{}
 	release      chan struct{}
+	releaseBySeq map[uint64]chan struct{}
 	closed       chan struct{}
 	once         sync.Once
 	sendDownlink bool
@@ -91,8 +92,12 @@ func (s *v6ConcurrentPollSessionStub) Poll(ctx context.Context, seq, ack uint64,
 	case s.started <- struct{}{}:
 	default:
 	}
+	release := s.release
+	if perSequence, ok := s.releaseBySeq[seq]; ok {
+		release = perSequence
+	}
 	select {
-	case <-s.release:
+	case <-release:
 	case <-ctx.Done():
 		s.mu.Lock()
 		s.active--
@@ -190,6 +195,62 @@ func TestValidateConcurrentPollRequests(t *testing.T) {
 				t.Fatalf("ValidateConcurrentPollRequests(%d) error = %v, wantErr %v", tc.value, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestV6PollConnRefillsFreedPollSlot(t *testing.T) {
+	releases := map[uint64]chan struct{}{
+		0:    make(chan struct{}),
+		1024: make(chan struct{}),
+		2048: make(chan struct{}),
+		3072: make(chan struct{}),
+		4096: make(chan struct{}),
+	}
+	session := &v6ConcurrentPollSessionStub{
+		info: V6SessionInfo{
+			SessionID:                 "v6-poll-refill-test",
+			ChunkSizeBytes:            1024,
+			WindowSizeBytes:           1 << 20,
+			MaxConcurrentPollRequests: 4,
+			MaxPollWorkers:            4,
+			LongPollTimeout:           time.Second,
+		},
+		ranges:       make(map[uint64]uint64),
+		started:      make(chan struct{}, 8),
+		releaseBySeq: releases,
+		closed:       make(chan struct{}),
+	}
+	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+	defer conn.Close()
+	if _, err := conn.Write(make([]byte, 5*1024)); err != nil {
+		t.Fatalf("write refill test payload: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		select {
+		case <-session.started:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("only %d initial Poll requests started; want 4", i)
+		}
+	}
+	close(releases[0])
+	select {
+	case <-session.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scheduler did not refill the freed Poll slot while other requests remained in flight")
+	}
+	session.mu.Lock()
+	gotMax := session.maxActive
+	session.mu.Unlock()
+	if gotMax > 4 {
+		t.Fatalf("maximum concurrent Poll requests = %d, exceeds configured limit 4", gotMax)
+	}
+	for seq, release := range releases {
+		if seq != 0 {
+			close(release)
+		}
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close refill test connection: %v", err)
 	}
 }
 

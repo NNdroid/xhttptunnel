@@ -908,7 +908,7 @@ func bindGenConfigFlags(cmd *flag.FlagSet, s *genSpec) {
 	cmd.IntVar(&s.MinProtoVersion, "min-proto-version", 0, "Reject clients advertising an older X-Ver (0 = accept all)")
 	cmd.IntVar(&s.ChunkSizeKB, "chunk-size-kb", 0, "Upstream payload per poll request, 16-900 (0 = 256)")
 	cmd.IntVar(&s.MaxConcurrentPollRequests, "max-concurrent-poll-requests", 0, "Maximum concurrent v6 Poll HTTP requests per session, 1-32 (0 = 8; 1 = serial); configure both ends")
-	cmd.IntVar(&s.MaxPollWorkers, "max-poll-workers", 0, "Deprecated alias for --max-concurrent-poll-requests")
+	cmd.IntVar(&s.MaxPollWorkers, "max-poll-workers", 0, "Legacy Poll concurrency and deprecated v6 fallback; the new flag overrides v6 when nonzero")
 	cmd.IntVar(&s.MaxIdleConns, "max-idle-conns-per-host", 0, "Client h1 idle keep-alive sockets per endpoint (0 = 512)")
 	cmd.StringVar(&s.Padding, "padding", "", `Frame padding rule: "off", "MIN-MAX" or "BELOW:MIN-MAX" bands (default 400-600)`)
 	cmd.IntVar(&s.WindowSizeMB, "window-size-mb", 0, "Reliable send window per session in MiB, 1-64 (0 = 8)")
