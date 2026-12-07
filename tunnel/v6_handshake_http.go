@@ -41,10 +41,14 @@ type activeV6Session struct {
 	config      negotiatedSessionConfig
 	lastActive  atomic.Int64
 
+	// mu protects the active-session lifetime against concurrent Poll/Close.
+	mu     sync.RWMutex
+	closed bool
+
 	// bridgeMu serializes the one-time admission of the v6 session into the
 	// existing target bridge. pollSlots bounds concurrent long-poll handlers.
-	bridgeMu sync.Mutex
-	vConn    *meekVirtualConn
+	bridgeMu  sync.Mutex
+	vConn     *meekVirtualConn
 	pollSlots chan struct{}
 }
 

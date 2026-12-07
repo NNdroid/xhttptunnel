@@ -185,7 +185,7 @@ func (s *V6Session) Poll(ctx context.Context, seq, ack uint64, payload []byte) (
 		response, http.StatusOK, v6RecordHeaderSize+v6MaxRecordSize, true,
 	)
 	if err != nil {
-		return V6PollEnvelope{}, err
+		return V6PollEnvelope{}, fmt.Errorf("%w: Poll HTTP status %d", err, response.StatusCode)
 	}
 	return s.OpenPoll(responseRecord)
 }
