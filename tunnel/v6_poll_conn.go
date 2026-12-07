@@ -191,6 +191,10 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 	if _, err := decodePSK(cfg.Password); err != nil {
 		return nil, err
 	}
+	offer, err := v6ClientSessionOffer(cfg)
+	if err != nil {
+		return nil, err
+	}
 
 	isTLS, hostPort, _ := serverEndpoint(serverURL, cfg.Path)
 	nextProtos := buildNextProtos(cfg.ALPN)
@@ -203,10 +207,6 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 		return nil, fmt.Errorf("tunnel: could not create HTTP transport for v6 dial")
 	}
 	origin := serverURL.Scheme + "://" + serverURL.Host
-	offer, err := v6ClientSessionOffer(cfg)
-	if err != nil {
-		return nil, err
-	}
 	httpClient := &http.Client{Transport: rt, Timeout: clientRequestTimeout}
 	layer, negotiated, sessionID, err := performV6NoiseHandshakeHTTPWithHost(
 		ctx, httpClient, origin, cfg.Path, cfg.Password, targetAddr, network, offer, cfg.Host,
