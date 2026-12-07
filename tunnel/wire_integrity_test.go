@@ -272,6 +272,14 @@ func waitForEvent(t *testing.T, events chan SessionEvent, kind string, d time.Du
 func TestPollPadLengthTravelsMasked(t *testing.T) {
 	const secret = "pad-mask-secret"
 	const plain = 512
+	zeroMask := make([]byte, maskBytes)
+	maskedZero := maskU16(plain, zeroMask, 16)
+	if maskedZero == uint16(plain) {
+		t.Fatal("zero keystream left the pad length in the clear")
+	}
+	if got := maskU16(int(maskedZero), zeroMask, 16); got != uint16(plain) {
+		t.Fatalf("zero-keystream mask did not round-trip: got %d", got)
+	}
 	distinct := map[string]bool{}
 	for i := 0; i < 64; i++ {
 		nonce, err := newAuthNonce()
