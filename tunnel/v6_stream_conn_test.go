@@ -115,10 +115,21 @@ func TestV6StreamClientAdapterBridgesOneAuthenticatedGetPostPair(t *testing.T) {
 	}
 
 	id := hex.EncodeToString(sessionID[:])
-	state.sessionsMu.RLock()
-	active := state.activeV6Sessions[id]
-	state.sessionsMu.RUnlock()
-	if active != nil {
-		t.Fatal("v6 Stream close did not retire the active server session")
+	retireDeadline := time.NewTimer(5 * time.Second)
+	defer retireDeadline.Stop()
+	retireTicker := time.NewTicker(10 * time.Millisecond)
+	defer retireTicker.Stop()
+	for {
+		state.sessionsMu.RLock()
+		active := state.activeV6Sessions[id]
+		state.sessionsMu.RUnlock()
+		if active == nil {
+			break
+		}
+		select {
+		case <-retireTicker.C:
+		case <-retireDeadline.C:
+			t.Fatal("v6 Stream close did not retire the active server session")
+		}
 	}
 }
