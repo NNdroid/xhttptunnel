@@ -120,6 +120,12 @@ func (c observedDoneContext) Done() <-chan struct{} {
 func TestPutReadDataContextCancellationKeepsSessionUsable(t *testing.T) {
 	vc := newMeekVirtualConn("backpressure", nil, nil, nil)
 	defer vc.Close()
+	// Fill the in-order window and disable OOO admission so the next
+	// contiguous byte must wait for reader capacity rather than being cached.
+	vc.readCond.L.Lock()
+	vc.maxReadBytes = maxReassemblyBytes
+	vc.maxOOOBytes = 0
+	vc.readCond.L.Unlock()
 	if ack, err := vc.PutReadDataContext(context.Background(), 0, make([]byte, maxReassemblyBytes)); err != nil || ack != maxReassemblyBytes {
 		t.Fatalf("fill reassembly buffer: ack=%d err=%v", ack, err)
 	}
