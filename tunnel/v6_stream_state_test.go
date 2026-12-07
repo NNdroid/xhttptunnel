@@ -84,7 +84,6 @@ func TestV6StreamCoordinatorAbortCancelsCompanion(t *testing.T) {
 	}
 }
 
-
 func TestV6StreamCoordinatorUplinkHalfCloseKeepsDownlinkAlive(t *testing.T) {
 	coordinator := newV6StreamCoordinator(context.Background())
 	id := testV6StreamID(6)
