@@ -208,7 +208,10 @@ func runV6ConcurrentPollPump(
 			// the freed slot with data.
 			if len(inFlight) == 0 && idle == nil && len(retries) == 0 && downlinkPending < workers {
 				if vc.closePending() && vc.writeBuf.Len() == 0 {
-					return
+					if downlinkPending == 0 {
+						return
+					}
+					break
 				}
 				if idleRetryAt.IsZero() || !now.Before(idleRetryAt) {
 					launch(&v6ConcurrentPollJob{seq: dispatchSeq, idle: true})

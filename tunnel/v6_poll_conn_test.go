@@ -65,11 +65,12 @@ type v6ConcurrentPollSessionStub struct {
 	mu        sync.Mutex
 	active    int
 	maxActive int
-	ranges    map[uint64]uint64
-	started   chan struct{}
-	release   chan struct{}
-	closed    chan struct{}
-	once      sync.Once
+	ranges       map[uint64]uint64
+	started      chan struct{}
+	release      chan struct{}
+	closed       chan struct{}
+	once         sync.Once
+	sendDownlink bool
 }
 
 func (s *v6ConcurrentPollSessionStub) Info() V6SessionInfo { return s.info }
@@ -109,7 +110,13 @@ func (s *v6ConcurrentPollSessionStub) Poll(ctx context.Context, seq, ack uint64,
 		contiguous = end
 	}
 	s.mu.Unlock()
-	return V6PollEnvelope{Ack: contiguous}, nil
+	result := V6PollEnvelope{Ack: contiguous}
+	if s.sendDownlink {
+		index := int(seq / 1024)
+		result.Seq = uint64((3 - index) * 1024)
+		result.Payload = bytes.Repeat([]byte{byte('a' + 3 - index)}, 1024)
+	}
+	return result, nil
 }
 
 func (s *v6ConcurrentPollSessionStub) PollRetry(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
@@ -131,10 +138,10 @@ func TestV6PollConnDispatchesConcurrentRequests(t *testing.T) {
 			MaxPollWorkers:            4,
 			LongPollTimeout:           time.Second,
 		},
-		ranges: make(map[uint64]uint64),
+		ranges:  make(map[uint64]uint64),
 		started: make(chan struct{}, 8),
 		release: make(chan struct{}),
-		closed: make(chan struct{}),
+		closed:  make(chan struct{}),
 	}
 	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
 	if _, err := conn.Write(make([]byte, 4*1024)); err != nil {
@@ -183,6 +190,50 @@ func TestValidateConcurrentPollRequests(t *testing.T) {
 				t.Fatalf("ValidateConcurrentPollRequests(%d) error = %v, wantErr %v", tc.value, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestV6PollConnReordersConcurrentDownlinkResponses(t *testing.T) {
+	session := &v6ConcurrentPollSessionStub{
+		info: V6SessionInfo{
+			SessionID:                 "v6-poll-downlink-ooo-test",
+			ChunkSizeBytes:            1024,
+			WindowSizeBytes:           1 << 20,
+			MaxConcurrentPollRequests: 4,
+			MaxPollWorkers:            4,
+			LongPollTimeout:           time.Second,
+		},
+		ranges:       make(map[uint64]uint64),
+		started:      make(chan struct{}, 8),
+		release:      make(chan struct{}),
+		closed:       make(chan struct{}),
+		sendDownlink: true,
+	}
+	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+	if _, err := conn.Write(make([]byte, 4*1024)); err != nil {
+		t.Fatalf("write concurrent uplink: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		select {
+		case <-session.started:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("only %d concurrent Poll requests started; want 4", i)
+		}
+	}
+	close(session.release)
+
+	got := make([]byte, 4*1024)
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatalf("read reordered downlink: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		want := bytes.Repeat([]byte{byte('a' + i)}, 1024)
+		if !bytes.Equal(got[i*1024:(i+1)*1024], want) {
+			t.Fatalf("downlink chunk %d was not reassembled in sequence order", i)
+		}
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close concurrent Poll connection: %v", err)
 	}
 }
 
