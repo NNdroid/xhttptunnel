@@ -2419,7 +2419,8 @@ type ClientConfig struct {
 	// session. 0 selects the default (8); explicit values are 1-32. Set to 1
 	// to disable concurrency. The server must admit the negotiated value.
 	MaxConcurrentPollRequests int
-	// MaxPollWorkers is the deprecated compatibility alias. Do not set both.
+	// MaxPollWorkers is the legacy Poll concurrency setting and deprecated v6
+	// fallback. MaxConcurrentPollRequests overrides it for v6 when nonzero.
 	MaxPollWorkers int
 	// MaxIdleConnsPerHost overrides the shared HTTP/1.1 transport's idle
 	// keep-alive socket pool per endpoint (0 = default 512). See
