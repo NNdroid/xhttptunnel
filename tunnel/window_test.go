@@ -592,4 +592,3 @@ func TestOverlappingStaleOOORangesMergeInSequenceOrder(t *testing.T) {
 			len(vc.oooBuf), vc.oooBytes, vc.oooMinValid)
 	}
 }
-
