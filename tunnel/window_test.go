@@ -528,3 +528,68 @@ func TestConcurrentOutOfOrderWritersDrainInSequence(t *testing.T) {
 		t.Fatalf("next read sequence = %d, want %d", vc.nextReadSeq, len(expected))
 	}
 }
+
+func TestOverlappingStaleOOORangesMergeInSequenceOrder(t *testing.T) {
+	vc := newMeekVirtualConn("ooo-overlap-order", nil, nil, nil)
+	defer vc.Close()
+
+	vc.readCond.L.Lock()
+	vc.maxReadBytes = 8
+	vc.maxOOOBytes = 24
+	vc.readCond.L.Unlock()
+
+	initial := []byte("12345678")
+	if _, err := vc.PutReadDataContext(context.Background(), 0, initial); err != nil {
+		t.Fatalf("fill read buffer: %v", err)
+	}
+	for _, chunk := range []struct {
+		seq  uint64
+		data string
+	}{
+		{seq: 8, data: "ABCD"},
+		{seq: 9, data: "abcdef"},
+		{seq: 10, data: "uvwxyz"},
+		{seq: 12, data: "QRSTUV"},
+	} {
+		if _, err := vc.PutReadDataContext(context.Background(), chunk.seq, []byte(chunk.data)); err != nil {
+			t.Fatalf("cache OOO range at %d: %v", chunk.seq, err)
+		}
+	}
+
+	buf := make([]byte, len(initial))
+	if n, err := vc.Read(buf); err != nil || n != len(initial) || string(buf) != string(initial) {
+		t.Fatalf("read initial prefix = %d, %q, %v", n, buf[:n], err)
+	}
+
+	vc.readCond.L.Lock()
+	entries, reserved := len(vc.oooBuf), vc.oooBytes
+	merged := string(vc.oooBuf[12])
+	minSeq, minValid := vc.oooMinSeq, vc.oooMinValid
+	vc.readCond.L.Unlock()
+	// The earliest range (seq 9) wins [12,15), seq 10 contributes
+	// only its uncovered byte at [15,16), and seq 12 extends the tail.
+	if entries != 1 || reserved != 6 || merged != "defzUV" {
+		t.Fatalf("merged OOO state = %d entries / %d bytes / %q, want 1 / 6 / defzUV",
+			entries, reserved, merged)
+	}
+	if !minValid || minSeq != 12 {
+		t.Fatalf("cached minimum = %d / %v, want 12 / true", minSeq, minValid)
+	}
+
+	buf = make([]byte, 4)
+	if n, err := vc.Read(buf); err != nil || n != 4 || string(buf) != "ABCD" {
+		t.Fatalf("read in-order OOO prefix = %d, %q, %v", n, buf[:n], err)
+	}
+	buf = make([]byte, 6)
+	if n, err := vc.Read(buf); err != nil || n != 6 || string(buf) != "defzUV" {
+		t.Fatalf("read merged OOO suffix = %d, %q, %v", n, buf[:n], err)
+	}
+
+	vc.readCond.L.Lock()
+	defer vc.readCond.L.Unlock()
+	if len(vc.oooBuf) != 0 || vc.oooBytes != 0 || vc.oooMinValid {
+		t.Fatalf("OOO cache not empty after drain: entries=%d bytes=%d minValid=%v",
+			len(vc.oooBuf), vc.oooBytes, vc.oooMinValid)
+	}
+}
+
