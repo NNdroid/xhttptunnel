@@ -134,3 +134,41 @@ func TestV6PollEnvelopeIsProtectedByRecordLayer(t *testing.T) {
 		t.Fatalf("unexpected authenticated server poll envelope: %+v", opened)
 	}
 }
+
+
+func FuzzV6PollEnvelopeParser(f *testing.F) {
+	valid, err := marshalV6PollEnvelope(V6PollEnvelope{
+		Seq: 0x0102030405060708, Ack: 0x1112131415161718,
+		Payload: []byte("authenticated poll payload"),
+	})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(valid)
+	f.Add([]byte{})
+	f.Add([]byte("XVP6"))
+	f.Add(make([]byte, v6PollEnvelopeHeaderSize))
+	f.Add(append([]byte(nil), valid[:len(valid)-1]...))
+
+	f.Fuzz(func(t *testing.T, wire []byte) {
+		if len(wire) > v6MaxRecordSize {
+			t.Skip()
+		}
+		got, err := unmarshalV6PollEnvelope(wire)
+		if err != nil {
+			return
+		}
+		encoded, err := marshalV6PollEnvelope(got)
+		if err != nil {
+			t.Fatalf("marshal accepted envelope: %v", err)
+		}
+		roundTrip, err := unmarshalV6PollEnvelope(encoded)
+		if err != nil {
+			t.Fatalf("unmarshal canonical round trip: %v", err)
+		}
+		if roundTrip.Seq != got.Seq || roundTrip.Ack != got.Ack ||
+			roundTrip.Retry != got.Retry || !bytes.Equal(roundTrip.Payload, got.Payload) {
+			t.Fatalf("round trip mismatch: got=%+v roundTrip=%+v", got, roundTrip)
+		}
+	})
+}
