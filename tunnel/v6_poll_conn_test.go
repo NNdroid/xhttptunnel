@@ -166,7 +166,6 @@ func TestDialXHTTPProtocolV6EndToEndTCP(t *testing.T) {
 	}
 }
 
-
 // TestV6PollConnPreservesUDPDatagramFraming verifies that the raw v6 Poll
 // net.Conn transports the existing two-byte UDP length prefix and datagram
 // as an opaque byte stream in both directions.
@@ -220,7 +219,6 @@ func TestV6PollConnPreservesUDPDatagramFraming(t *testing.T) {
 		t.Fatalf("close v6 UDP conn: %v", err)
 	}
 }
-
 
 // TestDialXHTTPProtocolV6EndToEndUDP exercises a complete v6 Noise session,
 // authenticated Poll records, the UDP target bridge, and the existing
