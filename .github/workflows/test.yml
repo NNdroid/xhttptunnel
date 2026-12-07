@@ -90,9 +90,19 @@ jobs:
             ref="HEAD~1"
           fi
           if git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            probe="$RUNNER_TEMP/bench-baseline-probe-386"
+            git worktree add --quiet --detach "$probe" "$ref"
+            if ! ( cd "$probe" && CGO_ENABLED=0 GOOS=linux GOARCH=386 go test ./... -run "^$" -count=1 >/dev/null 2>&1 ); then
+              git worktree remove --force "$probe"
+              ref="$(git rev-parse "${ref}^" 2>/dev/null || true)"
+            else
+              git worktree remove --force "$probe"
+            fi
+          fi
+          if [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; then
             echo "ref=$ref" >> "$GITHUB_OUTPUT"
           else
-            echo "No reachable baseline (first commit / shallow clone); skipping the 32-bit gate." >> "$GITHUB_STEP_SUMMARY"
+            echo "No linux/386-buildable baseline (first commit or transient broken parent); skipping the 32-bit gate." >> "$GITHUB_STEP_SUMMARY"
             echo "ref=" >> "$GITHUB_OUTPUT"
           fi
 
@@ -328,9 +338,20 @@ jobs:
             ref="HEAD~1"
           fi
           if git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            probe="$RUNNER_TEMP/bench-baseline-probe"
+            git worktree add --quiet --detach "$probe" "$ref"
+            if ! ( cd "$probe" && go test ./... -run "^$" -count=1 >/dev/null 2>&1 ); then
+              git worktree remove --force "$probe"
+              ref="$(git rev-parse "${ref}^" 2>/dev/null || true)"
+            else
+              git worktree remove --force "$probe"
+            fi
+          fi
+          if [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; then
             echo "ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "Benchmark baseline is the nearest buildable parent." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "No reachable baseline (first commit / shallow clone); skipping gate." >> "$GITHUB_STEP_SUMMARY"
+            echo "No buildable benchmark baseline; skipping gate." >> "$GITHUB_STEP_SUMMARY"
             echo "ref=" >> "$GITHUB_OUTPUT"
           fi
 
