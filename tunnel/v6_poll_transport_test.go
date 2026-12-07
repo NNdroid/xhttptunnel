@@ -3,6 +3,7 @@ package tunnel
 import (
 	"bytes"
 	"context"
+	"net"
 	"net/url"
 	"path/filepath"
 	"testing"
@@ -59,6 +60,9 @@ func TestV6ConcurrentPollE2E_H1H2H3(t *testing.T) {
 				StreamMode:                "poll",
 				ChunkSizeKB:               64,
 				MaxConcurrentPollRequests: 4,
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, network, addr)
+				},
 			})
 			if err != nil {
 				t.Fatalf("create v6 %s client: %v", tc.name, err)
