@@ -2354,13 +2354,10 @@ type ClientConfig struct {
 	// ServerURL is the xhttptunnel server endpoint, e.g.
 	// "https://cdn.example.com:8443/stream".
 	ServerURL string
-	// PSK is the pre-shared key. It is never sent: each request carries a
-	// fresh nonce plus its HMAC-SHA256 over a message that binds the nonce,
-	// the session id, the network, the target, the request metadata and a
-	// digest of the body, so a captured request leaks nothing, cannot be
-	// replayed, and cannot be rewritten in flight. Required: NewClient
-	// rejects an empty value rather than running an unauthenticated open
-	// mode.
+	// PSK is the pre-shared key. Required for every protocol version.
+	// ProtocolVersion 0 uses the legacy HMAC request authentication; version 6
+	// requires exactly 32 random bytes encoded as 64 hex or canonical unpadded
+	// Base64URL, and never sends the key or falls back to the legacy protocol.
 	PSK string
 	// ProtocolVersion selects the wire protocol. Zero keeps the legacy
 	// compatibility path; 6 selects Noise/AEAD v6 and requires a canonical
