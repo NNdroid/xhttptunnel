@@ -1,0 +1,115 @@
+package tunnel
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"net"
+	"testing"
+)
+
+func TestV6RecordStreamWritesBoundedRecordsAndReassembles(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	var wire bytes.Buffer
+	writer, err := newV6RecordStream(bytes.NewReader(nil), &wire, clientLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte("v6-stream-data"), v6MaxRecordPayload/14+2)
+	n, err := writer.Write(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != len(payload) {
+		t.Fatalf("Write() = %d, want %d", n, len(payload))
+	}
+
+	reader, err := newV6RecordStream(bytes.NewReader(wire.Bytes()), io.Discard, serverLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(reader)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("ReadAll() error = %v, want unexpected EOF without authenticated Close", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("reassembled payload length = %d, want %d", len(got), len(payload))
+	}
+}
+
+func TestV6RecordStreamKeepaliveAndAuthenticatedHalfClose(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	var wire bytes.Buffer
+	if err := writeV6StreamRecord(&wire, serverLayer, v6RecordTypeKeepalive, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeV6StreamRecord(&wire, serverLayer, v6RecordTypeData, []byte("final")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeV6StreamRecord(&wire, serverLayer, v6RecordTypeClose, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	stream, err := newV6RecordStream(bytes.NewReader(wire.Bytes()), io.Discard, clientLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "final" {
+		t.Fatalf("ReadAll() = %q, want final", got)
+	}
+	if _, err := stream.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("Read after authenticated Close = %v, want EOF", err)
+	}
+}
+
+func TestV6RecordStreamCloseWriteIsOrderedAndIdempotent(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	var wire bytes.Buffer
+	stream, err := newV6RecordStream(bytes.NewReader(nil), &wire, clientLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Write([]byte("before-close")); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Write([]byte("after-close")); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Write after CloseWrite = %v, want net.ErrClosed", err)
+	}
+
+	reader, err := newV6RecordStream(bytes.NewReader(wire.Bytes()), io.Discard, serverLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(reader)
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("ReadAll() error = %v, want authenticated EOF", err)
+	}
+	if string(got) != "before-close" {
+		t.Fatalf("received %q, want bytes preceding Close", got)
+	}
+}
+
+func TestV6RecordStreamRejectsTruncatedUnderlyingBody(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	record, err := clientLayer.Seal(v6RecordTypeData, []byte("partial"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := newV6RecordStream(bytes.NewReader(record[:len(record)-1]), io.Discard, serverLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Read(make([]byte, 32)); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("Read() error = %v, want unexpected EOF", err)
+	}
+}
