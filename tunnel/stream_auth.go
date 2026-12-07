@@ -66,10 +66,10 @@ func deriveStreamFrameKeys(psk, sessionID, network, target string) (streamFrameK
 }
 
 const (
-	streamFrameAuthHeader = "X-Stream-Frame-Auth"
+	streamFrameAuthHeader           = "X-Stream-Frame-Auth"
 	streamFrameAuthAlgorithmsHeader = "X-Stream-Frame-Auth-Algorithms"
-	streamFrameAuthAlgorithm = "blake2s-128-v1"
-	streamFrameLegacyAuthAlgorithm = "hmac-sha256-128-v1"
+	streamFrameAuthAlgorithm        = "blake2s-128-v1"
+	streamFrameLegacyAuthAlgorithm  = "hmac-sha256-128-v1"
 )
 
 // selectStreamFrameAuthAlgorithm chooses the fastest mutually supported MAC.
