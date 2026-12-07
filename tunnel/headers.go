@@ -146,6 +146,7 @@ var protocolHeaders = []string{
 	SessionCreatedHeader,
 	SessionConfigAnswerHeader,
 	SessionConfigAnswerMACHeader,
+	v6StreamOpenHeader,
 }
 
 // responseOnlyHeaders are the protocol headers the server sends and the client
