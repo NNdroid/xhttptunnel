@@ -33,7 +33,11 @@ func TestV6ConcurrentPollE2E_H1H2H3(t *testing.T) {
 			echoAddr, closeEcho := startTCPEchoServer(t)
 			defer closeEcho()
 
-			secret := "v6-concurrent-poll-" + tc.alpn
+			var psk [pskSize]byte
+			for i := range psk {
+				psk[i] = byte(i + len(tc.alpn) + 1)
+			}
+			secret := encodePSK(psk)
 			origin, err := ListenXHTTP(ctx, tc.scheme, "/stream", secret, certFile, keyFile, "")
 			if err != nil {
 				t.Fatalf("start %s origin: %v", tc.name, err)
