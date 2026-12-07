@@ -118,6 +118,7 @@ func newV6StreamXHTTPConn(
 		err      error
 	}
 	getResult := make(chan responseResult, 1)
+	getResultConsumed := false
 	go func() {
 		response, err := httpClient.Do(getRequest)
 		getResult <- responseResult{response: response, err: err}
@@ -139,6 +140,20 @@ func newV6StreamXHTTPConn(
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
 		}
+		if !getResultConsumed {
+			go func() {
+				result := <-getResult
+				if result.response != nil && result.response.Body != nil {
+					_ = result.response.Body.Close()
+				}
+			}()
+		}
+		go func() {
+			result := <-postResult
+			if result.response != nil && result.response.Body != nil {
+				_ = result.response.Body.Close()
+			}
+		}()
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = session.CloseContext(closeCtx)
 		cancel()
@@ -148,6 +163,7 @@ func newV6StreamXHTTPConn(
 	var getResponse *http.Response
 	select {
 	case result := <-getResult:
+		getResultConsumed = true
 		if result.err != nil {
 			return failSetup(fmt.Errorf("tunnel: v6 Stream GET: %w", result.err), nil)
 		}
