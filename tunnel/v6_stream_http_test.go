@@ -108,7 +108,7 @@ func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 		postResult <- httpResult{response: response, err: err}
 	}()
 
-	var getResponse, postResponse *http.Response
+	var getResponse *http.Response
 	select {
 	case result := <-getResult:
 		if result.err != nil {
@@ -122,24 +122,6 @@ func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	if getResponse.StatusCode != http.StatusOK {
 		t.Fatalf("GET status = %d, want 200", getResponse.StatusCode)
 	}
-	select {
-	case result := <-postResult:
-		if result.err != nil {
-			t.Fatalf("POST stream: %v", result.err)
-		}
-		postResponse = result.response
-	case <-ctx.Done():
-		t.Fatalf("POST stream headers: %v", ctx.Err())
-	}
-	if postResponse.StatusCode != http.StatusOK {
-		t.Fatalf("POST status = %d, want 200", postResponse.StatusCode)
-	}
-	postDone := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(io.Discard, postResponse.Body)
-		postDone <- err
-	}()
-	defer postResponse.Body.Close()
 
 	readEnvelope := func() (V6PollEnvelope, byte, error) {
 		recordType, plain, err := readV6StreamRecord(getResponse.Body, clientLayer)
@@ -225,6 +207,25 @@ func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	if err := pipeWriter.Close(); err != nil {
 		t.Fatalf("close POST body: %v", err)
 	}
+	var postResponse *http.Response
+	select {
+	case result := <-postResult:
+		if result.err != nil {
+			t.Fatalf("POST stream: %v", result.err)
+		}
+		postResponse = result.response
+	case <-ctx.Done():
+		t.Fatalf("POST stream response: %v", ctx.Err())
+	}
+	if postResponse.StatusCode != http.StatusOK {
+		t.Fatalf("POST status = %d, want 200", postResponse.StatusCode)
+	}
+	postDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, postResponse.Body)
+		postDone <- err
+	}()
+	defer postResponse.Body.Close()
 
 	select {
 	case err := <-targetEOF:
