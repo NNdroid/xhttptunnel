@@ -407,7 +407,6 @@ func TestV6PollHTTPRetryAfterLostHTTPResponseDoesNotDuplicateUplink(t *testing.T
 	_ = client.Close()
 }
 
-
 func TestV6PollHTTPRejectsPollOnStreamNegotiatedSessionBeforeReadingBody(t *testing.T) {
 	state := newServerState(8)
 	sessionID := [16]byte{0x81, 0x82, 0x83}
