@@ -15,8 +15,10 @@ import (
 
 type v6PollSessionStub struct {
 	info       V6SessionInfo
-	uplink     chan []byte
-	closeOnce  sync.Once
+	uplink       chan []byte
+	idleStarted chan struct{}
+	idleOnce    sync.Once
+	closeOnce   sync.Once
 	closed     chan struct{}
 	responseMu sync.Mutex
 	responded  bool
@@ -42,6 +44,9 @@ func (s *v6PollSessionStub) Poll(ctx context.Context, seq, ack uint64, payload [
 		}
 		return result, nil
 	}
+	if s.idleStarted != nil {
+		s.idleOnce.Do(func() { close(s.idleStarted) })
+	}
 	<-ctx.Done()
 	return V6PollEnvelope{}, ctx.Err()
 }
@@ -63,10 +68,16 @@ func TestV6PollConnCarriesRawBidirectionalBytesAndClosesSession(t *testing.T) {
 			WindowSizeBytes: 1 << 20,
 			LongPollTimeout: 20 * time.Millisecond,
 		},
-		uplink: make(chan []byte, 1),
-		closed: make(chan struct{}),
+		uplink:       make(chan []byte, 1),
+		idleStarted: make(chan struct{}),
+		closed:       make(chan struct{}),
 	}
 	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+	select {
+	case <-session.idleStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("v6 Poll pump did not enter its initial idle request")
+	}
 	if _, err := conn.Write([]byte("ping")); err != nil {
 		t.Fatalf("write uplink: %v", err)
 	}
