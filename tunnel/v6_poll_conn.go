@@ -180,8 +180,7 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 	if err := ValidateChunkSizeKB(cfg.ChunkSizeKB); err != nil {
 		return nil, err
 	}
-	_, err = windowBytes(cfg.WindowSizeMB)
-	if err != nil {
+	if _, err := windowBytes(cfg.WindowSizeMB); err != nil {
 		return nil, err
 	}
 	if _, err := decodePSK(cfg.Password); err != nil {
