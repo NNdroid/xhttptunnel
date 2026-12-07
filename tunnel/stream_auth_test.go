@@ -119,3 +119,59 @@ func TestStreamUplinkRejectsUnauthenticatedFrameBeforeStateMutation(t *testing.T
 		t.Fatalf("invalid frame advanced receive sequence to %d", got)
 	}
 }
+
+
+func TestAuthenticatedStreamMACStateReuseAndLegacyProtocol(t *testing.T) {
+	keys, err := deriveStreamFrameKeys("secret", "state-reuse", "tcp", "127.0.0.1:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := newStreamFrameMACState(keys.clientToServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := newStreamFrameMACState(keys.clientToServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wireScratch, readScratch []byte
+	payloads := [][]byte{[]byte("first authenticated frame"), bytes.Repeat([]byte("second-"), 4096)}
+	for i, payload := range payloads {
+		wire, err := streamFrameBytesAuthenticatedWithState(wireScratch, uint64(i*100), uint64(i*10), payload, writer)
+		if err != nil {
+			t.Fatalf("write frame %d: %v", i, err)
+		}
+		got, err := readStreamFrameAuthenticatedWithState(bytes.NewReader(wire), &readScratch, reader)
+		if err != nil {
+			t.Fatalf("read frame %d with reused state: %v", i, err)
+		}
+		if got.seq != uint64(i*100) || got.ack != uint64(i*10) || !bytes.Equal(got.data, payload) {
+			t.Fatalf("frame %d mismatch: seq=%d ack=%d payload=%d", i, got.seq, got.ack, len(got.data))
+		}
+		wireScratch = wire
+	}
+
+	legacyWriter, err := newLegacyStreamFrameMACState(keys.clientToServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyReader, err := newLegacyStreamFrameMACState(keys.clientToServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyWire, err := streamFrameBytesAuthenticatedWithState(nil, 7, 9, []byte("protocol-v4"), legacyWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyFrame, err := readStreamFrameAuthenticatedWithState(bytes.NewReader(legacyWire), &readScratch, legacyReader)
+	if err != nil || string(legacyFrame.data) != "protocol-v4" {
+		t.Fatalf("legacy protocol-v4 frame rejected: frame=%q err=%v", legacyFrame.data, err)
+	}
+	if got := streamFrameAuthAlgorithmForProto(streamFrameAuthProtoVersion); got != streamFrameLegacyAuthAlgorithm {
+		t.Fatalf("protocol v4 algorithm = %q", got)
+	}
+	if got := streamFrameAuthAlgorithmForProto(streamFrameBlake2sProtoVersion); got != streamFrameAuthAlgorithm {
+		t.Fatalf("protocol v5 algorithm = %q", got)
+	}
+}

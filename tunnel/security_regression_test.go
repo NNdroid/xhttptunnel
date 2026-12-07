@@ -262,7 +262,7 @@ func TestForcedStreamDialWaitsForUplinkAdmission(t *testing.T) {
 		// it does on the wire.
 		w.Header().Set(namer.name(slotDownstreamAccepted), "1")
 		w.Header().Set(namer.name(slotStreamUplinkSync), "1")
-		w.Header().Set("X-Stream-Frame-Auth", "hmac-sha256-128-v1")
+		w.Header().Set("X-Stream-Frame-Auth", streamFrameAuthAlgorithm)
 		w.Header().Set(namer.name(slotProto), strconv.Itoa(tunnelProtoVersion))
 		w.WriteHeader(http.StatusOK)
 		if f, ok := w.(http.Flusher); ok {
