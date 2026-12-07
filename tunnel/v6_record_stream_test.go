@@ -97,8 +97,8 @@ func TestV6RecordStreamCloseWriteIsOrderedAndIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := io.ReadAll(reader)
-	if !errors.Is(err, io.EOF) {
-		t.Fatalf("ReadAll() error = %v, want authenticated EOF", err)
+	if err != nil {
+		t.Fatalf("ReadAll() error = %v, want clean authenticated EOF", err)
 	}
 	if string(got) != "before-close" {
 		t.Fatalf("received %q, want bytes preceding Close", got)
