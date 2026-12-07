@@ -80,6 +80,14 @@ func streamWait(ctx context.Context, c *meekVirtualConn, delay time.Duration) {
 // zero — reconnecting clients detect this via the hello frame's sequence and
 // reset their own bookkeeping.
 func (st *serverState) attachOrCreateSession(xl *XHTTPListener, sessionID, target, network, host, remoteAddr string, lg *zap.Logger) (*meekVirtualConn, bool, int) {
+	return st.attachOrCreateSessionWithConfig(xl, sessionID, target, network, host, remoteAddr, lg, nil)
+}
+
+func (st *serverState) attachOrCreateV6Session(xl *XHTTPListener, sessionID, target, network, host, remoteAddr string, lg *zap.Logger, config negotiatedSessionConfig) (*meekVirtualConn, bool, int) {
+	return st.attachOrCreateSessionWithConfig(xl, sessionID, target, network, host, remoteAddr, lg, &config)
+}
+
+func (st *serverState) attachOrCreateSessionWithConfig(xl *XHTTPListener, sessionID, target, network, host, remoteAddr string, lg *zap.Logger, forcedConfig *negotiatedSessionConfig) (*meekVirtualConn, bool, int) {
 	st.sessionsMu.Lock()
 	vConn, exists := st.sessions[sessionID]
 	if exists {
@@ -102,7 +110,11 @@ func (st *serverState) attachOrCreateSession(xl *XHTTPListener, sessionID, targe
 		st.events.emit(TargetDenied{Target: target, Network: network, Remote: remoteAddr})
 		return nil, false, http.StatusForbidden
 	}
-	if len(st.sessions) >= st.maxSessions {
+	v6Reserved := 0
+	if forcedConfig != nil {
+		v6Reserved = 1 // this session already occupies one v6 registry slot
+	}
+	if len(st.sessions)+len(st.activeV6Sessions)-v6Reserved >= st.maxSessions {
 		st.sessionsMu.Unlock()
 		lg.Warn("❌ [Server] refused connection: reached max concurrent sessions", zap.Int("limit", st.maxSessions), zap.String("remote", remoteAddr))
 		st.stats.sessionsReject.Add(1)
@@ -115,7 +127,16 @@ func (st *serverState) attachOrCreateSession(xl *XHTTPListener, sessionID, targe
 	// (incremented on create, decremented by removeSessionLocked on every
 	// removal path: session close, kick, reaper, connCh-full rejection).
 	if st.maxPerIP > 0 {
-		if ip := ipOnly(remoteAddr); ip != "" && st.perIP[ip] >= st.maxPerIP {
+		ip := ipOnly(remoteAddr)
+		activeForIP := 0
+		if forcedConfig != nil && ip != "" {
+			for id, active := range st.activeV6Sessions {
+				if id != sessionID && ipOnly(active.remoteIP) == ip {
+					activeForIP++
+				}
+			}
+		}
+		if ip != "" && st.perIP[ip]+activeForIP >= st.maxPerIP {
 			st.sessionsMu.Unlock()
 			lg.Warn("❌ [Server] refused connection: reached per-IP session limit", zap.String("ip", ip), zap.Int("limit", st.maxPerIP))
 			st.stats.sessionsReject.Add(1)
@@ -124,6 +145,9 @@ func (st *serverState) attachOrCreateSession(xl *XHTTPListener, sessionID, targe
 		}
 	}
 	config, hasConfig := st.pendingSessionConfigLocked(sessionID)
+	if forcedConfig != nil {
+		config, hasConfig = *forcedConfig, true
+	}
 	window := st.windowSize
 	if hasConfig && config.WindowSizeBytes > 0 {
 		window = int(config.WindowSizeBytes)

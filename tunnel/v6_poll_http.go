@@ -1,0 +1,163 @@
+package tunnel
+
+import (
+	"encoding/hex"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func v6PollEndpointPath(basePath string) string {
+	return strings.TrimRight(basePath, "/") + "/.well-known/v6/poll"
+}
+
+// handleV6PollHTTP is the v6-only Poll data path. It authenticates the record
+// before allocating the target bridge or exposing bytes to a target.
+func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, endpointPath string, xl *XHTTPListener) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.Method != http.MethodPost || r.URL.Path != endpointPath || r.URL.RawPath != "" {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if r.ContentLength > int64(v6RecordHeaderSize+v6MaxRecordSize) || r.Header.Get("Content-Encoding") != "" {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/octet-stream" || len(params) != 0 {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 || query.Encode() != r.URL.RawQuery {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	sessionID, err := decodeV6SessionID(query.Get(saltParam))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	id := hex.EncodeToString(sessionID[:])
+	body, err := io.ReadAll(io.LimitReader(r.Body, int64(v6RecordHeaderSize+v6MaxRecordSize)+1))
+	if err != nil || len(body) < v6RecordHeaderSize+v6RecordTagSize ||
+		len(body) > v6RecordHeaderSize+v6MaxRecordSize ||
+		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	st.sessionsMu.RLock()
+	active := st.activeV6Sessions[id]
+	st.sessionsMu.RUnlock()
+	if active == nil || active.pollSlots == nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	select {
+	case active.pollSlots <- struct{}{}:
+		defer func() { <-active.pollSlots }()
+	default:
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+
+	recordType, plaintext, err := active.recordLayer.Open(body)
+	if err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if recordType != v6RecordTypeData {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	envelope, err := unmarshalV6PollEnvelope(plaintext)
+	if err != nil || len(envelope.Payload) > active.config.ChunkSizeBytes {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	// Target/network are sourced only from the authenticated handshake state.
+	active.bridgeMu.Lock()
+	vConn := active.vConn
+	if vConn == nil {
+		var status int
+		vConn, _, status = st.attachOrCreateV6Session(
+			xl, id, active.target, active.network, r.Host, r.RemoteAddr, st.lg(), active.config,
+		)
+		if status != 0 {
+			active.bridgeMu.Unlock()
+			w.WriteHeader(status)
+			return
+		}
+		active.vConn = vConn
+	}
+	active.bridgeMu.Unlock()
+
+	if !vConn.writeBuf.validAck(envelope.Ack) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	vConn.noteDownPeerAck(envelope.Ack)
+	upAck, err := vConn.PutReadDataContext(r.Context(), envelope.Seq, envelope.Payload)
+	if err != nil {
+		w.WriteHeader(http.StatusRequestTimeout)
+		return
+	}
+
+	// Data-bearing Polls return immediately; only empty uplink Polls park.
+	if len(envelope.Payload) == 0 {
+		vConn.writeBuf.waitLongPoll(r.Context(), active.config.LongPollTimeout)
+		if r.Context().Err() != nil {
+			w.WriteHeader(http.StatusRequestTimeout)
+			return
+		}
+	}
+
+	vConn.downWindowMu.Lock()
+	dispatch := vConn.downDispatchSeq
+	remoteAck := vConn.downPeerAck.Load()
+	maxPayload := active.config.ChunkSizeBytes
+	if maxPayload <= 0 || maxPayload > v6MaxPollPayload {
+		maxPayload = v6MaxPollPayload
+	}
+	downData, downSeq, downBuf := vConn.writeBuf.GetSlice(remoteAck, dispatch, maxPayload)
+	if len(downData) > 0 {
+		vConn.downDispatchSeq = downSeq + uint64(len(downData))
+	} else if dispatch < downSeq {
+		vConn.downDispatchSeq = downSeq
+	}
+	vConn.downWindowMu.Unlock()
+	if downBuf != nil {
+		owned := append([]byte(nil), downData...)
+		safelyPutSendBuf(downBuf)
+		downData = owned
+	}
+	responsePlaintext, err := marshalV6PollEnvelope(V6PollEnvelope{
+		Seq: downSeq,
+		Ack: upAck,
+		Payload: downData,
+	})
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	responseRecord, err := active.recordLayer.Seal(v6RecordTypeData, responsePlaintext)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	active.lastActive.Store(time.Now().Unix())
+	vConn.updateActive()
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.Itoa(len(responseRecord)))
+	w.Header().Set("Access-Control-Allow-Origin", st.corsAllowOrigin())
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(responseRecord)
+}

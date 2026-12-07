@@ -159,6 +159,37 @@ func (s *V6Session) SealPoll(seq, ack uint64, payload []byte) ([]byte, error) {
 	return s.SealRecord(V6RecordData, inner)
 }
 
+// Poll sends one authenticated Poll request and returns the authenticated
+// peer envelope. Each invocation consumes a fresh AEAD record sequence even
+// when the caller retries the same stream offset and payload.
+func (s *V6Session) Poll(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	if s == nil {
+		return V6PollEnvelope{}, errV6RecordMalformed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	record, err := s.SealPoll(seq, ack, payload)
+	if err != nil {
+		return V6PollEnvelope{}, err
+	}
+	endpoint, err := v6HandshakeURL(s.origin, v6PollEndpointPath(s.basePath), s.sessionID)
+	if err != nil {
+		return V6PollEnvelope{}, err
+	}
+	response, err := postV6HandshakeBodyWithHost(ctx, s.httpClient, endpoint, record, s.hostOverride)
+	if err != nil {
+		return V6PollEnvelope{}, err
+	}
+	responseRecord, err := readV6HandshakeResponse(
+		response, http.StatusOK, v6RecordHeaderSize+v6MaxRecordSize, true,
+	)
+	if err != nil {
+		return V6PollEnvelope{}, err
+	}
+	return s.OpenPoll(responseRecord)
+}
+
 // OpenPoll authenticates a v6 Data record before decoding its canonical
 // sequence/ack envelope.
 func (s *V6Session) OpenPoll(record []byte) (V6PollEnvelope, error) {

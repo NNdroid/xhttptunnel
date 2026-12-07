@@ -1,0 +1,136 @@
+package tunnel
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	sessionID := [16]byte{0x41, 0x42, 0x43}
+	id := hex.EncodeToString(sessionID[:])
+	state := newServerState(8)
+	state.longPollTimeout = 25 * time.Millisecond
+	listener := &XHTTPListener{connCh: make(chan *XHTTPConn, 1)}
+	config := negotiatedSessionConfig{
+		ProtocolVersion: 6,
+		ChunkSizeBytes:  1024,
+		WindowSizeBytes: 1 << 20,
+		MaxPollWorkers:  2,
+		LongPollTimeout: 25 * time.Millisecond,
+		Mode:            "poll",
+	}
+	state.activeV6Sessions[id] = &activeV6Session{
+		recordLayer: serverLayer,
+		target:      "example.test:443",
+		network:     "tcp",
+		remoteIP:    "127.0.0.1",
+		config:      config,
+		pollSlots:   make(chan struct{}, config.MaxPollWorkers),
+	}
+	const basePath = "/tunnel"
+	pollPath := v6PollEndpointPath(basePath)
+	closePath := v6CloseEndpointPath(basePath)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case pollPath:
+			state.handleV6PollHTTP(w, r, pollPath, listener)
+		case closePath:
+			state.handleV6CloseHTTP(w, r, closePath)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	// The normal accept loop owns the XHTTPConn and bridges it to a target.
+	// This test substitutes a deterministic in-memory target endpoint.
+	go func() {
+		conn := <-listener.connCh
+		go func() {
+			defer conn.Close()
+			request := make([]byte, len("client bytes"))
+			if _, err := io.ReadFull(conn, request); err != nil {
+				return
+			}
+			if !bytes.Equal(request, []byte("client bytes")) {
+				return
+			}
+			_, _ = conn.Write([]byte("server bytes"))
+		}()
+	}()
+
+	clientSession := newV6ClientSession(
+		clientLayer,
+		config,
+		sessionID,
+		"example.test:443",
+		"tcp",
+		server.Client(),
+		server.URL,
+		basePath,
+		"",
+		nil,
+	)
+	_, err = clientSession.Poll(context.Background(), 0, 0, []byte("client bytes"))
+	if err != nil {
+		t.Fatalf("uplink Poll: %v", err)
+	}
+	second, err := clientSession.Poll(context.Background(), uint64(len("client bytes")), 0, nil)
+	if err != nil {
+		t.Fatalf("downlink Poll: %v", err)
+	}
+	if !bytes.Equal(second.Payload, []byte("server bytes")) {
+		t.Fatalf("downlink payload = %q, want %q", second.Payload, "server bytes")
+	}
+	if second.Seq != 0 {
+		t.Fatalf("downlink sequence = %d, want 0", second.Seq)
+	}
+	if err := clientSession.Close(); err != nil {
+		t.Fatalf("authenticated close: %v", err)
+	}
+	state.sessionsMu.RLock()
+	_, active := state.activeV6Sessions[id]
+	_, bridged := state.sessions[id]
+	state.sessionsMu.RUnlock()
+	if active || bridged {
+		t.Fatalf("session cleanup failed: active=%v bridged=%v", active, bridged)
+	}
+}
+
+func TestV6PollHTTPRejectsUnauthenticatedBodyBeforeBridgeCreation(t *testing.T) {
+	state := newServerState(8)
+	sessionID := [16]byte{0x51, 0x52, 0x53}
+	id := hex.EncodeToString(sessionID[:])
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	state.activeV6Sessions[id] = &activeV6Session{
+		recordLayer: serverLayer,
+		target:      "example.test:443",
+		network:     "tcp",
+		config:      negotiatedSessionConfig{ChunkSizeBytes: 1024, MaxPollWorkers: 1},
+		pollSlots:   make(chan struct{}, 1),
+	}
+	const endpoint = "/tunnel/.well-known/v6/poll"
+	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+saltParam+"="+id, bytes.NewReader([]byte("not an AEAD record")))
+	request.Header.Set("Content-Type", "application/octet-stream")
+	response := httptest.NewRecorder()
+	state.handleV6PollHTTP(response, request, endpoint, &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusUnauthorized)
+	}
+	state.sessionsMu.RLock()
+	_, created := state.sessions[id]
+	state.sessionsMu.RUnlock()
+	if created {
+		t.Fatal("unauthenticated Poll created a target bridge")
+	}
+	_ = clientLayer
+}
