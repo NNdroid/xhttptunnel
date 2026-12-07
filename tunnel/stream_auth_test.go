@@ -120,7 +120,6 @@ func TestStreamUplinkRejectsUnauthenticatedFrameBeforeStateMutation(t *testing.T
 	}
 }
 
-
 func TestAuthenticatedStreamMACStateReuseAndLegacyProtocol(t *testing.T) {
 	keys, err := deriveStreamFrameKeys("secret", "state-reuse", "tcp", "127.0.0.1:443")
 	if err != nil {
