@@ -442,3 +442,89 @@ func TestCloseReleasesOutOfOrderReceiveBudget(t *testing.T) {
 		t.Fatalf("OOO state survived close: entries=%d bytes=%d minValid=%v", len(vc.oooBuf), vc.oooBytes, vc.oooMinValid)
 	}
 }
+
+func TestConcurrentOutOfOrderWritersDrainInSequence(t *testing.T) {
+	const (
+		readWindow = 64
+		chunkSize  = 4
+		chunkCount = 256
+	)
+	vc := newMeekVirtualConn("ooo-concurrent-drain", nil, nil, nil)
+	defer vc.Close()
+
+	vc.readCond.L.Lock()
+	vc.maxReadBytes = readWindow
+	vc.maxOOOBytes = chunkSize * chunkCount
+	vc.readCond.L.Unlock()
+
+	initial := make([]byte, readWindow)
+	for i := range initial {
+		initial[i] = byte(i)
+	}
+	if _, err := vc.PutReadDataContext(context.Background(), 0, initial); err != nil {
+		t.Fatalf("fill read buffer: %v", err)
+	}
+
+	expected := append([]byte(nil), initial...)
+	var wg sync.WaitGroup
+	errs := make(chan error, chunkCount)
+	start := make(chan struct{})
+	for i := 0; i < chunkCount; i++ {
+		i := i
+		wg.Go(func() {
+			<-start
+			payload := []byte{
+				byte(i >> 8),
+				byte(i),
+				byte(i ^ 0x5a),
+				byte(i ^ 0xa5),
+			}
+			_, err := vc.PutReadDataContext(
+				context.Background(),
+				uint64(readWindow+i*chunkSize),
+				payload,
+			)
+			if err != nil {
+				errs <- fmt.Errorf("writer %d: %w", i, err)
+			}
+		})
+		expected = append(expected,
+			byte(i>>8), byte(i), byte(i^0x5a), byte(i^0xa5))
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if t.Failed() {
+		return
+	}
+
+	got := make([]byte, len(expected))
+	offset := 0
+	for offset < len(got) {
+		n, err := vc.Read(got[offset:])
+		if err != nil {
+			t.Fatalf("read at offset %d: %v", offset, err)
+		}
+		if n == 0 {
+			t.Fatalf("read made no progress at offset %d", offset)
+		}
+		offset += n
+	}
+	if !bytes.Equal(got, expected) {
+		t.Fatal("concurrent OOO writers produced missing, duplicated, or reordered stream bytes")
+	}
+
+	vc.readCond.L.Lock()
+	defer vc.readCond.L.Unlock()
+	if len(vc.oooBuf) != 0 || vc.oooBytes != 0 {
+		t.Fatalf("OOO cache not empty after concurrent drain: %d entries / %d bytes",
+			len(vc.oooBuf), vc.oooBytes)
+	}
+	if vc.nextReadSeq != uint64(len(expected)) {
+		t.Fatalf("next read sequence = %d, want %d", vc.nextReadSeq, len(expected))
+	}
+}
+
