@@ -118,31 +118,32 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	}
 	active.bridgeMu.Unlock()
 
-	// A target may close between Polls. Once its bridge is closed, do not
-	// pass another uplink payload into the dead receive buffer; return an
-	// authenticated EOF record instead of an unauthenticated HTTP status.
-	if vConn.isClosed() {
-		st.writeV6PollCloseRecord(w, active)
-		return
-	}
-
 	if !vConn.writeBuf.validAck(envelope.Ack) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	vConn.noteDownPeerAck(envelope.Ack)
-	upAck, err := vConn.PutReadDataContext(r.Context(), envelope.Seq, envelope.Payload)
-	if err != nil {
-		if vConn.isClosed() {
-			st.writeV6PollCloseRecord(w, active)
-		} else {
-			w.WriteHeader(http.StatusRequestTimeout)
+	var upAck uint64
+	if vConn.isClosed() {
+		// The target has gone away. Preserve its final receive offset, but
+		// do not attempt to append bytes to a closed bridge.
+		upAck = vConn.consumedUpSeq()
+	} else {
+		upAck, err = vConn.PutReadDataContext(r.Context(), envelope.Seq, envelope.Payload)
+		if err != nil {
+			if vConn.isClosed() {
+				upAck = vConn.consumedUpSeq()
+			} else {
+				w.WriteHeader(http.StatusRequestTimeout)
+				return
+			}
 		}
-		return
 	}
 
 	// Data-bearing Polls return immediately; only empty uplink Polls park.
-	if len(envelope.Payload) == 0 {
+	// A closed target must not leave its final Poll parked for the long-poll
+	// timeout; the response below will drain or retransmit pending downlink.
+	if !vConn.isClosed() && len(envelope.Payload) == 0 {
 		vConn.writeBuf.waitLongPoll(r.Context(), active.config.LongPollTimeout)
 		if r.Context().Err() != nil {
 			w.WriteHeader(http.StatusRequestTimeout)
@@ -154,8 +155,13 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	if envelope.Retry || vConn.downDispatchSeq < envelope.Ack {
 		vConn.downDispatchSeq = envelope.Ack
 	}
-	dispatch := vConn.downDispatchSeq
 	remoteAck := vConn.downPeerAck.Load()
+	if vConn.isClosed() && remoteAck < vConn.downDispatchSeq {
+		// The target has closed, so no newer bytes can arrive. Rewind all
+		// dispatched-but-unacknowledged bytes before signalling EOF.
+		vConn.downDispatchSeq = remoteAck
+	}
+	dispatch := vConn.downDispatchSeq
 	maxPayload := active.config.ChunkSizeBytes
 	if maxPayload <= 0 || maxPayload > v6MaxPollPayload {
 		maxPayload = v6MaxPollPayload
