@@ -160,16 +160,23 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		safelyPutSendBuf(downBuf)
 		downData = owned
 	}
-	responsePlaintext, err := marshalV6PollEnvelope(V6PollEnvelope{
-		Seq:     downSeq,
-		Ack:     upAck,
-		Payload: downData,
-	})
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
+	var responseRecord []byte
+	if vConn.isClosed() && len(downData) == 0 {
+		// Drain queued target data before signalling EOF. Close is an
+		// authenticated server-to-client record, never an HTTP status or
+		// unauthenticated header, so an intermediary cannot forge EOF.
+		responseRecord, err = active.recordLayer.Seal(v6RecordTypeClose, nil)
+	} else {
+		var responsePlaintext []byte
+		responsePlaintext, err = marshalV6PollEnvelope(V6PollEnvelope{
+			Seq:     downSeq,
+			Ack:     upAck,
+			Payload: downData,
+		})
+		if err == nil {
+			responseRecord, err = active.recordLayer.Seal(v6RecordTypeData, responsePlaintext)
+		}
 	}
-	responseRecord, err := active.recordLayer.Seal(v6RecordTypeData, responsePlaintext)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
