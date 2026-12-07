@@ -467,27 +467,29 @@ func (st *serverState) handleV6CloseHTTP(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if recordType != v6RecordTypeClose || len(payload) != 0 {
-		st.sessionsMu.Lock()
-		if st.activeV6Sessions[id] == active {
-			delete(st.activeV6Sessions, id)
-		}
-		st.sessionsMu.Unlock()
 		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	active.mu.Lock()
+	if active.closed {
+		active.mu.Unlock()
+		w.WriteHeader(http.StatusConflict)
 		return
 	}
 	st.sessionsMu.Lock()
 	if st.activeV6Sessions[id] != active {
 		st.sessionsMu.Unlock()
+		active.mu.Unlock()
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
 	delete(st.activeV6Sessions, id)
+	active.closed = true
 	st.sessionsMu.Unlock()
 
-	active.bridgeMu.Lock()
 	vConn := active.vConn
 	active.vConn = nil
-	active.bridgeMu.Unlock()
+	active.mu.Unlock()
 	if vConn != nil {
 		st.removeSession(id)
 		_ = vConn.Close()

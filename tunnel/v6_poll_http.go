@@ -55,10 +55,17 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	st.sessionsMu.RLock()
 	active := st.activeV6Sessions[id]
 	st.sessionsMu.RUnlock()
-	if active == nil || active.pollSlots == nil {
+	if active == nil {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	active.mu.RLock()
+	if active.closed || active.pollSlots == nil {
+		active.mu.RUnlock()
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	defer active.mu.RUnlock()
 	select {
 	case active.pollSlots <- struct{}{}:
 		defer func() { <-active.pollSlots }()
