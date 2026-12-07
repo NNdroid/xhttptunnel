@@ -224,6 +224,10 @@ func TestV6PollHTTPReturnsAuthenticatedCloseForClosedBridge(t *testing.T) {
 		vConn:       vConn,
 	}
 	state.activeV6Sessions[id] = active
+	finalBytes := []byte("final target bytes")
+	if _, err := vConn.Write(finalBytes); err != nil {
+		t.Fatalf("queue final target bytes: %v", err)
+	}
 	if err := vConn.Close(); err != nil {
 		t.Fatalf("close target bridge: %v", err)
 	}
@@ -241,7 +245,14 @@ func TestV6PollHTTPReturnsAuthenticatedCloseForClosedBridge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Poll closed bridge: %v", err)
 	}
+	if result.Closed || string(result.Payload) != string(finalBytes) {
+		t.Fatalf("first Poll result = %+v, want final payload %q before EOF", result, finalBytes)
+	}
+	result, err = client.Poll(ctx, 0, uint64(len(finalBytes)), nil)
+	if err != nil {
+		t.Fatalf("Poll final acknowledgement: %v", err)
+	}
 	if !result.Closed {
-		t.Fatalf("Poll result = %+v, want authenticated Closed=true", result)
+		t.Fatalf("second Poll result = %+v, want authenticated Closed=true after final ACK", result)
 	}
 }
