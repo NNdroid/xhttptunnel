@@ -284,7 +284,6 @@ func TestV6ConfirmRejectsAuthenticatedNonConfirmationRecord(t *testing.T) {
 	}
 }
 
-
 func TestRememberPendingV6SessionHonorsMaxSessionsAcrossActiveProtocols(t *testing.T) {
 	st := newServerState(1)
 	st.activeV6Sessions["already-active"] = &activeV6Session{
