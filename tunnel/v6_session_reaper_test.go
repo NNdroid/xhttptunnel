@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"context"
 	"net"
 	"testing"
 	"time"
@@ -64,5 +65,37 @@ func TestSweepIdleV6SessionWithoutBridgeRemovesRegistryEntry(t *testing.T) {
 	}
 	if !active.closed {
 		t.Fatal("idle v6 session was not marked closed")
+	}
+}
+
+
+func TestV6SessionTouchPreventsIdleRetirement(t *testing.T) {
+	active := &activeV6Session{}
+	active.lastActive.Store(time.Now().Add(-time.Hour).Unix())
+	if !active.touch() {
+		t.Fatal("active session refused an activity refresh")
+	}
+	if active.beginRetireIfIdle(time.Now().Unix(), 1) {
+		t.Fatal("recently active session was incorrectly retired")
+	}
+}
+
+func TestV6SessionRetirementCancelsParkedPollContext(t *testing.T) {
+	lifetimeCtx, cancelLifetime := context.WithCancel(context.Background())
+	active := &activeV6Session{lifetimeCtx: lifetimeCtx, cancelLifetime: cancelLifetime}
+	active.lastActive.Store(time.Now().Add(-time.Hour).Unix())
+	requestCtx, cancelRequest := active.requestContext(context.Background())
+	defer cancelRequest()
+
+	if !active.beginRetireIfIdle(time.Now().Unix(), 1) {
+		t.Fatal("idle session was not claimed for retirement")
+	}
+	select {
+	case <-requestCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("idle retirement did not cancel the in-flight Poll context")
+	}
+	if active.touch() {
+		t.Fatal("retiring session accepted a new activity refresh")
 	}
 }
