@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	v6StreamPairTimeout = 10 * time.Second
+	v6StreamPairTimeout  = 10 * time.Second
 	v6StreamMaxKeepalive = 5 * time.Second
 )
 
@@ -418,4 +418,3 @@ func (st *serverState) retireV6StreamSession(id string, active *activeV6Session)
 		_ = vConn.Close()
 	}
 }
-
