@@ -863,10 +863,12 @@ func (st *serverState) sweepIdleSessions() {
 	// both locks so blocked readers and long-polls are released safely.
 	for _, candidate := range v6Candidates {
 		active := candidate.active
+		if !active.beginRetireIfIdle(now, int64(sessionIdleTimeout.Seconds())) {
+			continue
+		}
 		active.mu.Lock()
 		st.sessionsMu.Lock()
-		if st.activeV6Sessions[candidate.id] != active ||
-			now-active.lastActive.Load() <= int64(sessionIdleTimeout.Seconds()) {
+		if st.activeV6Sessions[candidate.id] != active {
 			st.sessionsMu.Unlock()
 			active.mu.Unlock()
 			continue
