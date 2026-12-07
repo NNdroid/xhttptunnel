@@ -78,7 +78,7 @@ func streamFrameAuthAlgorithmForProto(proto int) string {
 
 type streamFrameMACState struct {
 	mac hash.Hash
-	sum [sha256.Size]byte
+	sumBuf [sha256.Size]byte
 }
 
 func newStreamFrameMACState(key []byte) (*streamFrameMACState, error) {
@@ -114,7 +114,7 @@ func (s *streamFrameMACState) sum(metadata, payload []byte) []byte {
 	s.mac.Reset()
 	_, _ = s.mac.Write(metadata)
 	_, _ = s.mac.Write(payload)
-	return s.mac.Sum(s.sum[:0])[:streamFrameAuthTagSize]
+	return s.mac.Sum(s.sumBuf[:0])[:streamFrameAuthTagSize]
 }
 
 func streamFrameMAC(key, metadata, payload []byte) []byte {
