@@ -213,7 +213,8 @@ func (st *serverState) serveV6StreamDownlink(
 	vConn.downWindowMu.Lock()
 	helloSeq := vConn.downDispatchSeq
 	vConn.downWindowMu.Unlock()
-	if err := sendEnvelope(V6PollEnvelope{Seq: helloSeq, Ack: vConn.consumedUpSeq()}); err != nil {
+	lastAckSent := vConn.consumedUpSeq()
+	if err := sendEnvelope(V6PollEnvelope{Seq: helloSeq, Ack: lastAckSent}); err != nil {
 		lease.Abort()
 		st.retireV6StreamSession(vConn.sessionID, active)
 		return
@@ -267,6 +268,7 @@ func (st *serverState) serveV6StreamDownlink(
 				st.retireV6StreamSession(vConn.sessionID, active)
 				return
 			}
+			lastAckSent = ack
 			lastKeepalive = time.Now()
 			active.touch()
 			vConn.updateActive()
@@ -289,14 +291,16 @@ func (st *serverState) serveV6StreamDownlink(
 			}
 			return
 		}
-		if time.Since(lastKeepalive) >= v6StreamMaxKeepalive {
+		if ack != lastAckSent || time.Since(lastKeepalive) >= v6StreamMaxKeepalive {
 			if err := sendEnvelope(V6PollEnvelope{Seq: seq, Ack: ack}); err != nil {
 				lease.Abort()
 				st.retireV6StreamSession(vConn.sessionID, active)
 				return
 			}
+			lastAckSent = ack
 			lastKeepalive = time.Now()
 			active.touch()
+			vConn.updateActive()
 			continue
 		}
 		streamWait(ctx, vConn, time.Until(lastKeepalive.Add(v6StreamMaxKeepalive)))
