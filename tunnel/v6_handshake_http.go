@@ -403,7 +403,6 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
-
 const v6CloseRecordBytes = v6RecordHeaderSize + v6RecordTagSize
 
 // handleV6CloseHTTP removes an active v6 session only after authenticating

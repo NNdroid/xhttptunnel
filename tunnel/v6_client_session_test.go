@@ -84,9 +84,9 @@ func TestClientOpenV6SessionAndAuthenticatedClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recordType, plaintext, err = session.OpenRecord(serverRecord)
-	if err != nil || recordType != V6RecordData || string(plaintext) != "server payload" {
-		t.Fatalf("client open: type=%d payload=%q err=%v", recordType, plaintext, err)
+	serverRecordType, plaintext, err := session.OpenRecord(serverRecord)
+	if err != nil || serverRecordType != V6RecordData || string(plaintext) != "server payload" {
+		t.Fatalf("client open: type=%d payload=%q err=%v", serverRecordType, plaintext, err)
 	}
 
 	const closers = 8
