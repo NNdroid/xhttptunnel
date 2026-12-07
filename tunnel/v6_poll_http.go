@@ -60,6 +60,8 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	defer active.mu.RUnlock()
+	requestCtx, cancelRequest := active.requestContext(r.Context())
+	defer cancelRequest()
 	select {
 	case active.pollSlots <- struct{}{}:
 		defer func() { <-active.pollSlots }()
@@ -83,6 +85,15 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		len(body) > v6RecordHeaderSize+v6MaxRecordSize ||
 		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
 		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	if requestCtx.Err() != nil {
+		if r.Context().Err() != nil {
+			w.WriteHeader(http.StatusRequestTimeout)
+		} else {
+			w.WriteHeader(http.StatusGone)
+		}
 		return
 	}
 
@@ -129,12 +140,16 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		// do not attempt to append bytes to a closed bridge.
 		upAck = vConn.consumedUpSeq()
 	} else {
-		upAck, err = vConn.PutReadDataContextStrict(r.Context(), envelope.Seq, envelope.Payload)
+		upAck, err = vConn.PutReadDataContextStrict(requestCtx, envelope.Seq, envelope.Payload)
 		if err != nil {
 			if vConn.isClosed() {
 				upAck = vConn.consumedUpSeq()
-			} else if r.Context().Err() != nil {
-				w.WriteHeader(http.StatusRequestTimeout)
+			} else if requestCtx.Err() != nil {
+				if r.Context().Err() == nil {
+					w.WriteHeader(http.StatusGone)
+				} else {
+					w.WriteHeader(http.StatusRequestTimeout)
+				}
 				return
 			} else {
 				w.WriteHeader(http.StatusBadRequest)
@@ -147,9 +162,13 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	// A closed target must not leave its final Poll parked for the long-poll
 	// timeout; the response below will drain or retransmit pending downlink.
 	if !vConn.isClosed() && len(envelope.Payload) == 0 {
-		vConn.writeBuf.waitLongPoll(r.Context(), active.config.LongPollTimeout)
-		if r.Context().Err() != nil {
-			w.WriteHeader(http.StatusRequestTimeout)
+		vConn.writeBuf.waitLongPoll(requestCtx, active.config.LongPollTimeout)
+		if requestCtx.Err() != nil {
+			if r.Context().Err() == nil {
+				w.WriteHeader(http.StatusGone)
+			} else {
+				w.WriteHeader(http.StatusRequestTimeout)
+			}
 			return
 		}
 	}
