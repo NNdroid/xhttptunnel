@@ -327,10 +327,197 @@ jobs:
           if [ -z "$ref" ] || [ "$ref" = "$zero" ] || ! git cat-file -e "${ref}^{commit}" 2>/dev/null; then
             ref="HEAD~1"
           fi
-          if git cat-file -e "${ref}^{commit}" 2>/dev/null; then
-            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+          # A short-lived broken commit can be the immediate parent of a
+          # repaired commit. Do not let an unbuildable baseline turn the
+          # benchmark gate red before any benchmark comparison occurs. Walk
+          # back to the nearest ancestor whose Go packages compile.
+          candidate="$ref"
+          selected=""
+          for attempt in $(seq 1 12); do
+            if ! git cat-file -e "${candidate}^{commit}" 2>/dev/null; then
+              break
+            fi
+            if go test ./... -run '^
+
+      - name: Benchmark current HEAD
+        if: steps.base.outputs.ref != ''
+        run: go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 | tee new.txt
+
+      - name: Benchmark baseline
+        if: steps.base.outputs.ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add --detach ../bench-base "${{ steps.base.outputs.ref }}"
+          ( cd ../bench-base && go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 ) > base.txt
+
+      - name: Compare with benchstat
+        if: steps.base.outputs.ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run golang.org/x/perf/cmd/benchstat@latest base.txt new.txt | tee benchstat.txt
+          { echo '### Benchmark comparison (baseline → HEAD)'; echo '```'; cat benchstat.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on regression
+        if: steps.base.outputs.ref != ''
+        run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD"
+
+  profiling:
+    name: pprof / flamegraph profiles (h1/h2/h3 throughput)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Informational only: profile artifacts never gate the build, so a
+    # graphviz hiccup cannot redden CI.
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install graphviz (for pprof SVG rendering)
+        run: sudo apt-get update && sudo apt-get install -y graphviz
+
+      - name: Capture CPU, block and memory profiles per transport
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p profiles
+          # -benchtime generous enough to accumulate meaningful samples; block
+          # profiling rate is enabled automatically by -blockprofile. ThroughCDN
+          # is included because the CDN downlink (ack cadence / buffering) was
+          # the original throughput pain point, not just raw transport speed.
+          declare -A BENCHS=(
+            [h1]='BenchmarkXHTTPTunnel_TCP_h1$'
+            [h2]='BenchmarkXHTTPTunnel_TCP_h2$'
+            [h3]='BenchmarkXHTTPTunnel_TCP_h3$'
+            [cdn]='BenchmarkXHTTPTunnel_ThroughCDN_72KB$'
+          )
+          for label in h1 h2 h3 cdn; do
+            go test ./tunnel/ -run '^$' \
+              -bench "${BENCHS[$label]}" -benchmem \
+              -benchtime=3s -count=1 \
+              -cpuprofile "profiles/cpu-${label}.out" \
+              -blockprofile "profiles/block-${label}.out" \
+              -memprofile  "profiles/mem-${label}.out"
+          done
+
+      - name: Render SVG call graphs and summary tables
+        shell: bash
+        run: |
+          set -uo pipefail
+          {
+            echo '### Transport profiles — CPU top (flat)'
+            echo ''
+            for label in h1 h2 h3 cdn; do
+              echo "<details><summary>${label} (cpu)</summary>"
+              echo ''
+              echo '```'
+              go tool pprof -top -nodecount=12 "profiles/cpu-${label}.out" 2>/dev/null || true
+              echo '```'
+              echo ''
+              echo 'Block waits (where goroutines stall — flow control, reads, locks):'
+              echo ''
+              echo '```'
+              go tool pprof -top -nodecount=12 "profiles/block-${label}.out" 2>/dev/null || true
+              echo '```'
+              echo '</details>'
+              echo ''
+            done
+            echo 'Open any raw profile locally for an interactive flamegraph:'
+            echo '`go tool pprof -http=. profiles/cpu-h2.out`'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # SVG rendering is best-effort (needs graphviz); the raw .out files
+          # are always uploaded and are the canonical flamegraph source.
+          for label in h1 h2 h3 cdn; do
+            go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
+            go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
+            go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
+          done
+
+      - name: Upload profile artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: profiles-${{ github.sha }}
+          path: profiles/
+          if-no-files-found: warn
+          retention-days: 14
+
+  weak-network-benchmarks:
+    name: Weak-network benchmarks (delay / jitter / loss)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Informational only: weak-network conditions are inherently noisy
+    # (random jitter and loss), so results are never used to gate CI. The
+    # benchmarks are visible in the step summary and artifact for trend
+    # observation.
+    continue-on-error: true
+    env:
+      BENCH_REGEX: 'BenchmarkXHTTPTunnel_ThroughCDN_72KB_(Delay|Jitter|Loss).*$'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run weak-network benchmarks
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test ./tunnel/ -run '^$' \
+            -bench "$BENCH_REGEX" -benchmem \
+            -benchtime=3s -count=1 | tee weak-network.txt
+
+      - name: Write results to step summary
+        shell: bash
+        if: always()
+        run: |
+          {
+            echo '### Weak-network benchmarks (informational)'
+            echo ''
+            echo '> Not gated. Weak-network conditions are noisy; use these'
+            echo '> results to observe trends, not to detect regressions.'
+            echo ''
+            echo '```'
+            cat weak-network.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weak-network-${{ github.sha }}
+          path: weak-network.txt
+          if-no-files-found: warn
+          retention-days: 14
+ -count=1 >/dev/null 2>&1; then
+              selected="$candidate"
+              break
+            fi
+            parent="$(git rev-parse "${candidate}^" 2>/dev/null || true)"
+            if [ -z "$parent" ]; then
+              break
+            fi
+            candidate="$parent"
+            git checkout --quiet "$GITHUB_SHA"
+          done
+          if [ -n "$selected" ]; then
+            echo "ref=$selected" >> "$GITHUB_OUTPUT"
+            echo "Benchmark baseline: $selected (nearest buildable ancestor)." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "No reachable baseline (first commit / shallow clone); skipping gate." >> "$GITHUB_STEP_SUMMARY"
+            echo "No buildable ancestor found; skipping benchmark gate." >> "$GITHUB_STEP_SUMMARY"
             echo "ref=" >> "$GITHUB_OUTPUT"
           fi
 
