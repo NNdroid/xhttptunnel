@@ -59,7 +59,12 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	defer active.mu.RUnlock()
+	locked := true
+	defer func() {
+		if locked {
+			active.mu.RUnlock()
+		}
+	}()
 	requestCtx, cancelRequest := active.requestContext(r.Context())
 	defer cancelRequest()
 	select {
@@ -77,9 +82,11 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	// Do not buffer attacker-controlled request bodies until the session ID
-	// has resolved to a live authenticated session and both concurrency
-	// budgets have been acquired.
+	// The session and concurrency budgets are now reserved. Do not hold the
+	// lifetime read lock while consuming a potentially slow request body: an
+	// authenticated Close must be able to retire the session independently.
+	active.mu.RUnlock()
+	locked = false
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(v6RecordHeaderSize+v6MaxRecordSize)+1))
 	if err != nil || len(body) < v6RecordHeaderSize+v6RecordTagSize ||
 		len(body) > v6RecordHeaderSize+v6MaxRecordSize ||
@@ -88,7 +95,9 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	if requestCtx.Err() != nil {
+	active.mu.RLock()
+	locked = true
+	if active.closed || requestCtx.Err() != nil {
 		if r.Context().Err() != nil {
 			w.WriteHeader(http.StatusRequestTimeout)
 		} else {
