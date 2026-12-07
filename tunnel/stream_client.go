@@ -736,7 +736,8 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 		// from a genuine "cannot stream" verdict in the log.
 		return false, fmt.Errorf("%w (origin answered HTTP %d)", errStreamUnavailable, resp.StatusCode)
 	}
-	if resp.Header.Get("X-Stream-Frame-Auth") != streamFrameAuthAlgorithm {
+	frameAuthAlgorithm, authAlgoErr := streamFrameAuthAlgorithmFromHeader(resp.Header.Get(streamFrameAuthHeader))
+	if authAlgoErr != nil {
 		// Do not wait for a legacy origin's stream-ready timeout: no companion
 		// upload is started until this capability is confirmed.
 		_ = resp.Body.Close()
@@ -807,7 +808,7 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if err := a.streamUplinkWriter(roundCtx, virtualConn, pw, ackedByServer); err != nil {
+		if err := a.streamUplinkWriter(roundCtx, virtualConn, pw, ackedByServer, frameAuthAlgorithm); err != nil {
 			failRound(err)
 		}
 	}()
@@ -837,6 +838,9 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 			failRound(err)
 			return
 		}
+		// The response selected the MAC for this stream round. This header is
+		// a capability selector only; either accepted algorithm remains keyed.
+		upReq.Header.Set(streamFrameAuthHeader, frameAuthAlgorithm)
 		upResp, uerr := client.Do(upReq)
 		if uerr != nil {
 			failRound(uerr)
@@ -882,7 +886,7 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 		f   streamFrame
 		err error
 	}
-	downMAC, macErr := newStreamFrameMACState(a.frameKeys.serverToClient)
+	downMAC, macErr := newStreamFrameMACStateForAlgorithm(a.frameKeys.serverToClient, frameAuthAlgorithm)
 	if macErr != nil {
 		return false, macErr
 	}
@@ -1029,7 +1033,7 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 // streamUplinkWriter streams reliable-buffer chunks into the POST body pipe,
 // keeping the uplink ack (for the server's downlink buffer) flowing even when
 // the uplink itself is idle.
-func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *meekVirtualConn, pw *io.PipeWriter, ackedByServer *atomic.Uint64) error {
+func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *meekVirtualConn, pw *io.PipeWriter, ackedByServer *atomic.Uint64, frameAuthAlgorithm string) error {
 	// The dispatch cursor belongs to this HTTP round. On reconnect a fresh
 	// writer starts at the cumulative peer ACK and re-sends anything that was
 	// handed to the failed round but never acknowledged.
@@ -1037,7 +1041,7 @@ func (a streamDialArgs) streamUplinkWriter(ctx context.Context, virtualConn *mee
 	var lastAckSent uint64
 	lastSent := time.Now().Add(-streamUplinkKeepalive)
 	var sendScratch []byte
-	upMAC, macErr := newStreamFrameMACState(a.frameKeys.clientToServer)
+	upMAC, macErr := newStreamFrameMACStateForAlgorithm(a.frameKeys.clientToServer, frameAuthAlgorithm)
 	if macErr != nil {
 		return macErr
 	}
@@ -1151,6 +1155,9 @@ func applyStreamRequestHeaders(req *http.Request, cfg *DialConfig, targetAddr, n
 		req.Header.Set(namer.name(slotSessionID), sessionID)
 	}
 	req.Header.Set(namer.name(slotProto), strconv.Itoa(offeredProtoVersion))
+	// Advertise the faster keyed MAC while retaining HMAC-SHA256 fallback for
+	// older origins and intermediaries that do not understand this capability.
+	req.Header.Set(streamFrameAuthAlgorithmsHeader, streamFrameAuthAlgorithm+","+streamFrameLegacyAuthAlgorithm)
 	// The PSK itself never goes on the wire, so a captured request leaks
 	// nothing, and the per-request nonce makes replay a no-op.
 	//

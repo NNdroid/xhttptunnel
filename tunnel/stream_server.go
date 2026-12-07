@@ -220,7 +220,8 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 			return
 		}
 		frameKey = keys.serverToClient
-		frameMAC, err = newStreamFrameMACStateForProto(frameKey, cred.proto)
+		frameAlgorithm := selectStreamFrameAuthAlgorithm(r.Header.Get(streamFrameAuthAlgorithmsHeader))
+		frameMAC, err = newStreamFrameMACStateForAlgorithm(frameKey, frameAlgorithm)
 		if err != nil {
 			return
 		}
@@ -266,7 +267,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 	h.Set(namer.name(slotDownstreamAccepted), "1")
 	h.Set(namer.name(slotStreamUplinkSync), "1")
 	if frameAuth {
-		h.Set("X-Stream-Frame-Auth", streamFrameAuthAlgorithmForProto(cred.proto))
+		h.Set(streamFrameAuthHeader, selectStreamFrameAuthAlgorithm(r.Header.Get(streamFrameAuthAlgorithmsHeader)))
 	}
 	// Echo the pad-body capability the client announced. It means this side
 	// reads the transport-level pad, so padding belongs in the envelope rather
@@ -553,7 +554,12 @@ func serveStreamUplinkWithCred(w http.ResponseWriter, r *http.Request, st *serve
 			return
 		}
 		frameKey = keys.clientToServer
-		frameMAC, err = newStreamFrameMACStateForProto(frameKey, cred.proto)
+		algorithm, algoErr := streamFrameAuthAlgorithmFromHeader(r.Header.Get(streamFrameAuthHeader))
+		if algoErr != nil {
+			vConn.Close()
+			return
+		}
+		frameMAC, err = newStreamFrameMACStateForAlgorithm(frameKey, algorithm)
 		if err != nil {
 			vConn.Close()
 			return

@@ -168,10 +168,13 @@ func TestAuthenticatedStreamMACStateReuseAndLegacyProtocol(t *testing.T) {
 	if err != nil || string(legacyFrame.data) != "protocol-v4" {
 		t.Fatalf("legacy protocol-v4 frame rejected: frame=%q err=%v", legacyFrame.data, err)
 	}
-	if got := streamFrameAuthAlgorithmForProto(streamFrameAuthProtoVersion); got != streamFrameLegacyAuthAlgorithm {
-		t.Fatalf("protocol v4 algorithm = %q", got)
+	if got := selectStreamFrameAuthAlgorithm(streamFrameAuthAlgorithm + "," + streamFrameLegacyAuthAlgorithm); got != streamFrameAuthAlgorithm {
+		t.Fatalf("new client capability selection = %q", got)
 	}
-	if got := streamFrameAuthAlgorithmForProto(streamFrameBlake2sProtoVersion); got != streamFrameAuthAlgorithm {
-		t.Fatalf("protocol v5 algorithm = %q", got)
+	if got := selectStreamFrameAuthAlgorithm(""); got != streamFrameLegacyAuthAlgorithm {
+		t.Fatalf("legacy client capability selection = %q", got)
+	}
+	if _, err := streamFrameAuthAlgorithmFromHeader("unknown"); err == nil {
+		t.Fatal("unknown server-selected MAC algorithm accepted")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"strings"
 
 	"golang.org/x/crypto/blake2s"
 )
@@ -65,15 +66,34 @@ func deriveStreamFrameKeys(psk, sessionID, network, target string) (streamFrameK
 }
 
 const (
-	streamFrameAuthAlgorithm       = "blake2s-128-v1"
+	streamFrameAuthHeader = "X-Stream-Frame-Auth"
+	streamFrameAuthAlgorithmsHeader = "X-Stream-Frame-Auth-Algorithms"
+	streamFrameAuthAlgorithm = "blake2s-128-v1"
 	streamFrameLegacyAuthAlgorithm = "hmac-sha256-128-v1"
 )
 
-func streamFrameAuthAlgorithmForProto(proto int) string {
-	if proto >= streamFrameBlake2sProtoVersion {
-		return streamFrameAuthAlgorithm
+// selectStreamFrameAuthAlgorithm chooses the fastest mutually supported MAC.
+// An absent capability list is the protocol-v4 behavior: HMAC-SHA256.
+func selectStreamFrameAuthAlgorithm(offered string) string {
+	for _, algorithm := range strings.Split(offered, ",") {
+		if strings.TrimSpace(algorithm) == streamFrameAuthAlgorithm {
+			return streamFrameAuthAlgorithm
+		}
 	}
 	return streamFrameLegacyAuthAlgorithm
+}
+
+// streamFrameAuthAlgorithmFromHeader parses the algorithm selected by the
+// downlink response. Missing headers retain protocol-v4 HMAC interoperability.
+func streamFrameAuthAlgorithmFromHeader(algorithm string) (string, error) {
+	switch algorithm {
+	case "":
+		return streamFrameLegacyAuthAlgorithm, nil
+	case streamFrameAuthAlgorithm, streamFrameLegacyAuthAlgorithm:
+		return algorithm, nil
+	default:
+		return "", fmt.Errorf("unsupported Stream frame authentication algorithm %q", algorithm)
+	}
 }
 
 type streamFrameMACState struct {
@@ -101,11 +121,15 @@ func newLegacyStreamFrameMACState(key []byte) (*streamFrameMACState, error) {
 	return &streamFrameMACState{mac: hmac.New(sha256.New, key)}, nil
 }
 
-func newStreamFrameMACStateForProto(key []byte, proto int) (*streamFrameMACState, error) {
-	if proto >= streamFrameBlake2sProtoVersion {
+func newStreamFrameMACStateForAlgorithm(key []byte, algorithm string) (*streamFrameMACState, error) {
+	switch algorithm {
+	case streamFrameAuthAlgorithm:
 		return newStreamFrameMACState(key)
+	case streamFrameLegacyAuthAlgorithm:
+		return newLegacyStreamFrameMACState(key)
+	default:
+		return nil, fmt.Errorf("unsupported Stream frame authentication algorithm %q", algorithm)
 	}
-	return newLegacyStreamFrameMACState(key)
 }
 
 // sum reuses one keyed hash state per direction. Callers must not share a
