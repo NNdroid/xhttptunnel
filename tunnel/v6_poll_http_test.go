@@ -80,7 +80,7 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 		"",
 		nil,
 	)
-	_, err = clientSession.Poll(context.Background(), 0, 0, []byte("client bytes"))
+	_, err := clientSession.Poll(context.Background(), 0, 0, []byte("client bytes"))
 	if err != nil {
 		t.Fatalf("uplink Poll: %v", err)
 	}
