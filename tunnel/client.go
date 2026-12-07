@@ -2509,9 +2509,6 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		if _, err := decodePSK(cfg.PSK); err != nil {
 			return nil, err
 		}
-		if strings.EqualFold(strings.TrimSpace(cfg.StreamMode), "stream") {
-			return nil, fmt.Errorf("tunnel: protocol v6 currently supports Poll mode only")
-		}
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.StreamMode)) {
 	case "", "auto", "poll", "stream":
