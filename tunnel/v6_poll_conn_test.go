@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ type v6PollSessionStub struct {
 	closed     chan struct{}
 	responseMu sync.Mutex
 	responded  bool
+	downlink   []byte
 }
 
 func (s *v6PollSessionStub) Info() V6SessionInfo { return s.info }
@@ -30,7 +32,11 @@ func (s *v6PollSessionStub) Poll(ctx context.Context, seq, ack uint64, payload [
 		s.responded = true
 		s.responseMu.Unlock()
 		if first {
-			return V6PollEnvelope{Seq: 0, Ack: seq + uint64(len(payload)), Payload: []byte("pong")}, nil
+			downlink := s.downlink
+			if downlink == nil {
+				downlink = []byte("pong")
+			}
+			return V6PollEnvelope{Seq: 0, Ack: seq + uint64(len(payload)), Payload: append([]byte(nil), downlink...)}, nil
 		}
 	}
 	<-ctx.Done()
@@ -156,5 +162,60 @@ func TestDialXHTTPProtocolV6EndToEndTCP(t *testing.T) {
 	}
 	if string(got) != "v6-echo" {
 		t.Fatalf("echo = %q, want v6-echo", got)
+	}
+}
+
+
+// TestV6PollConnPreservesUDPDatagramFraming verifies that the raw v6 Poll
+// net.Conn transports the existing two-byte UDP length prefix and datagram
+// as an opaque byte stream in both directions.
+func TestV6PollConnPreservesUDPDatagramFraming(t *testing.T) {
+	const (
+		uplinkPayload   = "udp-uplink-datagram"
+		downlinkPayload = "udp-downlink-datagram"
+	)
+	var downlinkFrame bytes.Buffer
+	if err := WriteUDPFrame(&downlinkFrame, []byte(downlinkPayload)); err != nil {
+		t.Fatalf("encode downlink UDP frame: %v", err)
+	}
+	session := &v6PollSessionStub{
+		info: V6SessionInfo{
+			SessionID:       "v6-poll-udp-frame-test",
+			ChunkSizeBytes:  1024,
+			WindowSizeBytes: 1 << 20,
+			LongPollTimeout: 20 * time.Millisecond,
+		},
+		uplink:   make(chan []byte, 1),
+		closed:   make(chan struct{}),
+		downlink: append([]byte(nil), downlinkFrame.Bytes()...),
+	}
+	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+
+	if err := WriteUDPFrame(conn, []byte(uplinkPayload)); err != nil {
+		t.Fatalf("write UDP frame through v6 Poll conn: %v", err)
+	}
+	wantUplinkFrame := make([]byte, 2+len(uplinkPayload))
+	wantUplinkFrame[0] = 0
+	wantUplinkFrame[1] = byte(len(uplinkPayload))
+	copy(wantUplinkFrame[2:], uplinkPayload)
+	select {
+	case got := <-session.uplink:
+		if !bytes.Equal(got, wantUplinkFrame) {
+			t.Fatalf("uplink frame = %x, want %x", got, wantUplinkFrame)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for v6 UDP uplink frame")
+	}
+
+	gotDownlink := make([]byte, 64)
+	n, err := ReadUDPFrameInto(conn, gotDownlink)
+	if err != nil {
+		t.Fatalf("read UDP frame through v6 Poll conn: %v", err)
+	}
+	if string(gotDownlink[:n]) != downlinkPayload {
+		t.Fatalf("downlink UDP payload = %q, want %q", gotDownlink[:n], downlinkPayload)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close v6 UDP conn: %v", err)
 	}
 }
