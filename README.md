@@ -448,12 +448,20 @@ function:
 #### Noise/AEAD protocol v6
 
 Set `ProtocolVersion: 6` to route the ordinary `Client.DialContext` and
-`Client.DialUDP` APIs through the authenticated v6 Poll data plane. The PSK
+`Client.DialUDP` APIs through the authenticated Noise/AEAD data plane. The PSK
 must be 32 bytes from a cryptographically secure random generator, encoded as
 64 hexadecimal characters or canonical unpadded Base64URL. It is never sent
 on the wire. v6 is fail-closed: it does not fall back to the legacy HMAC or
-plaintext data paths. The authenticated Stream transport is not yet enabled;
-v6 currently accepts `StreamMode: "auto"` or `"poll"` only.
+plaintext data paths.
+
+`StreamMode: "auto"` and `"poll"` use the authenticated Poll transport.
+Explicit `StreamMode: "stream"` uses one persistent HTTP GET downlink and POST
+uplink, paired by AEAD-authenticated control records and protected by the same
+Noise session record layer. The two directions share the existing target
+connection and bounded sequence/ACK buffers. v6 Stream is deliberately
+one-shot: if either HTTP direction is interrupted, the session is retired and
+the application must establish a new Noise handshake; it never resumes or
+reuses a previous key/record sequence space.
 
 ```go
 c, err := tunnel.NewClient(tunnel.ClientConfig{
