@@ -302,6 +302,7 @@ func TestV6PollHTTPRetryAfterLostHTTPResponseDoesNotDuplicateUplink(t *testing.T
 		config:      config,
 		pollSlots:   make(chan struct{}, 1),
 	}
+	targetConnCh := make(chan *XHTTPConn, 1)
 	const basePath = "/tunnel"
 	pollPath := v6PollEndpointPath(basePath)
 	mux := http.NewServeMux()
@@ -311,7 +312,6 @@ func TestV6PollHTTPRetryAfterLostHTTPResponseDoesNotDuplicateUplink(t *testing.T
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	targetConnCh := make(chan *XHTTPConn, 1)
 	targetRead := make(chan error, 1)
 	checkDuplicate := make(chan struct{})
 	duplicateRead := make(chan error, 1)
