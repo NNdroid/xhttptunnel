@@ -547,8 +547,7 @@ func TestOverlappingStaleOOORangesMergeInSequenceOrder(t *testing.T) {
 		data string
 	}{
 		{seq: 8, data: "ABCD"},
-		{seq: 9, data: "abcdef"},
-		{seq: 10, data: "uvwxyz"},
+		{seq: 9, data: "abcdef"},		{seq: 10, data: "uvwxyz"},
 		{seq: 12, data: "QRSTUV"},
 	} {
 		if _, err := vc.PutReadDataContext(context.Background(), chunk.seq, []byte(chunk.data)); err != nil {
@@ -662,5 +661,57 @@ func TestConcurrentReaderReleasesBlockedOOOWriter(t *testing.T) {
 	if len(vc.oooBuf) != 0 || vc.oooBytes != 0 || vc.nextReadSeq != 16 {
 		t.Fatalf("final OOO state: entries=%d bytes=%d nextReadSeq=%d",
 			len(vc.oooBuf), vc.oooBytes, vc.nextReadSeq)
+	}
+}
+
+func TestCloseUnblocksBlockedOOOWriter(t *testing.T) {
+	vc := newMeekVirtualConn("ooo-close-unblocks-writer", nil, nil, nil)
+	defer vc.Close()
+
+	vc.readCond.L.Lock()
+	vc.maxReadBytes = 4
+	vc.maxOOOBytes = 4
+	vc.readCond.L.Unlock()
+
+	if _, err := vc.PutReadDataContext(context.Background(), 0, []byte("HEAD")); err != nil {
+		t.Fatalf("fill read buffer: %v", err)
+	}
+	if _, err := vc.PutReadDataContext(context.Background(), 8, []byte("TAIL")); err != nil {
+		t.Fatalf("fill OOO budget: %v", err)
+	}
+
+	writerResult := make(chan error, 1)
+	writerStarted := make(chan struct{})
+	go func() {
+		close(writerStarted)
+		_, err := vc.PutReadDataContext(context.Background(), 12, []byte("NEXT"))
+		writerResult <- err
+	}()
+	<-writerStarted
+
+	// The new range cannot be admitted while the OOO budget is full.
+	select {
+	case err := <-writerResult:
+		t.Fatalf("writer returned before close: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	if err := vc.Close(); err != nil {
+		t.Fatalf("close virtual connection: %v", err)
+	}
+	select {
+	case err := <-writerResult:
+		if err != io.ErrClosedPipe {
+			t.Fatalf("blocked writer error after close = %v, want %v", err, io.ErrClosedPipe)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("closing the connection did not wake the blocked OOO writer")
+	}
+
+	vc.readCond.L.Lock()
+	defer vc.readCond.L.Unlock()
+	if len(vc.oooBuf) != 0 || vc.oooBytes != 0 || vc.oooMinValid {
+		t.Fatalf("OOO state survived close: entries=%d bytes=%d minValid=%v",
+			len(vc.oooBuf), vc.oooBytes, vc.oooMinValid)
 	}
 }
