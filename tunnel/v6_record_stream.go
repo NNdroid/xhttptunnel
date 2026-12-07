@@ -22,6 +22,8 @@ type v6RecordStream struct {
 	readClosed  bool
 	writeClosed bool
 	closed      bool
+	closeOnce   sync.Once
+	closeErr    error
 }
 
 func newV6RecordStream(reader io.Reader, writer io.Writer, layer *v6RecordLayer) (*v6RecordStream, error) {
@@ -134,17 +136,21 @@ func (s *v6RecordStream) Close() error {
 	if s == nil {
 		return nil
 	}
-	writeErr := s.CloseWrite()
-	s.stateMu.Lock()
-	s.closed = true
-	s.stateMu.Unlock()
+	s.closeOnce.Do(func() {
+		writeErr := s.CloseWrite()
+		s.stateMu.Lock()
+		s.closed = true
+		s.stateMu.Unlock()
 
-	var readErr error
-	if closer, ok := s.reader.(io.Closer); ok {
-		readErr = closer.Close()
-	}
-	if writeErr != nil {
-		return writeErr
-	}
-	return readErr
+		var readErr error
+		if closer, ok := s.reader.(io.Closer); ok {
+			readErr = closer.Close()
+		}
+		if writeErr != nil {
+			s.closeErr = writeErr
+		} else {
+			s.closeErr = readErr
+		}
+	})
+	return s.closeErr
 }
