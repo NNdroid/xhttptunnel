@@ -3,6 +3,7 @@ package tunnel
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -332,7 +333,11 @@ func bannerTarget(t *testing.T) net.Listener {
 // It also pins the downgrade escalation: one failed negotiation keeps the
 // verdict open, the second records poll, and the third dial skips the probe
 // entirely.
-func TestStreamFallbackDoesNotLoseFirstDownlinkBytes(t *testing.T) {
+// TestStreamProtocolMismatchDoesNotFallbackToPoll proves that a peer or
+// intermediary which strips the mandatory v5 Stream response capability is
+// rejected. A protocol mismatch is not a transport-path verdict and must not
+// silently downgrade to unauthenticated polling.
+func TestStreamProtocolMismatchDoesNotFallbackToPoll(t *testing.T) {
 	resetStreamVerdicts()
 	defer resetStreamVerdicts()
 
@@ -350,49 +355,20 @@ func TestStreamFallbackDoesNotLoseFirstDownlinkBytes(t *testing.T) {
 	originURL, _ := url.Parse("http://" + origin.Addr().String())
 	front, probed := stripDownstreamProxy(t, originURL, "pw")
 	serverURL, _ := url.Parse(front.URL + "/stream")
-
 	cfg := &DialConfig{Password: "pw", Path: "/stream", ALPN: "h1"}
-	// The client dials the proxy, so the endpoint key carries the proxy's address.
 	key := cfg.streamModeKey("http/1.1", serverURL.Host)
 
-	dialAndRead := func(nth int) {
-		t.Helper()
-		dialCfg := &DialConfig{Password: "pw", Path: "/stream", ALPN: "h1"}
-		conn, err := DialXHTTP(ctx, serverURL, dialCfg, target.Addr().String(), "tcp")
-		if err != nil {
-			t.Fatalf("dial %d: %v", nth, err)
+	for nth := 1; nth <= 2; nth++ {
+		_, err := DialXHTTP(ctx, serverURL, cfg, target.Addr().String(), "tcp")
+		if !errors.Is(err, errStreamProtocolMismatch) {
+			t.Fatalf("dial %d error = %v, want incompatible Stream protocol", nth, err)
 		}
-		defer conn.Close()
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		got := make([]byte, 20)
-		if _, err := io.ReadFull(conn, got); err != nil {
-			t.Fatalf("dial %d: the first downlink bytes were lost by the probe: %v", nth, err)
+		if mode, failures := streamVerdict(key); mode != "" || failures != 0 {
+			t.Fatalf("protocol mismatch changed path verdict: mode=%q failures=%d", mode, failures)
 		}
-		if !bytes.HasPrefix(got, []byte("SSH-2.0-")) {
-			t.Fatalf("dial %d: first bytes = %q", nth, got)
+		if got := atomic.LoadInt32(probed); got != int32(nth) {
+			t.Fatalf("probe requests = %d after dial %d, want %d (no cached poll downgrade)", got, nth, nth)
 		}
-	}
-
-	dialAndRead(1)
-	if mode, failures := streamVerdict(key); mode != "" || failures != 1 {
-		t.Fatalf("after the first failed negotiation: mode=%q failures=%d, want \"\"/1 (one sample must not downgrade)", mode, failures)
-	}
-	if got := atomic.LoadInt32(probed); got != 1 {
-		t.Fatalf("probe GETs = %d, want 1", got)
-	}
-
-	dialAndRead(2)
-	if mode, _ := streamVerdict(key); mode != "poll" {
-		t.Fatalf("after the second failed negotiation: mode=%q, want poll", mode)
-	}
-	if got := atomic.LoadInt32(probed); got != 2 {
-		t.Fatalf("probe GETs = %d, want 2", got)
-	}
-
-	// The cached verdict now short-circuits the negotiation: no probe at all.
-	dialAndRead(3)
-	if got := atomic.LoadInt32(probed); got != 2 {
-		t.Fatalf("probe GETs = %d after the cached verdict, want 2", got)
 	}
 }
 
