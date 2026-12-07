@@ -451,15 +451,10 @@ func checkConfig(cfg *FileConfig, explicitPSK bool) *configCheck {
 	if cfg.ChunkSizeKB != 0 && (cfg.ChunkSizeKB < 16 || cfg.ChunkSizeKB > 900) {
 		c.fail("chunk_size_kb %d must be 0 or 16-900; the engine clamps to that range, so raising the ceiling means raising it on BOTH ends", cfg.ChunkSizeKB)
 	}
-	if cfg.MaxConcurrentPollRequests != 0 && cfg.MaxPollWorkers != 0 &&
-		cfg.MaxConcurrentPollRequests != cfg.MaxPollWorkers {
-		c.fail("max_concurrent_poll_requests and deprecated max_poll_workers disagree")
+	if err := tunnel.ValidatePollWorkers(cfg.MaxPollWorkers); err != nil {
+		c.fail("%s", err)
 	}
-	if cfg.MaxConcurrentPollRequests != 0 {
-		if err := tunnel.ValidateConcurrentPollRequests(cfg.MaxConcurrentPollRequests); err != nil {
-			c.fail("%s", err)
-		}
-	} else if err := tunnel.ValidatePollWorkers(cfg.MaxPollWorkers); err != nil {
+	if err := tunnel.ValidateConcurrentPollRequests(cfg.MaxConcurrentPollRequests); err != nil {
 		c.fail("%s", err)
 	}
 	if err := tunnel.ValidatePadding(cfg.Padding); err != nil {
@@ -827,7 +822,7 @@ func clientFieldDocs() []stringDoc {
 		{"window_size_mb", "Reliable send window per session in MiB (0 = 8; explicit 1-64). Also sets this endpoint's in-order and out-of-order receive budgets to max(4 MiB, window/2). Matching the peer is not required for correctness, but similar values avoid asymmetric BDP limits."},
 		{"chunk_size_kb", "Caps the upstream payload carried by one poll request (clamped 16-900, default 256). Must match the server value; raise on BOTH ends together."},
 		{"max_concurrent_poll_requests", "Maximum concurrent v6 Poll HTTP requests per session (0 = default 8, 1 = serial, 1-32). The scheduler fills free request slots while the send buffer has data. Configure both client and server; the negotiated value is the lower limit."},
-		{"max_poll_workers", "Deprecated client compatibility alias for max_concurrent_poll_requests; also used by legacy Poll mode. Do not set both."},
+		{"max_poll_workers", "Legacy Poll concurrency setting and deprecated v6 fallback. max_concurrent_poll_requests overrides it for v6 when nonzero."},
 		{"padding", paddingFieldDoc},
 		{"idle_timeout", "Drop a local connection after this many seconds without traffic (default 900). Idle SSH sessions need a keepalive below it."},
 		{"max_conns", "Maximum concurrent client connections allowed (0 = default 2000)"},

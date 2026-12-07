@@ -12,22 +12,15 @@ func TestV6ClientSessionOfferConcurrentPollRequests(t *testing.T) {
 		name string
 		cfg  DialConfig
 		want int
-		bad  bool
 	}{
 		{name: "default", want: maxPumpWorkers},
 		{name: "serial", cfg: DialConfig{MaxConcurrentPollRequests: 1}, want: 1},
 		{name: "parallel", cfg: DialConfig{MaxConcurrentPollRequests: 12}, want: 12},
 		{name: "legacy alias", cfg: DialConfig{MaxPollWorkers: 4}, want: 4},
-		{name: "conflicting aliases", cfg: DialConfig{MaxConcurrentPollRequests: 4, MaxPollWorkers: 8}, bad: true},
+		{name: "new setting overrides legacy fallback", cfg: DialConfig{MaxConcurrentPollRequests: 4, MaxPollWorkers: 8}, want: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			offer, err := v6ClientSessionOffer(&tc.cfg)
-			if tc.bad {
-				if err == nil {
-					t.Fatal("expected conflicting Poll concurrency aliases to fail")
-				}
-				return
-			}
 			if err != nil {
 				t.Fatalf("build v6 client offer: %v", err)
 			}

@@ -2282,7 +2282,8 @@ type DialConfig struct {
 	// session. 0 selects the default (8); explicit values are 1-32, and 1
 	// disables concurrency. The server must admit the negotiated value.
 	MaxConcurrentPollRequests int
-	// MaxPollWorkers is the deprecated compatibility alias. Do not set both.
+	// MaxPollWorkers is the legacy Poll concurrency setting and deprecated v6
+	// fallback. MaxConcurrentPollRequests overrides it for v6 when nonzero.
 	MaxPollWorkers int
 	// MaxIdleConnsPerHost overrides the shared HTTP/1.1 transport's idle
 	// keep-alive socket pool per endpoint. 0 selects the default (512).
@@ -2522,15 +2523,10 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if err := cfg.Brutal.Validate("client"); err != nil {
 		return nil, err
 	}
-	if cfg.MaxConcurrentPollRequests != 0 && cfg.MaxPollWorkers != 0 &&
-		cfg.MaxConcurrentPollRequests != cfg.MaxPollWorkers {
-		return nil, fmt.Errorf("tunnel: MaxConcurrentPollRequests and deprecated MaxPollWorkers disagree")
+	if err := ValidatePollWorkers(cfg.MaxPollWorkers); err != nil {
+		return nil, err
 	}
-	if cfg.MaxConcurrentPollRequests != 0 {
-		if err := ValidateConcurrentPollRequests(cfg.MaxConcurrentPollRequests); err != nil {
-			return nil, err
-		}
-	} else if err := ValidatePollWorkers(cfg.MaxPollWorkers); err != nil {
+	if err := ValidateConcurrentPollRequests(cfg.MaxConcurrentPollRequests); err != nil {
 		return nil, err
 	}
 	if err := installDeclaredPadding("client", cfg.Padding); err != nil {

@@ -19,15 +19,12 @@ func ValidateConcurrentPollRequests(n int) error {
 }
 
 func resolveV6PollConcurrency(requested, legacy int) (int, error) {
-	if requested != 0 && legacy != 0 && requested != legacy {
-		return 0, fmt.Errorf("tunnel: MaxConcurrentPollRequests and deprecated MaxPollWorkers disagree")
+	if legacy != 0 {
+		if err := ValidatePollWorkers(legacy); err != nil {
+			return 0, err
+		}
 	}
 	if requested == 0 {
-		if legacy != 0 {
-			if err := ValidatePollWorkers(legacy); err != nil {
-				return 0, err
-			}
-		}
 		requested = legacy
 	}
 	if err := ValidateConcurrentPollRequests(requested); err != nil {
