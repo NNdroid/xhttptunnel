@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1112,12 +1113,31 @@ func (c *meekVirtualConn) notifyReceive() {
 // minimum on the way out, so the next call is O(1) instead of another scan.
 // Caller must hold readCond.L.
 func (c *meekVirtualConn) reapStaleOOO() {
-	min, valid := uint64(0), false
-	for seq, data := range c.oooBuf {
+	// Process stale ranges in sequence order. Map iteration is deliberately
+	// randomized by Go; allowing it to choose the winner of overlapping bytes
+	// makes the reconstructed stream nondeterministic.
+	keys := make([]uint64, 0, len(c.oooBuf))
+	for seq := range c.oooBuf {
+		keys = append(keys, seq)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+
+	// An entry already keyed at the cursor starts later than every stale
+	// range. Merge it last so earlier sequence ranges retain precedence over
+	// their overlap while later ranges can still extend the uncovered tail.
+	cursorData := c.oooBuf[c.nextReadSeq]
+	if cursorData != nil {
+		delete(c.oooBuf, c.nextReadSeq)
+		c.oooBytes -= len(cursorData)
+	}
+
+	var merged []byte
+	for _, seq := range keys {
 		if seq >= c.nextReadSeq {
-			if !valid || seq < min {
-				min, valid = seq, true
-			}
+			continue
+		}
+		data := c.oooBuf[seq]
+		if data == nil {
 			continue
 		}
 		delete(c.oooBuf, seq)
@@ -1127,20 +1147,24 @@ func (c *meekVirtualConn) reapStaleOOO() {
 			continue
 		}
 		suffix := data[int(c.nextReadSeq-seq):]
-		if existing, ok := c.oooBuf[c.nextReadSeq]; ok {
-			if len(existing) >= len(suffix) {
-				// The suffix adds nothing; keep the longer cached copy.
-				if !valid || c.nextReadSeq < min {
-					min, valid = c.nextReadSeq, true
-				}
-				continue
-			}
-			c.oooBytes -= len(existing)
+		if len(suffix) > len(merged) {
+			merged = append(merged, suffix[len(merged):]...)
 		}
-		c.oooBuf[c.nextReadSeq] = suffix
-		c.oooBytes += len(suffix)
-		if !valid || c.nextReadSeq < min {
-			min, valid = c.nextReadSeq, true
+	}
+	if len(cursorData) > len(merged) {
+		merged = append(merged, cursorData[len(merged):]...)
+	}
+	if len(merged) > 0 {
+		c.oooBuf[c.nextReadSeq] = merged
+		c.oooBytes += len(merged)
+	}
+
+	// Refresh the cached minimum after re-keying. This is the only full scan
+	// on the stale-entry path; the steady-state drain remains O(1).
+	min, valid := uint64(0), false
+	for seq := range c.oooBuf {
+		if !valid || seq < min {
+			min, valid = seq, true
 		}
 	}
 	c.oooMinSeq = min
