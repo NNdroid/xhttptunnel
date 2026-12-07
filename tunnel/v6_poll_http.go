@@ -118,6 +118,14 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	}
 	active.bridgeMu.Unlock()
 
+	// A target may close between Polls. Once its bridge is closed, do not
+	// pass another uplink payload into the dead receive buffer; return an
+	// authenticated EOF record instead of an unauthenticated HTTP status.
+	if vConn.isClosed() {
+		st.writeV6PollCloseRecord(w, active)
+		return
+	}
+
 	if !vConn.writeBuf.validAck(envelope.Ack) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -125,7 +133,11 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	vConn.noteDownPeerAck(envelope.Ack)
 	upAck, err := vConn.PutReadDataContext(r.Context(), envelope.Seq, envelope.Payload)
 	if err != nil {
-		w.WriteHeader(http.StatusRequestTimeout)
+		if vConn.isClosed() {
+			st.writeV6PollCloseRecord(w, active)
+		} else {
+			w.WriteHeader(http.StatusRequestTimeout)
+		}
 		return
 	}
 
@@ -189,4 +201,18 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Access-Control-Allow-Origin", st.corsAllowOrigin())
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(responseRecord)
+}
+
+func (st *serverState) writeV6PollCloseRecord(w http.ResponseWriter, active *activeV6Session) {
+	record, err := active.recordLayer.Seal(v6RecordTypeClose, nil)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	active.lastActive.Store(time.Now().Unix())
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.Itoa(len(record)))
+	w.Header().Set("Access-Control-Allow-Origin", st.corsAllowOrigin())
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(record)
 }
