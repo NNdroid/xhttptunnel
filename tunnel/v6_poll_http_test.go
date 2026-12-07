@@ -199,3 +199,49 @@ func TestV6PollHTTPDoesNotReadBodyForUnknownSession(t *testing.T) {
 		t.Fatal("request body was read before resolving an active authenticated session")
 	}
 }
+
+func TestV6PollHTTPReturnsAuthenticatedCloseForClosedBridge(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	sessionID := [16]byte{0x61, 0x62, 0x63}
+	id := hex.EncodeToString(sessionID[:])
+	state := newServerState(8)
+	config := negotiatedSessionConfig{
+		ProtocolVersion: 6,
+		ChunkSizeBytes:  1024,
+		WindowSizeBytes: 1 << 20,
+		MaxPollWorkers:  1,
+		LongPollTimeout: 25 * time.Millisecond,
+		Mode:            "poll",
+	}
+	vConn := newMeekVirtualConn(id, stringAddr("local"), stringAddr("peer"), nil)
+	active := &activeV6Session{
+		recordLayer: serverLayer,
+		target:      "example.test:443",
+		network:     "tcp",
+		remoteIP:    "198.51.100.77",
+		config:      config,
+		pollSlots:   make(chan struct{}, 1),
+		vConn:       vConn,
+	}
+	state.activeV6Sessions[id] = active
+	if err := vConn.Close(); err != nil {
+		t.Fatalf("close target bridge: %v", err)
+	}
+	const endpoint = "/tunnel/.well-known/v6/poll"
+	mux := http.NewServeMux()
+	mux.HandleFunc(endpoint, func(w http.ResponseWriter, r *http.Request) {
+		state.handleV6PollHTTP(w, r, endpoint, &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client := newV6ClientSession(clientLayer, config, sessionID, "example.test:443", "tcp", server.Client(), server.URL, "/tunnel", "", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	result, err := client.Poll(ctx, 0, 0, nil)
+	if err != nil {
+		t.Fatalf("Poll closed bridge: %v", err)
+	}
+	if !result.Closed {
+		t.Fatalf("Poll result = %+v, want authenticated Closed=true", result)
+	}
+}
