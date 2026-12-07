@@ -555,10 +555,12 @@ func (st *serverState) handleV6CloseHTTP(w http.ResponseWriter, r *http.Request,
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	// Wake parked Poll handlers before waiting for active.mu. They hold its
-	// read lock for the request lifetime, and otherwise a long-poll could
-	// delay authenticated Close until the full long-poll timeout expires.
-	active.cancelRequests()
+	// Claim the terminal transition and wake parked Poll handlers before
+	// waiting for active.mu. This also serializes Close against idle reaping.
+	if !active.beginClosing() {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
 	active.mu.Lock()
 	if active.closed {
 		active.mu.Unlock()
