@@ -3,14 +3,14 @@ package tunnel
 import (
 	"bytes"
 	"context"
-	"errors"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"testing"
-	"sync/atomic"
 	"strings"
+	"sync/atomic"
+	"testing"
 	"time"
 )
 
@@ -259,7 +259,6 @@ func TestV6PollHTTPReturnsAuthenticatedCloseForClosedBridge(t *testing.T) {
 		t.Fatalf("second Poll result = %+v, want authenticated Closed=true after final ACK", result)
 	}
 }
-
 
 // v6DropPollResponseTransport lets the real server process a Poll, then
 // simulates the network losing its HTTP response before the client receives it.
