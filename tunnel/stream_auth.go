@@ -84,16 +84,23 @@ func selectStreamFrameAuthAlgorithm(offered string) string {
 }
 
 // streamFrameAuthAlgorithmFromHeader parses the algorithm selected by the
-// downlink response. Missing headers retain protocol-v4 HMAC interoperability.
+// downlink response. A missing header is not authenticated Stream support.
 func streamFrameAuthAlgorithmFromHeader(algorithm string) (string, error) {
 	switch algorithm {
-	case "":
-		return streamFrameLegacyAuthAlgorithm, nil
 	case streamFrameAuthAlgorithm, streamFrameLegacyAuthAlgorithm:
 		return algorithm, nil
 	default:
-		return "", fmt.Errorf("unsupported Stream frame authentication algorithm %q", algorithm)
+		return "", fmt.Errorf("unsupported or missing Stream frame authentication algorithm %q", algorithm)
 	}
+}
+
+// streamFrameAuthAlgorithmForUpload preserves protocol-v4 clients, which do
+// not send an algorithm selector on their uplink request.
+func streamFrameAuthAlgorithmForUpload(algorithm string) (string, error) {
+	if algorithm == "" {
+		return streamFrameLegacyAuthAlgorithm, nil
+	}
+	return streamFrameAuthAlgorithmFromHeader(algorithm)
 }
 
 type streamFrameMACState struct {
