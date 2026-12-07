@@ -55,16 +55,20 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	// This test substitutes a deterministic in-memory target endpoint.
 	targetDone := make(chan struct{})
 	defer close(targetDone)
+	targetRead := make(chan error, 1)
+	targetWrite := make(chan error, 1)
 	go func() {
 		conn := <-listener.connCh
 		request := make([]byte, len("client bytes"))
-		if _, err := io.ReadFull(conn, request); err != nil {
-			return
+		_, readErr := io.ReadFull(conn, request)
+		if readErr == nil && !bytes.Equal(request, []byte("client bytes")) {
+			readErr = io.ErrUnexpectedEOF
 		}
-		if !bytes.Equal(request, []byte("client bytes")) {
-			return
+		targetRead <- readErr
+		if readErr == nil {
+			_, readErr = conn.Write([]byte("server bytes"))
 		}
-		_, _ = conn.Write([]byte("server bytes"))
+		targetWrite <- readErr
 		<-targetDone
 		_ = conn.Close()
 	}()
@@ -86,6 +90,22 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	_, err := clientSession.Poll(pollCtx, 0, 0, []byte("client bytes"))
 	if err != nil {
 		t.Fatalf("uplink Poll: %v", err)
+	}
+	select {
+	case err := <-targetRead:
+		if err != nil {
+			t.Fatalf("target bridge read uplink: %v", err)
+		}
+	case <-pollCtx.Done():
+		t.Fatalf("target bridge did not receive uplink: %v", pollCtx.Err())
+	}
+	select {
+	case err := <-targetWrite:
+		if err != nil {
+			t.Fatalf("target bridge write downlink: %v", err)
+		}
+	case <-pollCtx.Done():
+		t.Fatalf("target bridge did not write downlink: %v", pollCtx.Err())
 	}
 	var second V6PollEnvelope
 	var downAck uint64
