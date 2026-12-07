@@ -74,6 +74,11 @@ type v6ConcurrentPollResult struct {
 	err    error
 }
 
+type v6ConcurrentPollDownlinkResult struct {
+	bytes int
+	err   error
+}
+
 // runV6ConcurrentPollPump keeps a bounded set of authenticated Poll requests
 // in flight. The scheduler alone allocates byte ranges; workers only execute
 // immutable jobs. HTTP completion order therefore cannot change uplink
@@ -112,8 +117,14 @@ func runV6ConcurrentPollPump(
 	}
 
 	results := make(chan v6ConcurrentPollResult, workers)
-	downlinkDone := make(chan error, workers*4)
+	downlinkDone := make(chan v6ConcurrentPollDownlinkResult, workers*4)
 	downlinkPending := 0
+	downlinkPendingBytes := 0
+	if lg != nil {
+		lg.Debug("v6 concurrent Poll scheduler started",
+			zap.Int("max_concurrent_requests", workers),
+			zap.Int("max_in_flight_bytes", maxInFlightBytes))
+	}
 	inFlight := make(map[*v6ConcurrentPollJob]struct{}, workers)
 	retries := make([]*v6ConcurrentPollJob, 0, workers)
 	var idle *v6ConcurrentPollJob
@@ -180,7 +191,7 @@ func runV6ConcurrentPollPump(
 				continue
 			}
 
-			if !vc.closePending() && downlinkPending < workers {
+			if !vc.closePending() && (vc.maxOOOBytes <= 0 || downlinkPendingBytes < vc.maxOOOBytes) {
 				if dispatchSeq < acked {
 					dispatchSeq = acked
 				}
@@ -211,7 +222,7 @@ func runV6ConcurrentPollPump(
 			// Keep one long poll parked only when no data-bearing request is
 			// currently active. A new write cancels it and immediately fills
 			// the freed slot with data.
-			if len(inFlight) == 0 && idle == nil && len(retries) == 0 && downlinkPending < workers {
+			if len(inFlight) == 0 && idle == nil && len(retries) == 0 && (vc.maxOOOBytes <= 0 || downlinkPendingBytes < vc.maxOOOBytes) {
 				if vc.closePending() && vc.writeBuf.Len() == 0 {
 					if downlinkPending == 0 {
 						return
@@ -244,8 +255,14 @@ func runV6ConcurrentPollPump(
 			timerC = timer.C
 		}
 
+		stopTimer := func() {
+			if timer != nil {
+				timer.Stop()
+			}
+		}
 		select {
 		case completed := <-results:
+			stopTimer()
 			job := completed.job
 			delete(inFlight, job)
 			if idle == job {
@@ -300,10 +317,12 @@ func runV6ConcurrentPollPump(
 				seq := completed.result.Seq
 				payload := completed.result.Payload
 				downlinkPending++
+				downlinkPendingBytes += len(payload)
+				payloadBytes := len(payload)
 				go func() {
 					_, err := vc.PutReadDataContext(ctx, seq, payload)
 					select {
-					case downlinkDone <- err:
+					case downlinkDone <- v6ConcurrentPollDownlinkResult{bytes: payloadBytes, err: err}:
 					case <-ctx.Done():
 					}
 				}()
@@ -313,24 +332,29 @@ func runV6ConcurrentPollPump(
 			}
 			vc.updateActive()
 
-		case err := <-downlinkDone:
+		case completed := <-downlinkDone:
+			stopTimer()
 			downlinkPending--
-			if err != nil {
+			downlinkPendingBytes -= completed.bytes
+			if downlinkPendingBytes < 0 {
+				downlinkPendingBytes = 0
+			}
+			if completed.err != nil {
 				if ctx.Err() != nil || vc.isClosed() {
 					return
 				}
-				vc.setCloseErr(fmt.Errorf("tunnel: accept v6 downlink: %w", err))
+				vc.setCloseErr(fmt.Errorf("tunnel: accept v6 downlink: %w", completed.err))
 				return
 			}
 		case <-vc.writeBuf.changed:
+			stopTimer()
 			if idle != nil {
 				idle.cancel()
 			}
 		case <-timerC:
+			stopTimer()
 		case <-ctx.Done():
-			if timer != nil {
-				timer.Stop()
-			}
+			stopTimer()
 			return
 		}
 		if timer != nil {
