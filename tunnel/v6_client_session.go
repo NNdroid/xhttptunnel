@@ -149,6 +149,29 @@ func (s *V6Session) SealRecord(recordType V6RecordType, plaintext []byte) ([]byt
 	return s.recordLayer.Seal(byte(recordType), plaintext)
 }
 
+// SealPoll encodes the byte-stream sequence/ack envelope and protects it
+// as a v6 Data record. Record-layer sequence allocation remains independent.
+func (s *V6Session) SealPoll(seq, ack uint64, payload []byte) ([]byte, error) {
+	inner, err := marshalV6PollEnvelope(V6PollEnvelope{Seq: seq, Ack: ack, Payload: payload})
+	if err != nil {
+		return nil, err
+	}
+	return s.SealRecord(V6RecordData, inner)
+}
+
+// OpenPoll authenticates a v6 Data record before decoding its canonical
+// sequence/ack envelope.
+func (s *V6Session) OpenPoll(record []byte) (V6PollEnvelope, error) {
+	recordType, plaintext, err := s.OpenRecord(record)
+	if err != nil {
+		return V6PollEnvelope{}, err
+	}
+	if recordType != V6RecordData {
+		return V6PollEnvelope{}, errV6RecordType
+	}
+	return unmarshalV6PollEnvelope(plaintext)
+}
+
 // OpenRecord authenticates a complete peer record before returning plaintext.
 func (s *V6Session) OpenRecord(record []byte) (V6RecordType, []byte, error) {
 	if s == nil {

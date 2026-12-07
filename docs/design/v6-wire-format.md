@@ -115,6 +115,23 @@ Use the Noise Split() directional transport states/keys. Each direction has an i
 
 Do not use byte-stream sequence/ack offsets as AEAD nonces. They may repeat for control records and are not a unique per-record counter.
 
+### 5A. Canonical Poll inner envelope
+
+A Poll request or response carries exactly one v6 Data record. After the record layer authenticates and decrypts it, the plaintext is this fixed envelope:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | magic `XVP6` |
+| 4 | 1 | envelope version = 1 |
+| 5 | 1 | flags = 0 (reserved) |
+| 6 | 2 | reserved = 0 |
+| 8 | 8 | byte-stream sequence offset, unsigned big-endian |
+| 16 | 8 | peer acknowledgement offset, unsigned big-endian |
+| 24 | 4 | payload length, unsigned big-endian |
+| 28 | variable | stream payload |
+
+The envelope must have the exact declared length. Reject unknown versions, nonzero flags/reserved bytes, truncated payloads, trailing bytes, and payloads larger than the AEAD record plaintext limit minus the 28-byte envelope header. Sequence and acknowledgement values are reliable-stream offsets only; they are not AEAD nonces. Target and network are taken exclusively from the authenticated active-session registry, never from Poll HTTP headers or the envelope.
+
 ## 6. Concurrency and bounded replay window
 
 HTTP/2 and HTTP/3 may deliver independent Poll requests and responses out of order. The record layer therefore cannot rely on the Noise library's implicit ordered `Encrypt`/`Decrypt` counter API across concurrent HTTP requests.
