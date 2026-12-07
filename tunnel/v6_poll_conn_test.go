@@ -272,9 +272,7 @@ func TestDialXHTTPProtocolV6EndToEndUDP(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	bridgeDone := make(chan struct{})
 	go func() {
-		defer close(bridgeDone)
 		var targetConn *XHTTPConn
 		select {
 		case targetConn = <-listener.connCh:
@@ -288,9 +286,7 @@ func TestDialXHTTPProtocolV6EndToEndUDP(t *testing.T) {
 		}
 		defer udpConn.Close()
 
-		uplinkDone := make(chan struct{})
 		go func() {
-			defer close(uplinkDone)
 			frame := make([]byte, maxUDPFrameSize)
 			for {
 				n, readErr := ReadUDPFrameInto(targetConn, frame)
@@ -346,9 +342,5 @@ func TestDialXHTTPProtocolV6EndToEndUDP(t *testing.T) {
 	}
 	if string(got[:n]) != payload {
 		t.Fatalf("UDP echo = %q, want %q", got[:n], payload)
-	}
-	select {
-	case <-bridgeDone:
-	case <-ctx.Done():
 	}
 }
