@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -150,5 +151,136 @@ func TestV6HandshakeLimiterBoundsPerSourceAndConcurrency(t *testing.T) {
 	}
 	for i := 0; i < acquired; i++ {
 		limiter.release()
+	}
+}
+
+
+func TestV6NoiseHandshakeHTTPClientConfirmsAndProtectsRecords(t *testing.T) {
+	psk := [pskSize]byte{0x51, 0x52, 0x53}
+	st := newServerState(8)
+	basePath := "/v6"
+	handshakePath := v6HandshakeEndpointPath(basePath)
+	confirmPath := v6ConfirmEndpointPath(basePath)
+	mux := http.NewServeMux()
+	mux.HandleFunc(handshakePath, func(w http.ResponseWriter, r *http.Request) {
+		st.handleV6HandshakeHTTP(w, r, handshakePath, encodePSK(psk))
+	})
+	mux.HandleFunc(confirmPath, func(w http.ResponseWriter, r *http.Request) {
+		st.handleV6ConfirmHTTP(w, r, confirmPath)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	clientLayer, negotiated, sessionID, err := performV6NoiseHandshakeHTTP(
+		context.Background(), server.Client(), server.URL, basePath,
+		encodePSK(psk), "example.com:443", "tcp", testV6ClientOffer(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if negotiated.ProtocolVersion != 6 {
+		t.Fatalf("negotiated protocol = %d, want 6", negotiated.ProtocolVersion)
+	}
+	id := hex.EncodeToString(sessionID[:])
+	st.sessionsMu.RLock()
+	active, ok := st.activeV6Sessions[id]
+	pendingCount := len(st.pendingV6Sessions)
+	legacyActiveCount := len(st.sessions)
+	st.sessionsMu.RUnlock()
+	if !ok || active == nil || active.recordLayer == nil || pendingCount != 0 || legacyActiveCount != 0 {
+		t.Fatalf("active=%v pending=%d legacy sessions=%d", ok, pendingCount, legacyActiveCount)
+	}
+
+	record, err := clientLayer.Seal(v6RecordTypeData, []byte("first application record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordType, plaintext, err := active.recordLayer.Open(record)
+	if err != nil || recordType != v6RecordTypeData || string(plaintext) != "first application record" {
+		t.Fatalf("server record open: type=%d payload=%q err=%v", recordType, plaintext, err)
+	}
+	reply, err := active.recordLayer.Seal(v6RecordTypeData, []byte("server response"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordType, plaintext, err = clientLayer.Open(reply)
+	if err != nil || recordType != v6RecordTypeData || string(plaintext) != "server response" {
+		t.Fatalf("client record open: type=%d payload=%q err=%v", recordType, plaintext, err)
+	}
+}
+
+func TestV6ConfirmRejectsAuthenticatedNonConfirmationRecord(t *testing.T) {
+	psk := [pskSize]byte{0x61, 0x62, 0x63}
+	st := newServerState(8)
+	basePath := "/v6"
+	handshakePath := v6HandshakeEndpointPath(basePath)
+	confirmPath := v6ConfirmEndpointPath(basePath)
+	mux := http.NewServeMux()
+	mux.HandleFunc(handshakePath, func(w http.ResponseWriter, r *http.Request) {
+		st.handleV6HandshakeHTTP(w, r, handshakePath, encodePSK(psk))
+	})
+	mux.HandleFunc(confirmPath, func(w http.ResponseWriter, r *http.Request) {
+		st.handleV6ConfirmHTTP(w, r, confirmPath)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	sessionID, err := generateV6SessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, clientState := makeV6HandshakeRequest(t, psk, basePath, sessionID, "example.com:443", "tcp")
+	handshakeURL, err := v6HandshakeURL(server.URL, handshakePath, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err = http.NewRequest(http.MethodPost, handshakeURL, request.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/octet-stream")
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := readV6HandshakeResponse(response, http.StatusOK, v6NoiseMaxMessage, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, states, err := readV6NoiseHandshakeMessage(clientState, answer, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientLayer, err := newV6RecordLayer(states.Send, states.Receive, sessionID, v6DirectionClientToServer, v6DirectionServerToClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongFirstRecord, err := clientLayer.Seal(v6RecordTypeData, []byte("not a key confirmation"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmURL, err := v6HandshakeURL(server.URL, confirmPath, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmRequest, err := http.NewRequest(http.MethodPost, confirmURL, bytes.NewReader(wrongFirstRecord))
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmRequest.Header.Set("Content-Type", "application/octet-stream")
+	confirmResponse, err := server.Client().Do(confirmRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = confirmResponse.Body.Close()
+	if confirmResponse.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong first record status = %d, want 401", confirmResponse.StatusCode)
+	}
+	st.sessionsMu.RLock()
+	pendingCount := len(st.pendingV6Sessions)
+	activeCount := len(st.activeV6Sessions)
+	st.sessionsMu.RUnlock()
+	if pendingCount != 0 || activeCount != 0 {
+		t.Fatalf("wrong first record left pending=%d active=%d", pendingCount, activeCount)
 	}
 }

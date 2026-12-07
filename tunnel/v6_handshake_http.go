@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"bytes"
 	"encoding/hex"
 	"io"
 	"mime"
@@ -8,10 +9,13 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
+	v6KeyConfirmPayload         = "xhttptunnel/v6/key-confirm"
+	v6ConfirmMaxRecordBytes     = v6RecordHeaderSize + v6RecordTagSize + len(v6KeyConfirmPayload)
 	v6HandshakePendingTTL      = 10 * time.Second
 	v6HandshakeRateWindow      = time.Second
 	v6HandshakeRateLimit       = 8
@@ -27,6 +31,15 @@ type pendingV6Session struct {
 	remoteIP    string
 	config      negotiatedSessionConfig
 	expiresAt   time.Time
+}
+
+type activeV6Session struct {
+	recordLayer *v6RecordLayer
+	target      string
+	network     string
+	remoteIP    string
+	config      negotiatedSessionConfig
+	lastActive  atomic.Int64
 }
 
 type v6HandshakeRateBucket struct {
@@ -98,6 +111,10 @@ func v6HandshakeEndpointPath(basePath string) string {
 	return strings.TrimRight(basePath, "/") + "/.well-known/v6/handshake"
 }
 
+func v6ConfirmEndpointPath(basePath string) string {
+	return strings.TrimRight(basePath, "/") + "/.well-known/v6/confirm"
+}
+
 func decodeV6SessionID(value string) ([16]byte, error) {
 	var sessionID [16]byte
 	if len(value) != 32 || strings.ToLower(value) != value {
@@ -108,7 +125,7 @@ func decodeV6SessionID(value string) ([16]byte, error) {
 		return sessionID, errV6HandshakePayload
 	}
 	copy(sessionID[:], decoded)
-	if hex.EncodeToString(sessionID[:]) != value {
+	if sessionID == ([16]byte{}) || hex.EncodeToString(sessionID[:]) != value {
 		return [16]byte{}, errV6HandshakePayload
 	}
 	return sessionID, nil
@@ -137,7 +154,7 @@ func (st *serverState) rememberPendingV6Session(sessionID string, pending pendin
 	if limit < 1 {
 		limit = 1
 	}
-	if len(st.pendingV6Sessions) >= limit {
+	if len(st.sessions)+len(st.activeV6Sessions)+len(st.pendingV6Sessions) >= limit {
 		return false
 	}
 	perIPLimit := st.maxPerIP
@@ -146,6 +163,11 @@ func (st *serverState) rememberPendingV6Session(sessionID string, pending pendin
 	}
 	if pending.remoteIP != "" {
 		count := st.perIP[pending.remoteIP]
+		for _, existing := range st.activeV6Sessions {
+			if existing.remoteIP == pending.remoteIP {
+				count++
+			}
+		}
 		for _, existing := range st.pendingV6Sessions {
 			if existing.remoteIP == pending.remoteIP {
 				count++
@@ -163,7 +185,7 @@ func (st *serverState) rememberPendingV6Session(sessionID string, pending pendin
 func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Request, endpointPath, token string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.Method != http.MethodPost || r.URL.Path != endpointPath {
+	if r.Method != http.MethodPost || r.URL.Path != endpointPath || r.URL.RawPath != "" {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -177,7 +199,7 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 {
+	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 || query.Encode() != r.URL.RawQuery {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -271,4 +293,106 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(message2)
+}
+
+
+// handleV6ConfirmHTTP accepts exactly one authenticated client key-confirmation
+// record. Only after its AEAD tag, record type, and fixed confirmation payload
+// validate does the server promote the pending context into the active v6 map.
+func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Request, endpointPath string) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.Method != http.MethodPost || r.URL.Path != endpointPath || r.URL.RawPath != "" {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if r.ContentLength > v6ConfirmMaxRecordBytes || r.Header.Get("Content-Encoding") != "" {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/octet-stream" || len(params) != 0 {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 || query.Encode() != r.URL.RawQuery {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	sessionID, err := decodeV6SessionID(query.Get(saltParam))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	id := hex.EncodeToString(sessionID[:])
+	source := ipOnly(st.getClientIP(r))
+	if st.v6HandshakeLimiter == nil || !st.v6HandshakeLimiter.acquire(source, time.Now()) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	defer st.v6HandshakeLimiter.release()
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, v6ConfirmMaxRecordBytes+1))
+	if err != nil || len(body) != v6ConfirmMaxRecordBytes ||
+		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	now := time.Now()
+	st.sessionsMu.RLock()
+	pending, ok := st.pendingV6Sessions[id]
+	st.sessionsMu.RUnlock()
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if !pending.expiresAt.After(now) {
+		st.sessionsMu.Lock()
+		delete(st.pendingV6Sessions, id)
+		st.sessionsMu.Unlock()
+		w.WriteHeader(http.StatusGone)
+		return
+	}
+	recordType, payload, err := pending.recordLayer.Open(body)
+	if err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if recordType != v6RecordTypeKeyConfirm || !bytes.Equal(payload, []byte(v6KeyConfirmPayload)) {
+		st.sessionsMu.Lock()
+		if current, exists := st.pendingV6Sessions[id]; exists && current.recordLayer == pending.recordLayer {
+			delete(st.pendingV6Sessions, id)
+		}
+		st.sessionsMu.Unlock()
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+
+	st.sessionsMu.Lock()
+	current, exists := st.pendingV6Sessions[id]
+	if !exists || current.recordLayer != pending.recordLayer || !current.expiresAt.After(time.Now()) {
+		st.sessionsMu.Unlock()
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	if _, exists := st.activeV6Sessions[id]; exists {
+		st.sessionsMu.Unlock()
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	delete(st.pendingV6Sessions, id)
+	active := &activeV6Session{
+		recordLayer: pending.recordLayer,
+		target:      pending.target,
+		network:     pending.network,
+		remoteIP:    pending.remoteIP,
+		config:      pending.config,
+	}
+	active.lastActive.Store(now.Unix())
+	st.activeV6Sessions[id] = active
+	st.sessionsMu.Unlock()
+
+	w.WriteHeader(http.StatusNoContent)
 }

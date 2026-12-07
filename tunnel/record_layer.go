@@ -32,6 +32,7 @@ const (
 	v6RecordTypeClose
 	v6RecordTypeKeepalive
 	v6RecordTypeControl
+	v6RecordTypeKeyConfirm
 )
 
 var (
@@ -79,7 +80,7 @@ func newV6RecordLayer(sendState, receiveState *noise.CipherState, sessionID [16]
 }
 
 func validV6RecordType(recordType byte) bool {
-	return recordType >= v6RecordTypeData && recordType <= v6RecordTypeControl
+	return recordType >= v6RecordTypeData && recordType <= v6RecordTypeKeyConfirm
 }
 
 func (r *v6RecordLayer) reserveSendSequence() (uint64, error) {

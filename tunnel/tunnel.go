@@ -348,6 +348,7 @@ type serverState struct {
 	// sessionsMu and bounded/expired on insertion.
 	pendingSessionConfigs map[string]pendingSessionConfig
 	pendingV6Sessions     map[string]pendingV6Session
+	activeV6Sessions      map[string]*activeV6Session
 	v6HandshakeLimiter    *v6HandshakeLimiter
 	maxSessions           int
 	// maxPerIP bounds sessions from one client address (0 = unlimited). The
@@ -466,6 +467,7 @@ func newServerState(maxSessions int) *serverState {
 		sessions:              make(map[string]*meekVirtualConn),
 		pendingSessionConfigs: make(map[string]pendingSessionConfig),
 		pendingV6Sessions:     make(map[string]pendingV6Session),
+		activeV6Sessions:      make(map[string]*activeV6Session),
 		v6HandshakeLimiter:    newV6HandshakeLimiter(),
 		perIP:                 make(map[string]int),
 		maxSessions:           maxSessions,
@@ -831,6 +833,11 @@ func (st *serverState) sweepIdleSessions() {
 			victims = append(victims, v)
 		}
 	}
+	for id, v := range st.activeV6Sessions {
+		if now-v.lastActive.Load() > int64(sessionIdleTimeout.Seconds()) {
+			delete(st.activeV6Sessions, id)
+		}
+	}
 	st.expirePendingV6SessionsLocked(wallNow)
 	st.sessionsMu.Unlock()
 
@@ -867,6 +874,7 @@ func (st *serverState) sweepAllSessions() {
 		victims = append(victims, v)
 	}
 	clear(st.pendingV6Sessions)
+	clear(st.activeV6Sessions)
 	st.sessionsMu.Unlock()
 
 	for _, v := range victims {
