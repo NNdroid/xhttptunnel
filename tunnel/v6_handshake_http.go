@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	v6KeyConfirmPayload         = "xhttptunnel/v6/key-confirm"
-	v6ConfirmMaxRecordBytes     = v6RecordHeaderSize + v6RecordTagSize + len(v6KeyConfirmPayload)
+	v6KeyConfirmPayload        = "xhttptunnel/v6/key-confirm"
+	v6ConfirmMaxRecordBytes    = v6RecordHeaderSize + v6RecordTagSize + len(v6KeyConfirmPayload)
 	v6HandshakePendingTTL      = 10 * time.Second
 	v6HandshakeRateWindow      = time.Second
 	v6HandshakeRateLimit       = 8
@@ -294,7 +294,6 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(message2)
 }
-
 
 // handleV6ConfirmHTTP accepts exactly one authenticated client key-confirmation
 // record. Only after its AEAD tag, record type, and fixed confirmation payload
