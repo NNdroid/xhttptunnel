@@ -60,6 +60,110 @@ func (s *v6PollSessionStub) CloseContext(context.Context) error {
 	return nil
 }
 
+type v6ConcurrentPollSessionStub struct {
+	info V6SessionInfo
+	mu sync.Mutex
+	active int
+	maxActive int
+	ranges map[uint64]uint64
+	started chan struct{}
+	release chan struct{}
+	closed chan struct{}
+	once sync.Once
+}
+
+func (s *v6ConcurrentPollSessionStub) Info() V6SessionInfo { return s.info }
+
+func (s *v6ConcurrentPollSessionStub) Poll(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	if len(payload) == 0 {
+		<-ctx.Done()
+		return V6PollEnvelope{}, ctx.Err()
+	}
+	s.mu.Lock()
+	s.active++
+	if s.active > s.maxActive {
+		s.maxActive = s.active
+	}
+	s.ranges[seq] = seq + uint64(len(payload))
+	s.mu.Unlock()
+	select {
+	case s.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		s.mu.Lock()
+		s.active--
+		s.mu.Unlock()
+		return V6PollEnvelope{}, ctx.Err()
+	}
+	s.mu.Lock()
+	s.active--
+	contiguous := uint64(0)
+	for {
+		end, ok := s.ranges[contiguous]
+		if !ok || end <= contiguous {
+			break
+		}
+		contiguous = end
+	}
+	s.mu.Unlock()
+	return V6PollEnvelope{Ack: contiguous}, nil
+}
+
+func (s *v6ConcurrentPollSessionStub) PollRetry(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	return s.Poll(ctx, seq, ack, payload)
+}
+
+func (s *v6ConcurrentPollSessionStub) CloseContext(context.Context) error {
+	s.once.Do(func() { close(s.closed) })
+	return nil
+}
+
+func TestV6PollConnDispatchesConcurrentRequests(t *testing.T) {
+	session := &v6ConcurrentPollSessionStub{
+		info: V6SessionInfo{
+			SessionID: "v6-poll-concurrency-test",
+			ChunkSizeBytes: 1024,
+			WindowSizeBytes: 1 << 20,
+			MaxPollWorkers: 4,
+			MaxConcurrentPollRequests: 4,
+			LongPollTimeout: time.Second,
+		},
+		ranges: make(map[uint64]uint64),
+		started: make(chan struct{}, 8),
+		release: make(chan struct{}),
+		closed: make(chan struct{}),
+	}
+	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+	if _, err := conn.Write(make([]byte, 4*1024)); err != nil {
+		t.Fatalf("write concurrent uplink: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		select {
+		case <-session.started:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("only %d concurrent Poll requests started; want 4", i)
+		}
+	}
+	session.mu.Lock()
+	gotMax := session.maxActive
+	session.mu.Unlock()
+	if gotMax != 4 {
+		t.Fatalf("maximum concurrent Poll requests = %d, want 4", gotMax)
+	}
+	close(session.release)
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close concurrent Poll connection: %v", err)
+	}
+	select {
+	case <-session.closed:
+	case <-time.After(time.Second):
+		t.Fatal("v6 session was not closed")
+	}
+}
+
 func TestV6PollConnCarriesRawBidirectionalBytesAndClosesSession(t *testing.T) {
 	session := &v6PollSessionStub{
 		info: V6SessionInfo{

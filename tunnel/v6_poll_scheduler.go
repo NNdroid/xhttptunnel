@@ -1,0 +1,268 @@
+package tunnel
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"go.uber.org/zap"
+)
+
+type v6ConcurrentPollJob struct {
+	seq    uint64
+	end    uint64
+	payload []byte
+	retry  bool
+	idle   bool
+	cancel context.CancelFunc
+}
+
+type v6ConcurrentPollResult struct {
+	job    *v6ConcurrentPollJob
+	result V6PollEnvelope
+	err    error
+}
+
+// runV6ConcurrentPollPump keeps a bounded set of authenticated Poll requests
+// in flight. The scheduler alone allocates byte ranges; workers only execute
+// immutable jobs. HTTP completion order therefore cannot change uplink
+// sequence allocation or downlink delivery order.
+func runV6ConcurrentPollPump(
+	ctx context.Context,
+	vc *meekVirtualConn,
+	session v6PollSession,
+	info V6SessionInfo,
+	chunkSize int,
+	lg *zap.Logger,
+) {
+	workers := info.MaxConcurrentPollRequests
+	if workers == 0 {
+		workers = info.MaxPollWorkers
+	}
+	if workers <= 0 {
+		workers = maxPumpWorkers
+	}
+	if workers > maxPollWorkersLimit {
+		workers = maxPollWorkersLimit
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	maxInFlightBytes := workers * chunkSize
+	if info.WindowSizeBytes > 0 && int64(maxInFlightBytes) > info.WindowSizeBytes {
+		maxInFlightBytes = int(info.WindowSizeBytes)
+	}
+	if maxInFlightBytes < chunkSize {
+		maxInFlightBytes = chunkSize
+	}
+
+	results := make(chan v6ConcurrentPollResult, workers)
+	inFlight := make(map[*v6ConcurrentPollJob]struct{}, workers)
+	retries := make([]*v6ConcurrentPollJob, 0, workers)
+	var idle *v6ConcurrentPollJob
+	var acked, dispatchSeq uint64
+	var retryAt, idleRetryAt time.Time
+	failures := 0
+
+	launch := func(job *v6ConcurrentPollJob) {
+		requestCtx, cancel := context.WithTimeout(ctx, pollRequestTimeout(info.LongPollTimeout))
+		job.cancel = cancel
+		inFlight[job] = struct{}{}
+		if job.idle {
+			idle = job
+		}
+		go func() {
+			var result V6PollEnvelope
+			var err error
+			if job.retry {
+				result, err = session.PollRetry(requestCtx, job.seq, vc.upConsumed.Load(), job.payload)
+			} else {
+				result, err = session.Poll(requestCtx, job.seq, vc.upConsumed.Load(), job.payload)
+			}
+			cancel()
+			select {
+			case results <- v6ConcurrentPollResult{job: job, result: result, err: err}:
+			case <-ctx.Done():
+			}
+		}()
+	}
+
+	removeAckedRetries := func() {
+		kept := retries[:0]
+		for _, job := range retries {
+			if job.end <= acked {
+				continue
+			}
+			if job.seq < acked {
+				skip := acked - job.seq
+				job.payload = append([]byte(nil), job.payload[int(skip):]...)
+				job.seq = acked
+			}
+			kept = append(kept, job)
+		}
+		retries = kept
+	}
+
+	for ctx.Err() == nil && !vc.isClosed() {
+		if idle != nil && (vc.writeBuf.Len() > 0 || vc.closePending()) {
+			idle.cancel()
+		}
+
+		// Fill every available slot with a retry or a fresh, non-overlapping
+		// range. The outstanding byte span is bounded independently of the
+		// ring's total capacity, so delayed ACKs cannot grow the flight window.
+		for len(inFlight) < workers {
+			now := time.Now()
+			if len(retries) > 0 && (retryAt.IsZero() || !now.Before(retryAt)) {
+				job := retries[0]
+				retries = retries[1:]
+				if job.end <= acked {
+					continue
+				}
+				launch(job)
+				continue
+			}
+
+			if !vc.closePending() {
+				if dispatchSeq < acked {
+					dispatchSeq = acked
+				}
+				outstanding := dispatchSeq - acked
+				if outstanding < uint64(maxInFlightBytes) {
+					remaining := maxInFlightBytes - int(outstanding)
+					if remaining > chunkSize {
+						remaining = chunkSize
+					}
+					payload, seq, buf := vc.writeBuf.GetSlice(acked, dispatchSeq, remaining)
+					if len(payload) > 0 {
+						owned := append([]byte(nil), payload...)
+						dispatchSeq = seq + uint64(len(owned))
+						if buf != nil {
+							safelyPutSendBuf(buf)
+						}
+						launch(&v6ConcurrentPollJob{
+							seq: seq, end: seq + uint64(len(owned)), payload: owned,
+						})
+						continue
+					}
+					if buf != nil {
+						safelyPutSendBuf(buf)
+					}
+				}
+			}
+
+			// Keep one long poll parked only when no data-bearing request is
+			// currently active. A new write cancels it and immediately fills
+			// the freed slot with data.
+			if len(inFlight) == 0 && idle == nil && len(retries) == 0 {
+				if vc.closePending() && vc.writeBuf.Len() == 0 {
+					return
+				}
+				if idleRetryAt.IsZero() || !now.Before(idleRetryAt) {
+					launch(&v6ConcurrentPollJob{seq: dispatchSeq, idle: true})
+				}
+			}
+			break
+		}
+
+		var timerC <-chan time.Time
+		var timer *time.Timer
+		var due time.Time
+		if len(retries) > 0 && !retryAt.IsZero() {
+			due = retryAt
+		}
+		if idle == nil && len(inFlight) == 0 && len(retries) == 0 && !idleRetryAt.IsZero() &&
+			(due.IsZero() || idleRetryAt.Before(due)) {
+			due = idleRetryAt
+		}
+		if !due.IsZero() {
+			delay := time.Until(due)
+			if delay < 0 {
+				delay = 0
+			}
+			timer = time.NewTimer(delay)
+			timerC = timer.C
+		}
+
+		select {
+		case completed := <-results:
+			job := completed.job
+			delete(inFlight, job)
+			if idle == job {
+				idle = nil
+			}
+			if job.cancel != nil {
+				job.cancel()
+			}
+			if completed.err != nil {
+				if ctx.Err() != nil {
+					if timer != nil {
+						timer.Stop()
+					}
+					return
+				}
+				if job.idle && (vc.writeBuf.Len() > 0 || vc.closePending()) {
+					// This is the expected wake-up path when local data or
+					// Close interrupts an otherwise empty long poll.
+					idleRetryAt = time.Time{}
+					continue
+				}
+				failures++
+				delay := pollFailureRetryInterval
+				if failures > 1 {
+					delay = pollRestartBackoff(failures)
+				}
+				if job.idle {
+					idleRetryAt = time.Now().Add(delay)
+				} else if job.end > acked {
+					retries = append(retries, job)
+					retryAt = time.Now().Add(delay)
+				}
+				continue
+			}
+
+			failures = 0
+			retryAt = time.Time{}
+			idleRetryAt = time.Time{}
+			if completed.result.Ack > dispatchSeq || !vc.writeBuf.validAck(completed.result.Ack) {
+				vc.setCloseErr(fmt.Errorf("tunnel: invalid v6 uplink acknowledgement %d (dispatched through %d)", completed.result.Ack, dispatchSeq))
+				return
+			}
+			// Concurrent responses may carry an older cumulative ACK than a
+			// response already processed. Such a response is stale, not fatal.
+			if completed.result.Ack > acked {
+				acked = completed.result.Ack
+				vc.writeBuf.acknowledge(acked)
+				removeAckedRetries()
+			}
+			if len(completed.result.Payload) > 0 {
+				if _, err := vc.PutReadDataContext(ctx, completed.result.Seq, completed.result.Payload); err != nil {
+					if ctx.Err() != nil || vc.isClosed() {
+						return
+					}
+					vc.setCloseErr(fmt.Errorf("tunnel: accept v6 downlink: %w", err))
+					return
+				}
+			}
+			if completed.result.Closed {
+				return
+			}
+			vc.updateActive()
+
+		case <-vc.writeBuf.changed:
+			if idle != nil {
+				idle.cancel()
+			}
+		case <-timerC:
+		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+	}
+}

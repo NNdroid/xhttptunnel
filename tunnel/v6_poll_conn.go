@@ -61,6 +61,10 @@ func newV6PollXHTTPConn(ctx context.Context, session v6PollSession, local, remot
 		if chunkSize <= 0 || chunkSize > v6MaxPollPayload {
 			chunkSize = v6MaxPollPayload
 		}
+		if pollConcurrency(info) > 1 {
+			runV6ConcurrentPollPump(pumpCtx, vc, session, info, chunkSize, lg)
+			return
+		}
 		var acked uint64
 		var pendingSeq uint64
 		var pending []byte
