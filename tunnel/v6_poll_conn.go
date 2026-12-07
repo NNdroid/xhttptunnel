@@ -222,7 +222,7 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 	var releaseTransport func()
 	if ownTransport {
 		if rt3, ok := rt.(*http3.Transport); ok {
-			releaseTransport = rt3.Close
+			releaseTransport = func() { _ = rt3.Close() }
 		}
 	}
 	session := newV6ClientSession(layer, negotiated, sessionID, targetAddr, network, httpClient, origin, cfg.Path, cfg.Host, releaseTransport)
