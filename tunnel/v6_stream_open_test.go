@@ -62,7 +62,6 @@ func TestV6StreamOpenControlRejectsNonCanonicalPayload(t *testing.T) {
 	}
 }
 
-
 func TestV6StreamOpenHeaderRequiresCanonicalBase64URL(t *testing.T) {
 	client, server := newV6RecordLayerPair(t)
 	value, err := encodeV6StreamOpenHeader(client, testV6StreamID(0x54), v6StreamDownlink)
@@ -76,7 +75,6 @@ func TestV6StreamOpenHeaderRequiresCanonicalBase64URL(t *testing.T) {
 		t.Fatal("padded Base64URL stream-open header was accepted")
 	}
 }
-
 
 func TestV6StreamOpenControlAcceptsConcurrentHTTPArrivalOrder(t *testing.T) {
 	client, server := newV6RecordLayerPair(t)
