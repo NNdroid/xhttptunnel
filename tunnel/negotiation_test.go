@@ -79,6 +79,7 @@ func TestNewServerSeparatesV6AndLegacyPollLimits(t *testing.T) {
 		psk[i] = byte(i + 1)
 	}
 	server, err := NewServer(ServerConfig{
+		Listen:                    "tcp://127.0.0.1:0",
 		PSK:                       encodePSK(psk),
 		MaxUploadsPerSession:      2,
 		MaxConcurrentPollRequests: 1,
