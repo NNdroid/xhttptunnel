@@ -215,19 +215,14 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 		nginxError(w, http.StatusUpgradeRequired)
 		return
 	}
-	frameAuth := true
-	var frameKey []byte
 	var frameMAC *streamFrameMACState
-	if frameAuth {
-		keys, err := deriveStreamFrameKeys(cred.key, sessionID, r.Header.Get(namer.name(slotNetwork)), r.Header.Get(namer.name(slotTarget)))
-		if err != nil {
-			return
-		}
-		frameKey = keys.serverToClient
-		frameMAC, err = newStreamFrameMACState(frameKey)
-		if err != nil {
-			return
-		}
+	keys, err := deriveStreamFrameKeys(cred.key, sessionID, r.Header.Get(namer.name(slotNetwork)), r.Header.Get(namer.name(slotTarget)))
+	if err != nil {
+		return
+	}
+	frameMAC, err = newStreamFrameMACState(keys.serverToClient)
+	if err != nil {
+		return
 	}
 	if created {
 		logger.Debug("📡 [Stream] new session established streaming downlink", zap.String("session", sessionID))
@@ -269,9 +264,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 	h.Set("Access-Control-Expose-Headers", exposed+", X-Stream-Frame-Auth")
 	h.Set(namer.name(slotDownstreamAccepted), "1")
 	h.Set(namer.name(slotStreamUplinkSync), "1")
-	if frameAuth {
-		h.Set(streamFrameAuthHeader, streamFrameAuthAlgorithm)
-	}
+	h.Set(streamFrameAuthHeader, streamFrameAuthAlgorithm)
 	// Echo the pad-body capability the client announced. It means this side
 	// reads the transport-level pad, so padding belongs in the envelope rather
 	// than the frame: with both ends agreed, a streamed frame carries exactly
@@ -339,11 +332,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 	helloSeq := vConn.downDispatchSeq
 	vConn.downWindowMu.Unlock()
 	var hello []byte
-	if frameAuth {
-		hello, err = streamFrameBytesAuthenticatedWithState(nil, helloSeq, vConn.consumedUpSeq(), nil, frameMAC)
-	} else {
-		hello, err = streamFrameBytes(helloSeq, vConn.consumedUpSeq(), nil)
-	}
+	hello, err = streamFrameBytesAuthenticatedWithState(nil, helloSeq, vConn.consumedUpSeq(), nil, frameMAC)
 	if err != nil {
 		return
 	}
@@ -363,11 +352,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 			vConn.downWindowMu.Unlock()
 			var bye []byte
 			var err error
-			if frameAuth {
-				bye, err = streamCloseFrameBytesAuthenticatedWithState(byeSeq, vConn.consumedUpSeq(), frameMAC)
-			} else {
-				bye, err = streamCloseFrameBytes(byeSeq, vConn.consumedUpSeq())
-			}
+			bye, err = streamCloseFrameBytesAuthenticatedWithState(byeSeq, vConn.consumedUpSeq(), frameMAC)
 			if err == nil {
 				_, _ = w.Write(bye)
 				_ = rc.Flush()
@@ -406,11 +391,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 			vConn.downWindowMu.Unlock()
 			var bye []byte
 			var err error
-			if frameAuth {
-				bye, err = streamCloseFrameBytesAuthenticatedWithState(byeSeq, vConn.consumedUpSeq(), frameMAC)
-			} else {
-				bye, err = streamCloseFrameBytes(byeSeq, vConn.consumedUpSeq())
-			}
+			bye, err = streamCloseFrameBytesAuthenticatedWithState(byeSeq, vConn.consumedUpSeq(), frameMAC)
 			if err == nil {
 				_, _ = w.Write(bye)
 				_ = rc.Flush()
@@ -444,11 +425,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 		var frame []byte
 		var myDownSeq uint64
 		var err error
-		if frameAuth {
-			frame, myDownSeq, err = vConn.writeBuf.getAuthenticatedStreamFrameWithState(vConn.downPeerAck.Load(), vConn.downDispatchSeq, ack, vConn.sessionChunkSize(), scratch, frameMAC)
-		} else {
-			frame, myDownSeq, err = vConn.writeBuf.getStreamFrame(vConn.downPeerAck.Load(), vConn.downDispatchSeq, ack, vConn.sessionChunkSize(), scratch)
-		}
+		frame, myDownSeq, err = vConn.writeBuf.getAuthenticatedStreamFrameWithState(vConn.downPeerAck.Load(), vConn.downDispatchSeq, ack, vConn.sessionChunkSize(), scratch, frameMAC)
 		if len(frame) > 0 {
 			vConn.downDispatchSeq = myDownSeq + uint64(binary.BigEndian.Uint32(frame[16:20]))
 		} else {
@@ -474,11 +451,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 			// session's idle stamp, then park until data, client departure,
 			// or the next keepalive tick.
 			var ka []byte
-			if frameAuth {
-				ka, err = streamFrameBytesAuthenticatedWithState(scratch, myDownSeq, ack, nil, frameMAC)
-			} else {
-				ka, err = streamFrameBytesInto(scratch, myDownSeq, ack, nil)
-			}
+			ka, err = streamFrameBytesAuthenticatedWithState(scratch, myDownSeq, ack, nil, frameMAC)
 			if err != nil {
 				return
 			}
@@ -551,35 +524,26 @@ func serveStreamUplinkWithCred(w http.ResponseWriter, r *http.Request, st *serve
 		nginxError(w, http.StatusUpgradeRequired)
 		return
 	}
-	frameAuth := true
-	var frameKey []byte
 	var frameMAC *streamFrameMACState
-	if frameAuth {
-		keys, err := deriveStreamFrameKeys(cred.key, sessionID, r.Header.Get(namer.name(slotNetwork)), r.Header.Get(namer.name(slotTarget)))
-		if err != nil {
-			vConn.Close()
-			return
-		}
-		frameKey = keys.clientToServer
-		if r.Header.Get(streamFrameAuthHeader) != streamFrameAuthAlgorithm {
-			vConn.Close()
-			return
-		}
-		frameMAC, err = newStreamFrameMACState(frameKey)
-		if err != nil {
-			vConn.Close()
-			return
-		}
+	keys, err := deriveStreamFrameKeys(cred.key, sessionID, r.Header.Get(namer.name(slotNetwork)), r.Header.Get(namer.name(slotTarget)))
+	if err != nil {
+		vConn.Close()
+		return
+	}
+	if r.Header.Get(streamFrameAuthHeader) != streamFrameAuthAlgorithm {
+		vConn.Close()
+		return
+	}
+	frameMAC, err = newStreamFrameMACState(keys.clientToServer)
+	if err != nil {
+		vConn.Close()
+		return
 	}
 
 	for {
 		var f streamFrame
 		var err error
-		if frameAuth {
-			f, err = readStreamFrameAuthenticatedWithState(reader, &readScratch, frameMAC)
-		} else {
-			f, err = readStreamFrameInto(reader, &readScratch)
-		}
+		f, err = readStreamFrameAuthenticatedWithState(reader, &readScratch, frameMAC)
 		if err != nil {
 			if errors.Is(err, errCorruptStreamFrame) {
 				// A protocol violation, not a transport hiccup. Closing is what
