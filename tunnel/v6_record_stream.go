@@ -18,9 +18,9 @@ type v6RecordStream struct {
 	writeMu sync.Mutex
 	stateMu sync.Mutex
 
-	readBuf     []byte
-	readErr     error
-	readClosed  bool
+	readBuf       []byte
+	readErr       error
+	readClosed    bool
 	writeClosed   bool
 	writeCloseErr error
 	closed        bool
