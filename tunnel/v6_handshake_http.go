@@ -150,7 +150,10 @@ func (st *serverState) rememberPendingV6Session(sessionID string, pending pendin
 	if _, exists := st.pendingV6Sessions[sessionID]; exists {
 		return false
 	}
-	limit := st.maxSessions * 2
+	// Pending handshakes reserve a real session slot. Count legacy and
+	// confirmed v6 sessions together with pending v6 reservations so the
+	// handshake path cannot exceed the same MaxSessions policy as the data path.
+	limit := st.maxSessions
 	if limit < 1 {
 		limit = 1
 	}
