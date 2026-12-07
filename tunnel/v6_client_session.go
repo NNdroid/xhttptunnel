@@ -137,7 +137,7 @@ func (s *V6Session) SealRecord(recordType V6RecordType, plaintext []byte) ([]byt
 		return nil, errV6RecordMalformed
 	}
 	switch recordType {
-	case V6RecordData, V6RecordAck, V6RecordKeepalive, V6RecordControl:
+	case V6RecordData, V6RecordAck, V6RecordKeepalive, V6RecordControl, V6RecordClose:
 	default:
 		return nil, errV6RecordType
 	}
@@ -295,6 +295,23 @@ func (s *V6Session) CloseContext(ctx context.Context) error {
 		}
 	})
 	return s.closeErr
+}
+
+// CloseLocal releases the client-side record state and owned transport without
+// sending a session-level Close request. Stream mode uses authenticated Close
+// records in both HTTP directions; the server retires that session itself.
+func (s *V6Session) CloseLocal() {
+	if s == nil {
+		return
+	}
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.recordLayer = nil
+		s.mu.Unlock()
+		if s.release != nil {
+			s.release()
+		}
+	})
 }
 
 // Close sends the authenticated close record with a bounded shutdown timeout.
