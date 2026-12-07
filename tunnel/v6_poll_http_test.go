@@ -113,17 +113,19 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	case <-pollCtx.Done():
 		t.Fatalf("target bridge did not write downlink: %v", pollCtx.Err())
 	}
-	var second V6PollEnvelope
-	var downAck uint64
-	for len(second.Payload) == 0 {
-		second, err = clientSession.Poll(pollCtx, uint64(len("client bytes")), downAck, nil)
-		if err != nil {
-			t.Fatalf("downlink Poll: %v", err)
-		}
-		downAck = second.Seq + uint64(len(second.Payload))
-		if pollCtx.Err() != nil && len(second.Payload) == 0 {
-			t.Fatalf("downlink Poll timed out: %v", pollCtx.Err())
-		}
+	// Simulate a response that reached the server but was lost before the
+	// client could consume it. The retry keeps the stream Ack unchanged and
+	// must cause the server to redispatch the same downlink byte range.
+	lostResponse, err := clientSession.Poll(pollCtx, uint64(len("client bytes")), 0, nil)
+	if err != nil {
+		t.Fatalf("first downlink Poll: %v", err)
+	}
+	if !bytes.Equal(lostResponse.Payload, []byte("server bytes")) {
+		t.Fatalf("first downlink payload = %q, want %q", lostResponse.Payload, "server bytes")
+	}
+	second, err := clientSession.PollRetry(pollCtx, uint64(len("client bytes")), 0, nil)
+	if err != nil {
+		t.Fatalf("retry downlink Poll: %v", err)
 	}
 	if !bytes.Equal(second.Payload, []byte("server bytes")) {
 		t.Fatalf("downlink payload = %q, want %q", second.Payload, "server bytes")

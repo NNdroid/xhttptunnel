@@ -149,10 +149,22 @@ func (s *V6Session) SealRecord(recordType V6RecordType, plaintext []byte) ([]byt
 	return s.recordLayer.Seal(byte(recordType), plaintext)
 }
 
-// SealPoll encodes the byte-stream sequence/ack envelope and protects it
-// as a v6 Data record. Record-layer sequence allocation remains independent.
+// SealPoll encodes a normal byte-stream Poll and protects it as a v6 Data
+// record. Record-layer sequence allocation remains independent.
 func (s *V6Session) SealPoll(seq, ack uint64, payload []byte) ([]byte, error) {
-	inner, err := marshalV6PollEnvelope(V6PollEnvelope{Seq: seq, Ack: ack, Payload: payload})
+	return s.sealPoll(seq, ack, payload, false)
+}
+
+// SealPollRetry marks a retransmission after an HTTP response may have been
+// lost. It preserves stream offsets but always consumes a fresh AEAD sequence.
+func (s *V6Session) SealPollRetry(seq, ack uint64, payload []byte) ([]byte, error) {
+	return s.sealPoll(seq, ack, payload, true)
+}
+
+func (s *V6Session) sealPoll(seq, ack uint64, payload []byte, retry bool) ([]byte, error) {
+	inner, err := marshalV6PollEnvelope(V6PollEnvelope{
+		Seq: seq, Ack: ack, Retry: retry, Payload: payload,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -160,16 +172,25 @@ func (s *V6Session) SealPoll(seq, ack uint64, payload []byte) ([]byte, error) {
 }
 
 // Poll sends one authenticated Poll request and returns the authenticated
-// peer envelope. Each invocation consumes a fresh AEAD record sequence even
-// when the caller retries the same stream offset and payload.
+// peer envelope.
 func (s *V6Session) Poll(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	return s.poll(ctx, seq, ack, payload, false)
+}
+
+// PollRetry retransmits the same stream range after an HTTP response may have
+// been lost. The server rewinds downlink dispatch to the supplied Ack.
+func (s *V6Session) PollRetry(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	return s.poll(ctx, seq, ack, payload, true)
+}
+
+func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, retry bool) (V6PollEnvelope, error) {
 	if s == nil {
 		return V6PollEnvelope{}, errV6RecordMalformed
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	record, err := s.SealPoll(seq, ack, payload)
+	record, err := s.sealPoll(seq, ack, payload, retry)
 	if err != nil {
 		return V6PollEnvelope{}, err
 	}

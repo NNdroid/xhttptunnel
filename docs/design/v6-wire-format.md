@@ -123,14 +123,14 @@ A Poll request or response carries exactly one v6 Data record. After the record 
 |---:|---:|---|
 | 0 | 4 | magic `XVP6` |
 | 4 | 1 | envelope version = 1 |
-| 5 | 1 | flags = 0 (reserved) |
+| 5 | 1 | flags (bit 0 = retry; all other bits reserved and zero) |
 | 6 | 2 | reserved = 0 |
 | 8 | 8 | byte-stream sequence offset, unsigned big-endian |
 | 16 | 8 | peer acknowledgement offset, unsigned big-endian |
 | 24 | 4 | payload length, unsigned big-endian |
 | 28 | variable | stream payload |
 
-The envelope must have the exact declared length. Reject unknown versions, nonzero flags/reserved bytes, truncated payloads, trailing bytes, and payloads larger than the AEAD record plaintext limit minus the 28-byte envelope header. Sequence and acknowledgement values are reliable-stream offsets only; they are not AEAD nonces. Target and network are taken exclusively from the authenticated active-session registry, never from Poll HTTP headers or the envelope.
+The envelope must have the exact declared length. Reject unknown versions, unknown flag bits, nonzero reserved bytes, truncated payloads, trailing bytes, and payloads larger than the AEAD record plaintext limit minus the 28-byte envelope header. Sequence and acknowledgement values are reliable-stream offsets only; they are not AEAD nonces. Target and network are taken exclusively from the authenticated active-session registry, never from Poll HTTP headers or the envelope.
 
 ### 5B. v6 Poll HTTP exchange
 
@@ -142,7 +142,7 @@ The request body is exactly one client-to-server AEAD Data record; the response 
 
 After authenticating and decoding the Poll envelope, the server obtains target and network exclusively from the active Noise session. It atomically admits the session into the existing target bridge and reliable buffers using the negotiated window/chunk limits. The uplink envelope is inserted through the existing bounded out-of-order reassembler; its returned cumulative receive offset is the response Ack. The downlink Ack is validated against the reliable send buffer before it can release buffered bytes. Downlink dispatch uses the existing per-session dispatch lock and retransmits unacknowledged bytes from the acknowledged cursor.
 
-A Poll carrying uplink payload returns without long-polling. An empty-uplink Poll may park for the negotiated long-poll timeout. Concurrent Poll handlers are bounded by the negotiated per-session worker count and a server-wide 128-request admission limit. The server resolves the active session and acquires both slots before reading the request body, bounding unauthenticated memory use. Record-layer sequence/replay state and reliable byte offsets remain independent. Invalid AEAD records never create a target bridge or expose plaintext to it. An HTTP retry must seal a fresh AEAD record while preserving the stream Seq/Ack values of the retried byte range.
+A Poll carrying uplink payload returns without long-polling. An empty-uplink Poll may park for the negotiated long-poll timeout. Concurrent Poll handlers are bounded by the negotiated per-session worker count and a server-wide 128-request admission limit. The server resolves the active session and acquires both slots before reading the request body, bounding unauthenticated memory use. Record-layer sequence/replay state and reliable byte offsets remain independent. Invalid AEAD records never create a target bridge or expose plaintext to it. An HTTP retry sets the authenticated Retry flag, seals a fresh AEAD record sequence, and preserves the stream Seq/Ack values of the retried byte range. The server rewinds the downlink dispatch cursor to the request Ack before selecting response bytes, so a response lost after dispatch is retransmitted.
 
 The target-facing `XHTTPConn` for a v6 Poll bridge uses raw byte-stream mode: the authenticated Poll envelope already supplies record and byte-stream boundaries, so the legacy XHTTP frame/padding codec is bypassed for that bridge only. Legacy sessions retain their existing framing unchanged. The bridge's remote address is taken from the authenticated handshake source, not the later Poll request's transport peer. Idle-session cleanup removes the v6 registry entry and attached bridge as one lifecycle operation.
 

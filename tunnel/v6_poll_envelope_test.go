@@ -45,7 +45,7 @@ func TestV6PollEnvelopeRejectsNonCanonicalInputs(t *testing.T) {
 	}
 	cases["magic"][0] ^= 1
 	cases["version"][4]++
-	cases["flags"][5] = 1
+	cases["flags"][5] = 2
 	cases["reserved"][6] = 1
 	binary.BigEndian.PutUint32(cases["payload length"][24:28], 2)
 	for name, wire := range cases {
@@ -54,6 +54,25 @@ func TestV6PollEnvelopeRejectsNonCanonicalInputs(t *testing.T) {
 				t.Fatalf("error = %v, want %v", err, errV6PollEnvelope)
 			}
 		})
+	}
+}
+
+func TestV6PollEnvelopeRetryFlagRoundTrip(t *testing.T) {
+	wire, err := marshalV6PollEnvelope(V6PollEnvelope{
+		Seq: 17, Ack: 23, Retry: true, Payload: []byte("retry"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wire[5] != v6PollEnvelopeRetryFlag {
+		t.Fatalf("retry flag byte = %d, want %d", wire[5], v6PollEnvelopeRetryFlag)
+	}
+	got, err := unmarshalV6PollEnvelope(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Retry || got.Seq != 17 || got.Ack != 23 || string(got.Payload) != "retry" {
+		t.Fatalf("retry envelope mismatch: %+v", got)
 	}
 }
 

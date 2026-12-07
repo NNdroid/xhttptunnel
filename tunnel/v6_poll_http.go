@@ -139,6 +139,9 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	}
 
 	vConn.downWindowMu.Lock()
+	if envelope.Retry || vConn.downDispatchSeq < envelope.Ack {
+		vConn.downDispatchSeq = envelope.Ack
+	}
 	dispatch := vConn.downDispatchSeq
 	remoteAck := vConn.downPeerAck.Load()
 	maxPayload := active.config.ChunkSizeBytes
