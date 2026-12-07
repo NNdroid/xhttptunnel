@@ -146,8 +146,8 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		downData = owned
 	}
 	responsePlaintext, err := marshalV6PollEnvelope(V6PollEnvelope{
-		Seq: downSeq,
-		Ack: upAck,
+		Seq:     downSeq,
+		Ack:     upAck,
 		Payload: downData,
 	})
 	if err != nil {
