@@ -211,7 +211,11 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 		return
 	}
 	logger := st.lg()
-	frameAuth := cred.proto >= streamFrameAuthProtoVersion && cred.key != ""
+	if !supportsAuthenticatedStream(cred) {
+		nginxError(w, http.StatusUpgradeRequired)
+		return
+	}
+	frameAuth := true
 	var frameKey []byte
 	var frameMAC *streamFrameMACState
 	if frameAuth {
@@ -220,8 +224,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 			return
 		}
 		frameKey = keys.serverToClient
-		frameAlgorithm := selectStreamFrameAuthAlgorithm(r.Header.Get(streamFrameAuthAlgorithmsHeader))
-		frameMAC, err = newStreamFrameMACStateForAlgorithm(frameKey, frameAlgorithm)
+		frameMAC, err = newStreamFrameMACState(frameKey)
 		if err != nil {
 			return
 		}
@@ -267,7 +270,7 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 	h.Set(namer.name(slotDownstreamAccepted), "1")
 	h.Set(namer.name(slotStreamUplinkSync), "1")
 	if frameAuth {
-		h.Set(streamFrameAuthHeader, selectStreamFrameAuthAlgorithm(r.Header.Get(streamFrameAuthAlgorithmsHeader)))
+		h.Set(streamFrameAuthHeader, streamFrameAuthAlgorithm)
 	}
 	// Echo the pad-body capability the client announced. It means this side
 	// reads the transport-level pad, so padding belongs in the envelope rather
@@ -544,7 +547,11 @@ func serveStreamUplinkWithCred(w http.ResponseWriter, r *http.Request, st *serve
 	rc := http.NewResponseController(w)
 	var readScratch []byte
 	reader := &streamDeadlineReader{r: r.Body, rc: rc}
-	frameAuth := cred.proto >= streamFrameAuthProtoVersion && cred.key != ""
+	if !supportsAuthenticatedStream(cred) {
+		nginxError(w, http.StatusUpgradeRequired)
+		return
+	}
+	frameAuth := true
 	var frameKey []byte
 	var frameMAC *streamFrameMACState
 	if frameAuth {
@@ -554,12 +561,11 @@ func serveStreamUplinkWithCred(w http.ResponseWriter, r *http.Request, st *serve
 			return
 		}
 		frameKey = keys.clientToServer
-		algorithm, algoErr := streamFrameAuthAlgorithmForUpload(r.Header.Get(streamFrameAuthHeader))
-		if algoErr != nil {
+		if r.Header.Get(streamFrameAuthHeader) != streamFrameAuthAlgorithm {
 			vConn.Close()
 			return
 		}
-		frameMAC, err = newStreamFrameMACStateForAlgorithm(frameKey, algorithm)
+		frameMAC, err = newStreamFrameMACState(frameKey)
 		if err != nil {
 			vConn.Close()
 			return

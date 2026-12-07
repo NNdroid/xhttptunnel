@@ -268,14 +268,13 @@ const (
 	// current client offers, so raising offeredProtoVersion below does not
 	// quietly reopen the bare-token path for an operator who pinned 2.
 	authProtoVersion = 2
-	// offeredProtoVersion is the authentication/capability generation a
-	// current client announces: 2 requires signed nonces, 3 binds request
-	// metadata and bodies, and 4 requires authenticated Stream frames.
-	offeredProtoVersion = 4
+	// offeredProtoVersion is the current authentication/capability generation:
+	// v5 requires keyed-BLAKE2s authenticated Stream frames.
+	offeredProtoVersion = 5
 	// bodyProtoVersion is the generation that carries a body signature and
 	// masks the sequence counters. Anything below it is authenticated by
 	// credential alone and keeps the old plaintext metadata.
-	streamFrameAuthProtoVersion = 4
+	streamFrameAuthProtoVersion = 5
 	bodyProtoVersion            = 3
 )
 

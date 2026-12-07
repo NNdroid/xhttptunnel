@@ -151,35 +151,16 @@ func TestAuthenticatedStreamMACStateReuseAndLegacyProtocol(t *testing.T) {
 		wireScratch = wire
 	}
 
-	legacyWriter, err := newLegacyStreamFrameMACState(keys.clientToServer)
-	if err != nil {
-		t.Fatal(err)
+	if got := streamFrameAuthAlgorithm; got != "blake2s-128-v1" {
+		t.Fatalf("protocol-v5 MAC algorithm = %q", got)
 	}
-	legacyReader, err := newLegacyStreamFrameMACState(keys.clientToServer)
-	if err != nil {
-		t.Fatal(err)
+	if supportsAuthenticatedStream(requestCred{key: "psk", proto: streamFrameAuthProtoVersion - 1}) {
+		t.Fatal("protocol-v4 peer was allowed to use authenticated Stream")
 	}
-	legacyWire, err := streamFrameBytesAuthenticatedWithState(nil, 7, 9, []byte("protocol-v4"), legacyWriter)
-	if err != nil {
-		t.Fatal(err)
+	if !supportsAuthenticatedStream(requestCred{key: "psk", proto: streamFrameAuthProtoVersion}) {
+		t.Fatal("protocol-v5 peer was rejected")
 	}
-	legacyFrame, err := readStreamFrameAuthenticatedWithState(bytes.NewReader(legacyWire), &readScratch, legacyReader)
-	if err != nil || string(legacyFrame.data) != "protocol-v4" {
-		t.Fatalf("legacy protocol-v4 frame rejected: frame=%q err=%v", legacyFrame.data, err)
-	}
-	if got := selectStreamFrameAuthAlgorithm(streamFrameAuthAlgorithm + "," + streamFrameLegacyAuthAlgorithm); got != streamFrameAuthAlgorithm {
-		t.Fatalf("new client capability selection = %q", got)
-	}
-	if got := selectStreamFrameAuthAlgorithm(""); got != streamFrameLegacyAuthAlgorithm {
-		t.Fatalf("legacy client capability selection = %q", got)
-	}
-	if _, err := streamFrameAuthAlgorithmFromHeader(""); err == nil {
-		t.Fatal("missing server-selected MAC algorithm accepted")
-	}
-	if _, err := streamFrameAuthAlgorithmFromHeader("unknown"); err == nil {
-		t.Fatal("unknown server-selected MAC algorithm accepted")
-	}
-	if got, err := streamFrameAuthAlgorithmForUpload(""); err != nil || got != streamFrameLegacyAuthAlgorithm {
-		t.Fatalf("legacy upload algorithm = %q, err=%v", got, err)
+	if supportsAuthenticatedStream(requestCred{proto: streamFrameAuthProtoVersion}) {
+		t.Fatal("Stream without an authenticated PSK was allowed")
 	}
 }

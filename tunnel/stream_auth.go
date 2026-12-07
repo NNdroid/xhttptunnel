@@ -6,10 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"hash"
 	"io"
-	"strings"
 
 	"golang.org/x/crypto/blake2s"
 )
@@ -66,46 +64,19 @@ func deriveStreamFrameKeys(psk, sessionID, network, target string) (streamFrameK
 }
 
 const (
-	streamFrameAuthHeader           = "X-Stream-Frame-Auth"
-	streamFrameAuthAlgorithmsHeader = "X-Stream-Frame-Auth-Algorithms"
-	streamFrameAuthAlgorithm        = "blake2s-128-v1"
-	streamFrameLegacyAuthAlgorithm  = "hmac-sha256-128-v1"
+	streamFrameAuthHeader    = "X-Stream-Frame-Auth"
+	streamFrameAuthAlgorithm = "blake2s-128-v1"
 )
 
-// selectStreamFrameAuthAlgorithm chooses the fastest mutually supported MAC.
-// An absent capability list is the protocol-v4 behavior: HMAC-SHA256.
-func selectStreamFrameAuthAlgorithm(offered string) string {
-	for _, algorithm := range strings.Split(offered, ",") {
-		if strings.TrimSpace(algorithm) == streamFrameAuthAlgorithm {
-			return streamFrameAuthAlgorithm
-		}
-	}
-	return streamFrameLegacyAuthAlgorithm
-}
-
-// streamFrameAuthAlgorithmFromHeader parses the algorithm selected by the
-// downlink response. A missing header is not authenticated Stream support.
-func streamFrameAuthAlgorithmFromHeader(algorithm string) (string, error) {
-	switch algorithm {
-	case streamFrameAuthAlgorithm, streamFrameLegacyAuthAlgorithm:
-		return algorithm, nil
-	default:
-		return "", fmt.Errorf("unsupported or missing Stream frame authentication algorithm %q", algorithm)
-	}
-}
-
-// streamFrameAuthAlgorithmForUpload preserves protocol-v4 clients, which do
-// not send an algorithm selector on their uplink request.
-func streamFrameAuthAlgorithmForUpload(algorithm string) (string, error) {
-	if algorithm == "" {
-		return streamFrameLegacyAuthAlgorithm, nil
-	}
-	return streamFrameAuthAlgorithmFromHeader(algorithm)
+// supportsAuthenticatedStream rejects pre-v5 peers. Stream frames are never
+// decoded or emitted without the single mandatory keyed-BLAKE2s algorithm.
+func supportsAuthenticatedStream(cred requestCred) bool {
+	return cred.proto >= streamFrameAuthProtoVersion && cred.key != ""
 }
 
 type streamFrameMACState struct {
 	mac    hash.Hash
-	sumBuf [sha256.Size]byte
+	sumBuf [streamFrameAuthTagSize]byte
 }
 
 func newStreamFrameMACState(key []byte) (*streamFrameMACState, error) {
@@ -117,26 +88,6 @@ func newStreamFrameMACState(key []byte) (*streamFrameMACState, error) {
 		return nil, err
 	}
 	return &streamFrameMACState{mac: mac}, nil
-}
-
-// Protocol-v4 peers retain HMAC-SHA256 interoperability. Protocol-v5 uses
-// keyed BLAKE2s-128, designed for keyed MAC use and efficient on 32-bit x86.
-func newLegacyStreamFrameMACState(key []byte) (*streamFrameMACState, error) {
-	if len(key) != streamFrameAuthKeySize {
-		return nil, errors.New("invalid stream frame authentication key")
-	}
-	return &streamFrameMACState{mac: hmac.New(sha256.New, key)}, nil
-}
-
-func newStreamFrameMACStateForAlgorithm(key []byte, algorithm string) (*streamFrameMACState, error) {
-	switch algorithm {
-	case streamFrameAuthAlgorithm:
-		return newStreamFrameMACState(key)
-	case streamFrameLegacyAuthAlgorithm:
-		return newLegacyStreamFrameMACState(key)
-	default:
-		return nil, fmt.Errorf("unsupported Stream frame authentication algorithm %q", algorithm)
-	}
 }
 
 // sum reuses one keyed hash state per direction. Callers must not share a
