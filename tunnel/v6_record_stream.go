@@ -19,6 +19,7 @@ type v6RecordStream struct {
 	stateMu sync.Mutex
 
 	readBuf     []byte
+	readErr     error
 	readClosed  bool
 	writeClosed bool
 	closed      bool
@@ -48,6 +49,9 @@ func (s *v6RecordStream) Read(p []byte) (int, error) {
 	if closed {
 		return 0, net.ErrClosed
 	}
+	if s.readErr != nil {
+		return 0, s.readErr
+	}
 
 	for len(s.readBuf) == 0 {
 		s.stateMu.Lock()
@@ -63,8 +67,9 @@ func (s *v6RecordStream) Read(p []byte) (int, error) {
 		recordType, plaintext, err := readV6StreamRecord(s.reader, s.layer)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return 0, io.ErrUnexpectedEOF
+				err = io.ErrUnexpectedEOF
 			}
+			s.readErr = err
 			return 0, err
 		}
 		switch recordType {
@@ -72,18 +77,21 @@ func (s *v6RecordStream) Read(p []byte) (int, error) {
 			s.readBuf = plaintext
 		case v6RecordTypeKeepalive:
 			if len(plaintext) != 0 {
-				return 0, errV6RecordMalformed
+				s.readErr = errV6RecordMalformed
+				return 0, s.readErr
 			}
 		case v6RecordTypeClose:
 			if len(plaintext) != 0 {
-				return 0, errV6RecordMalformed
+				s.readErr = errV6RecordMalformed
+				return 0, s.readErr
 			}
 			s.stateMu.Lock()
 			s.readClosed = true
 			s.stateMu.Unlock()
 			return 0, io.EOF
 		default:
-			return 0, errV6RecordType
+			s.readErr = errV6RecordType
+			return 0, s.readErr
 		}
 	}
 	n := copy(p, s.readBuf)
