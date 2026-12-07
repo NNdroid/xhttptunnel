@@ -277,6 +277,7 @@ func newV6StreamXHTTPConn(
 	go func() {
 		defer wg.Done()
 		var dispatchSeq uint64
+		var lastAckSent uint64
 		lastKeepalive := time.Now()
 		for {
 			if pumpCtx.Err() != nil {
@@ -314,6 +315,7 @@ func newV6StreamXHTTPConn(
 					return
 				}
 				dispatchSeq = seq + uint64(len(owned))
+				lastAckSent = ack
 				lastKeepalive = time.Now()
 				vc.updateActive()
 				continue
@@ -327,7 +329,7 @@ func newV6StreamXHTTPConn(
 				}
 				return
 			}
-			if time.Since(lastKeepalive) >= streamUplinkKeepalive {
+			if ack != lastAckSent || time.Since(lastKeepalive) >= streamUplinkKeepalive {
 				plain, marshalErr := marshalV6PollEnvelope(V6PollEnvelope{Seq: dispatchSeq, Ack: ack})
 				if marshalErr != nil {
 					fatal(marshalErr)
@@ -339,6 +341,7 @@ func newV6StreamXHTTPConn(
 					}
 					return
 				}
+				lastAckSent = ack
 				lastKeepalive = time.Now()
 				continue
 			}
