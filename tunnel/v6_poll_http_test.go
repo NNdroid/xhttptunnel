@@ -406,3 +406,26 @@ func TestV6PollHTTPRetryAfterLostHTTPResponseDoesNotDuplicateUplink(t *testing.T
 	}
 	_ = client.Close()
 }
+
+
+func TestV6PollHTTPRejectsPollOnStreamNegotiatedSessionBeforeReadingBody(t *testing.T) {
+	state := newServerState(8)
+	sessionID := [16]byte{0x81, 0x82, 0x83}
+	id := hex.EncodeToString(sessionID[:])
+	state.activeV6Sessions[id] = &activeV6Session{
+		config: negotiatedSessionConfig{ProtocolVersion: 6, Mode: "stream"},
+	}
+	probe := &v6PollBodyProbe{}
+	endpoint := v6PollEndpointPath("/tunnel")
+	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+saltParam+"="+id, nil)
+	request.Body = io.NopCloser(probe)
+	request.Header.Set("Content-Type", "application/octet-stream")
+	response := httptest.NewRecorder()
+	state.handleV6PollHTTP(response, request, endpoint, &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
+	if response.Code != http.StatusUpgradeRequired {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusUpgradeRequired)
+	}
+	if probe.read {
+		t.Fatal("Poll read a request body for a Stream-negotiated session")
+	}
+}
