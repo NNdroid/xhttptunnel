@@ -68,7 +68,6 @@ func TestSweepIdleV6SessionWithoutBridgeRemovesRegistryEntry(t *testing.T) {
 	}
 }
 
-
 func TestV6SessionTouchPreventsIdleRetirement(t *testing.T) {
 	active := &activeV6Session{}
 	active.lastActive.Store(time.Now().Add(-time.Hour).Unix())
