@@ -68,9 +68,9 @@ func TestV6PollConnCarriesRawBidirectionalBytesAndClosesSession(t *testing.T) {
 			WindowSizeBytes: 1 << 20,
 			LongPollTimeout: 20 * time.Millisecond,
 		},
-		uplink:       make(chan []byte, 1),
+		uplink:      make(chan []byte, 1),
 		idleStarted: make(chan struct{}),
-		closed:       make(chan struct{}),
+		closed:      make(chan struct{}),
 	}
 	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
 	select {
