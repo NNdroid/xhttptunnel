@@ -84,7 +84,7 @@ func TestStreamReconnectResetsAfterHealthyRound(t *testing.T) {
 				return nil, err
 			}
 			body := &timedStreamBody{ctx: r.Context(), hello: bytes.NewReader(hello), timer: time.NewTimer(life), closed: make(chan struct{})}
-			return &http.Response{StatusCode: 200, Header: http.Header{DownstreamAcceptedHeader: {"1"}, StreamUplinkSyncHeader: {"1"}, "X-Stream-Frame-Auth": {"hmac-sha256-128-v1"}}, Body: body, Request: r}, nil
+			return &http.Response{StatusCode: 200, Header: http.Header{DownstreamAcceptedHeader: {"1"}, StreamUplinkSyncHeader: {"1"}, streamFrameAuthHeader: {streamFrameAuthAlgorithm}}, Body: body, Request: r}, nil
 		})
 		conn, err := dialXHTTPStream(streamDialArgs{ctx: ctx, cfg: &DialConfig{StreamMode: "stream", Password: "test-stream-password"}, rt: rt, client: &http.Client{Transport: rt}, reqURL: "http://fixture/stream", sessionID: "healthy-reset", key: "healthy-reset", targetAddr: "example.com:443", network: "tcp", logger: zap.NewNop(), events: hub})
 		if err != nil {
