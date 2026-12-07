@@ -196,7 +196,7 @@ func runV6ConcurrentPollPump(
 				continue
 			}
 
-			if !vc.closePending() && (oooBudget <= 0 || downlinkPendingBytes < oooBudget) {
+			if !vc.closePending() && !downlinkBackpressured {
 				if dispatchSeq < acked {
 					dispatchSeq = acked
 				}
