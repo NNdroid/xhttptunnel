@@ -138,7 +138,7 @@ The v6 Poll endpoint is:
 
 `POST <path>/.well-known/v6/poll?<session-salt>=<32-lowercase-hex>`
 
-The request body is exactly one client-to-server AEAD Data record; the response body is exactly one server-to-client AEAD Data record. Both use `application/octet-stream`, `Cache-Control: no-store`, no content encoding, and an exact canonical session-ID query. The endpoint has no legacy header authentication and does not inspect legacy target/network headers.
+The request body is exactly one client-to-server AEAD Data record. A normal response is one server-to-client AEAD Data record; after all queued downlink bytes have been dispatched, peer EOF is signalled by one authenticated empty Close record. HTTP status codes and headers never signal tunnel EOF. Both use `application/octet-stream`, `Cache-Control: no-store`, no content encoding, and an exact canonical session-ID query. The endpoint has no legacy header authentication and does not inspect legacy target/network headers.
 
 After authenticating and decoding the Poll envelope, the server obtains target and network exclusively from the active Noise session. It atomically admits the session into the existing target bridge and reliable buffers using the negotiated window/chunk limits. The uplink envelope is inserted through the existing bounded out-of-order reassembler; its returned cumulative receive offset is the response Ack. The downlink Ack is validated against the reliable send buffer before it can release buffered bytes. Downlink dispatch uses the existing per-session dispatch lock and retransmits unacknowledged bytes from the acknowledged cursor.
 
