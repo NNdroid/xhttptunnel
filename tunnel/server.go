@@ -1270,8 +1270,19 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 		rNetwork = NetTCP
 	}
 
-	listenTCP := func() (net.Listener, error) {
-		ln, err := net.Listen("tcp", rListenAddr)
+	// Windows and some managed environments reserve portions of the TCP
+	// ephemeral range for UDP. For a dynamic HTTP/3 listener, selecting TCP
+	// first and then trying to claim the same UDP port can therefore fail
+	// repeatedly even though usable UDP ports are available. Select UDP's
+	// ephemeral port first, then claim the matching TCP port.
+	const maxEphemeralPortRetries = 32
+	ephemeralPair := false
+	if rNetwork == NetBoth {
+		_, port, splitErr := net.SplitHostPort(rListenAddr)
+		ephemeralPair = splitErr == nil && port == "0"
+	}
+	listenTCP := func(addr string) (net.Listener, error) {
+		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			return nil, err
 		}
@@ -1284,8 +1295,8 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 		}
 		return ln, nil
 	}
-	if rNetwork == NetTCP || rNetwork == NetBoth {
-		ln, err := listenTCP()
+	if rNetwork == NetTCP || (rNetwork == NetBoth && !ephemeralPair) {
+		ln, err := listenTCP(rListenAddr)
 		if err != nil {
 			return nil, err
 		}
@@ -1293,47 +1304,47 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 		xl.srvTCP = true
 	}
 	if rNetwork == NetUDP || rNetwork == NetBoth {
-		// Independent TCP and UDP :0 binds choose unrelated ports. H3 has to
-		// use the same externally advertised port as HTTPS. On platforms with
-		// excluded/reserved ephemeral ports, however, the matching UDP bind
-		// can be rejected even though TCP successfully claimed that port.
-		// For an ephemeral tcp+udp listener, retry the pair with a fresh TCP
-		// port instead of failing the entire HTTP/3 listener on that collision.
-		const maxEphemeralPortRetries = 16
-		ephemeralPair := false
-		if rNetwork == NetBoth {
-			_, port, splitErr := net.SplitHostPort(rListenAddr)
-			ephemeralPair = splitErr == nil && port == "0"
-		}
 		var (
 			udpLn net.PacketConn
 			err   error
 		)
-		for attempt := 0; ; attempt++ {
+		if ephemeralPair {
+			// Bind UDP first so the OS chooses a port from its usable UDP
+			// ephemeral range. Then bind TCP to exactly that port. If TCP
+			// cannot claim it, release UDP and retry with another UDP port.
+			for attempt := 0; attempt < maxEphemeralPortRetries; attempt++ {
+				udpLn, err = net.ListenPacket("udp", rListenAddr)
+				if err != nil {
+					break
+				}
+				ln, tcpErr := listenTCP(udpLn.LocalAddr().String())
+				if tcpErr == nil {
+					xl.ln, xl.uln = ln, udpLn
+					xl.srvTCP, xl.srvUDP = true, true
+					break
+				}
+				_ = udpLn.Close()
+				udpLn = nil
+				err = tcpErr
+			}
+			if xl.ln == nil || xl.uln == nil {
+				return nil, fmt.Errorf("bind matching TCP/UDP ephemeral port after %d attempts: %w", maxEphemeralPortRetries, err)
+			}
+		} else {
 			udpListenAddr := rListenAddr
 			if xl.ln != nil {
 				udpListenAddr = xl.ln.Addr().String()
 			}
 			udpLn, err = net.ListenPacket("udp", udpListenAddr)
-			if err == nil || !ephemeralPair || attempt >= maxEphemeralPortRetries {
-				break
+			if err != nil {
+				if xl.ln != nil {
+					_ = xl.ln.Close()
+				}
+				return nil, err
 			}
-			_ = xl.ln.Close()
-			nextTCP, tcpErr := listenTCP()
-			if tcpErr != nil {
-				err = fmt.Errorf("retry matching TCP/UDP ephemeral bind: %w (previous UDP bind: %v)", tcpErr, err)
-				break
-			}
-			xl.ln = nextTCP
+			xl.uln = udpLn
+			xl.srvUDP = true
 		}
-		if err != nil {
-			if xl.ln != nil {
-				_ = xl.ln.Close()
-			}
-			return nil, err
-		}
-		xl.uln = udpLn
-		xl.srvUDP = true
 	}
 
 	// The session registry lives in the state; the reaper itself is started
