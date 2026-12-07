@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -232,5 +233,74 @@ func TestV6RecordLayerBindsSessionIDAndRejectsExhaustion(t *testing.T) {
 	client.sendSeq.Store(math.MaxUint64)
 	if _, err := client.Seal(v6RecordTypeData, []byte("must not wrap")); !errors.Is(err, errV6RecordExhausted) {
 		t.Fatalf("send sequence exhaustion error = %v", err)
+	}
+}
+
+
+func TestReplayWindowShiftAcrossEveryWordBoundary(t *testing.T) {
+	const oldHighest = uint64(8192)
+	committedOffsets := []uint64{0, 1, 2, 7, 31, 62, 63, 64, 65, 66, 95, 126, 127, 128, 129, 191, 192, 255, 256, 1023, 2047, 4030, 4093, 4094, 4095}
+	deltas := []uint64{1, 2, 7, 31, 32, 63, 64, 65, 66, 127, 128, 129, 255, 256, 1023, 2047, 4031, 4094, 4095}
+
+	for _, delta := range deltas {
+		t.Run(fmt.Sprintf("delta_%d", delta), func(t *testing.T) {
+			var window replayWindow
+			window.commit(oldHighest)
+			for _, offset := range committedOffsets {
+				if offset == 0 {
+					continue
+				}
+				window.commit(oldHighest - offset)
+			}
+
+			newHighest := oldHighest + delta
+			window.commit(newHighest)
+			if window.highest != newHighest {
+				t.Fatalf("highest = %d, want %d", window.highest, newHighest)
+			}
+
+			committed := make(map[uint64]bool, len(committedOffsets)+1)
+			committed[newHighest] = true
+			for _, oldOffset := range committedOffsets {
+				if oldOffset+delta < v6RecordWindowBits {
+					committed[oldHighest-oldOffset] = true
+				}
+			}
+
+			for offset := uint64(0); offset < v6RecordWindowBits; offset++ {
+				sequence := newHighest - offset
+				wantAccept := !committed[sequence]
+				if got := window.mayAccept(sequence); got != wantAccept {
+					t.Fatalf("offset %d (sequence %d): mayAccept=%v, want %v", offset, sequence, got, wantAccept)
+				}
+			}
+			if window.mayAccept(newHighest - v6RecordWindowBits) {
+				t.Fatalf("sequence immediately outside the %d-bit window was accepted", v6RecordWindowBits)
+			}
+		})
+	}
+}
+
+func TestReplayWindowShiftClearsAtAndBeyondWindowSize(t *testing.T) {
+	for _, delta := range []uint64{v6RecordWindowBits, v6RecordWindowBits + 1, 1 << 20} {
+		t.Run(fmt.Sprintf("delta_%d", delta), func(t *testing.T) {
+			var window replayWindow
+			window.commit(10000)
+			window.commit(9999)
+			window.commit(10000 - (v6RecordWindowBits - 1))
+			window.commit(10000 + delta)
+
+			for offset := uint64(1); offset < v6RecordWindowBits; offset++ {
+				if !window.mayAccept(window.highest - offset) {
+					t.Fatalf("old sequence at offset %d remained marked after full-window shift", offset)
+				}
+			}
+			if window.mayAccept(window.highest - v6RecordWindowBits) {
+				t.Fatal("sequence immediately outside replay window was accepted")
+			}
+			if window.mayAccept(window.highest) {
+				t.Fatal("new highest sequence was not marked as committed")
+			}
+		})
 	}
 }
