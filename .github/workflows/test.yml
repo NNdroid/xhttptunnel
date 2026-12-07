@@ -329,16 +329,35 @@ jobs:
           fi
 
           # A short-lived broken commit can be the immediate parent of a
-          # repaired commit. Do not let an unbuildable baseline turn the
-          # benchmark gate red before any benchmark comparison occurs. Walk
-          # back to the nearest ancestor whose Go packages compile.
+          # repaired commit. Probe each ancestor in an isolated worktree and
+          # select the nearest one whose Go packages compile.
           candidate="$ref"
           selected=""
           for attempt in $(seq 1 12); do
             if ! git cat-file -e "${candidate}^{commit}" 2>/dev/null; then
               break
             fi
-            if go test ./... -run '^
+            probe="$RUNNER_TEMP/bench-baseline-probe"
+            git worktree add --quiet --detach "$probe" "$candidate"
+            if ( cd "$probe" && go test ./... -run '^$' -count=1 >/dev/null 2>&1 ); then
+              git worktree remove --force "$probe"
+              selected="$candidate"
+              break
+            fi
+            git worktree remove --force "$probe"
+            parent="$(git rev-parse "${candidate}^" 2>/dev/null || true)"
+            if [ -z "$parent" ]; then
+              break
+            fi
+            candidate="$parent"
+          done
+          if [ -n "$selected" ]; then
+            echo "ref=$selected" >> "$GITHUB_OUTPUT"
+            echo "Benchmark baseline: $selected (nearest buildable ancestor)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No buildable ancestor found; skipping benchmark gate." >> "$GITHUB_STEP_SUMMARY"
+            echo "ref=" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Benchmark current HEAD
         if: steps.base.outputs.ref != ''
