@@ -59,6 +59,8 @@ type activeV6Session struct {
 	// bridgeMu serializes the one-time admission of the v6 session into the
 	// existing target bridge. pollSlots bounds concurrent long-poll handlers.
 	bridgeMu  sync.Mutex
+	streamMu  sync.Mutex
+	stream    *v6StreamCoordinator
 	vConn     *meekVirtualConn
 	pollSlots chan struct{}
 }
