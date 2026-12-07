@@ -592,3 +592,75 @@ func TestOverlappingStaleOOORangesMergeInSequenceOrder(t *testing.T) {
 			len(vc.oooBuf), vc.oooBytes, vc.oooMinValid)
 	}
 }
+
+func TestConcurrentReaderReleasesBlockedOOOWriter(t *testing.T) {
+	vc := newMeekVirtualConn("ooo-reader-writer-backpressure", nil, nil, nil)
+	defer vc.Close()
+
+	vc.readCond.L.Lock()
+	vc.maxReadBytes = 4
+	vc.maxOOOBytes = 4
+	vc.readCond.L.Unlock()
+
+	if _, err := vc.PutReadDataContext(context.Background(), 0, []byte("HEAD")); err != nil {
+		t.Fatalf("fill read buffer: %v", err)
+	}
+	if _, err := vc.PutReadDataContext(context.Background(), 8, []byte("TAIL")); err != nil {
+		t.Fatalf("fill OOO budget: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	writerResult := make(chan error, 1)
+	writerStarted := make(chan struct{})
+	go func() {
+		close(writerStarted)
+		_, err := vc.PutReadDataContext(ctx, 12, []byte("NEXT"))
+		writerResult <- err
+	}()
+	<-writerStarted
+
+	// The OOO byte budget is exhausted, so a new sequence must remain
+	// blocked until the reader advances the gap and drains the cached tail.
+	select {
+	case err := <-writerResult:
+		t.Fatalf("writer returned before reader released OOO capacity: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	readChunk := func(want string) {
+		t.Helper()
+		buf := make([]byte, len(want))
+		n, err := vc.Read(buf)
+		if err != nil || n != len(want) || string(buf) != want {
+			t.Fatalf("Read() = %d, %q, %v; want %q", n, buf[:n], err, want)
+		}
+	}
+
+	readChunk("HEAD")
+	if _, err := vc.PutReadDataContext(context.Background(), 4, []byte("GAP!")); err != nil {
+		t.Fatalf("fill missing sequence gap: %v", err)
+	}
+	// Consuming GAP! gives drainContiguous room to move TAIL out of OOO,
+	// which releases the budget and wakes the blocked writer.
+	readChunk("GAP!")
+
+	select {
+	case err := <-writerResult:
+		if err != nil {
+			t.Fatalf("blocked writer after reader drain: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("blocked writer was not awakened after reader released OOO capacity")
+	}
+
+	readChunk("TAIL")
+	readChunk("NEXT")
+
+	vc.readCond.L.Lock()
+	defer vc.readCond.L.Unlock()
+	if len(vc.oooBuf) != 0 || vc.oooBytes != 0 || vc.nextReadSeq != 16 {
+		t.Fatalf("final OOO state: entries=%d bytes=%d nextReadSeq=%d",
+			len(vc.oooBuf), vc.oooBytes, vc.nextReadSeq)
+	}
+}
