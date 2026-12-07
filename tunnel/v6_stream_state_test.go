@@ -83,3 +83,29 @@ func TestV6StreamCoordinatorAbortCancelsCompanion(t *testing.T) {
 		t.Fatalf("attach after abort error = %v, want %v", err, errV6StreamTerminated)
 	}
 }
+
+
+func TestV6StreamCoordinatorUplinkHalfCloseKeepsDownlinkAlive(t *testing.T) {
+	coordinator := newV6StreamCoordinator(context.Background())
+	id := testV6StreamID(6)
+	down, err := coordinator.Attach(id, v6StreamDownlink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, err := coordinator.Attach(id, v6StreamUplink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up.Complete()
+	select {
+	case <-down.Context().Done():
+		t.Fatal("uplink half-close cancelled the downlink")
+	default:
+	}
+	down.Complete()
+	select {
+	case <-up.Context().Done():
+	case <-time.After(time.Second):
+		t.Fatal("both directional Close records did not terminate the stream")
+	}
+}
