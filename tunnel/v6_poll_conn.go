@@ -92,13 +92,18 @@ func newV6PollXHTTPConn(ctx context.Context, session v6PollSession, local, remot
 				// A local Close may interrupt an idle long poll, but never
 				// cancels a data-bearing request whose body may be in flight.
 				idleCtx, cancelIdle := context.WithCancel(requestCtx)
-				stopClose := context.AfterFunc(vc.closedSignal(), cancelIdle)
+				go func() {
+					select {
+					case <-vc.closedSignal():
+						cancelIdle()
+					case <-idleCtx.Done():
+					}
+				}()
 				if retry {
 					result, err = session.PollRetry(idleCtx, pendingSeq, peerAck, nil)
 				} else {
 					result, err = session.Poll(idleCtx, pendingSeq, peerAck, nil)
 				}
-				stopClose()
 				cancelIdle()
 			} else if retry {
 				result, err = session.PollRetry(requestCtx, pendingSeq, peerAck, pending)
