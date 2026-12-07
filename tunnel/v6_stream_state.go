@@ -31,6 +31,7 @@ type v6StreamCoordinator struct {
 }
 
 type v6StreamLeaseState struct {
+	mu sync.Mutex
 	id [16]byte
 
 	ctx    context.Context
@@ -79,6 +80,8 @@ func (c *v6StreamCoordinator) Attach(id [16]byte, role v6StreamRole) (*v6StreamL
 		}
 	}
 	state := c.state
+	state.mu.Lock()
+	defer state.mu.Unlock()
 	if state.terminal || state.ctx.Err() != nil {
 		return nil, errV6StreamTerminated
 	}
@@ -98,11 +101,7 @@ func (c *v6StreamCoordinator) Attach(id [16]byte, role v6StreamRole) (*v6StreamL
 		state.uplink = true
 	}
 	if state.downlink && state.uplink {
-		select {
-		case <-state.pairReady:
-		default:
-			close(state.pairReady)
-		}
+		close(state.pairReady)
 	}
 	return &v6StreamLease{state: state, role: role}, nil
 }
@@ -142,21 +141,30 @@ func (l *v6StreamLease) Complete() {
 	}
 	l.once.Do(func() {
 		state := l.state
-		stateMu := &v6StreamCoordinatorStateMu
-		_ = stateMu
+		state.mu.Lock()
+		if l.role == v6StreamDownlink {
+			state.downClosed = true
+		} else if l.role == v6StreamUplink {
+			state.upClosed = true
+		}
+		if state.downClosed && state.upClosed && !state.terminal {
+			state.terminal = true
+			state.cancel()
+		}
+		state.mu.Unlock()
 	})
 }
-
-var v6StreamCoordinatorStateMu sync.Mutex
 
 func (l *v6StreamLease) Abort() {
 	if l == nil || l.state == nil {
 		return
 	}
 	l.once.Do(func() {
-		v6StreamCoordinatorStateMu.Lock()
-		l.state.terminal = true
-		l.state.cancel()
-		v6StreamCoordinatorStateMu.Unlock()
+		l.state.mu.Lock()
+		if !l.state.terminal {
+			l.state.terminal = true
+			l.state.cancel()
+		}
+		l.state.mu.Unlock()
 	})
 }
