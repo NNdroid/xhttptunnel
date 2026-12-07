@@ -135,7 +135,6 @@ func TestV6PollEnvelopeIsProtectedByRecordLayer(t *testing.T) {
 	}
 }
 
-
 func FuzzV6PollEnvelopeParser(f *testing.F) {
 	valid, err := marshalV6PollEnvelope(V6PollEnvelope{
 		Seq: 0x0102030405060708, Ack: 0x1112131415161718,
