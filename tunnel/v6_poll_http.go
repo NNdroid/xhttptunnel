@@ -209,16 +209,3 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	_, _ = w.Write(responseRecord)
 }
 
-func (st *serverState) writeV6PollCloseRecord(w http.ResponseWriter, active *activeV6Session) {
-	record, err := active.recordLayer.Seal(v6RecordTypeClose, nil)
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	active.lastActive.Store(time.Now().Unix())
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(len(record)))
-	w.Header().Set("Access-Control-Allow-Origin", st.corsAllowOrigin())
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(record)
-}
