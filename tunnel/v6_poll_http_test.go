@@ -81,13 +81,23 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 		"",
 		nil,
 	)
-	_, err := clientSession.Poll(context.Background(), 0, 0, []byte("client bytes"))
+	pollCtx, cancelPoll := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelPoll()
+	_, err := clientSession.Poll(pollCtx, 0, 0, []byte("client bytes"))
 	if err != nil {
 		t.Fatalf("uplink Poll: %v", err)
 	}
-	second, err := clientSession.Poll(context.Background(), uint64(len("client bytes")), 0, nil)
-	if err != nil {
-		t.Fatalf("downlink Poll: %v", err)
+	var second V6PollEnvelope
+	var downAck uint64
+	for len(second.Payload) == 0 {
+		second, err = clientSession.Poll(pollCtx, uint64(len("client bytes")), downAck, nil)
+		if err != nil {
+			t.Fatalf("downlink Poll: %v", err)
+		}
+		downAck = second.Seq + uint64(len(second.Payload))
+		if pollCtx.Err() != nil && len(second.Payload) == 0 {
+			t.Fatalf("downlink Poll timed out: %v", pollCtx.Err())
+		}
 	}
 	if !bytes.Equal(second.Payload, []byte("server bytes")) {
 		t.Fatalf("downlink payload = %q, want %q", second.Payload, "server bytes")
