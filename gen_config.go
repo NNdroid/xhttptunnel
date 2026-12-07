@@ -66,20 +66,20 @@ type genSpec struct {
 	LogLevel string
 	Dump     bool
 
-	MaxSessions      int
-	MaxSessionsPerIP int
-	HealthPath       string
-	MinProtoVersion  int
-	ChunkSizeKB                int
+	MaxSessions               int
+	MaxSessionsPerIP          int
+	HealthPath                string
+	MinProtoVersion           int
+	ChunkSizeKB               int
 	MaxConcurrentPollRequests int
-	MaxPollWorkers             int
-	Padding                    string
-	WindowSizeMB     int
-	BufferBudgetMB   int
-	LongPollTimeout  int
-	MaxConns         int
-	IdleTimeout      int
-	MaxIdleConns     int
+	MaxPollWorkers            int
+	Padding                   string
+	WindowSizeMB              int
+	BufferBudgetMB            int
+	LongPollTimeout           int
+	MaxConns                  int
+	IdleTimeout               int
+	MaxIdleConns              int
 	// "loopback", "all", or a comma-separated list of host:port / :port /
 	// host: / [host] / *, each optionally prefixed tcp:// or udp://.
 	AllowedTargets string
@@ -204,39 +204,39 @@ func (s *genSpec) build() (*FileConfig, error) {
 	}
 
 	cfg := &FileConfig{
-		Mode:                mode,
-		Listen:              s.Listen,
-		Path:                s.Path,
-		ServerURL:           s.Server,
-		Target:              s.Target,
-		SelfSign:            s.SelfSign,
-		SelfSignCN:          s.SelfSignCN,
-		Cert:                s.Cert,
-		Key:                 s.Key,
-		Fallback:            s.Fallback,
-		SNI:                 s.SNI,
-		Host:                s.Host,
-		ALPN:                s.ALPN,
-		StreamMode:          s.StreamMode,
-		Fingerprint:         s.Fingerprint,
-		LogLevel:            s.LogLevel,
-		Dump:                s.Dump,
-		MaxSessions:         s.MaxSessions,
-		MaxSessionsPerIP:    s.MaxSessionsPerIP,
-		HealthPath:          s.HealthPath,
-		MinProtoVersion:     s.MinProtoVersion,
-		ChunkSizeKB:         s.ChunkSizeKB,
+		Mode:                      mode,
+		Listen:                    s.Listen,
+		Path:                      s.Path,
+		ServerURL:                 s.Server,
+		Target:                    s.Target,
+		SelfSign:                  s.SelfSign,
+		SelfSignCN:                s.SelfSignCN,
+		Cert:                      s.Cert,
+		Key:                       s.Key,
+		Fallback:                  s.Fallback,
+		SNI:                       s.SNI,
+		Host:                      s.Host,
+		ALPN:                      s.ALPN,
+		StreamMode:                s.StreamMode,
+		Fingerprint:               s.Fingerprint,
+		LogLevel:                  s.LogLevel,
+		Dump:                      s.Dump,
+		MaxSessions:               s.MaxSessions,
+		MaxSessionsPerIP:          s.MaxSessionsPerIP,
+		HealthPath:                s.HealthPath,
+		MinProtoVersion:           s.MinProtoVersion,
+		ChunkSizeKB:               s.ChunkSizeKB,
 		MaxConcurrentPollRequests: s.MaxConcurrentPollRequests,
-		MaxPollWorkers:             s.MaxPollWorkers,
-		Padding:             s.Padding,
-		WindowSizeMB:        s.WindowSizeMB,
-		BufferBudgetMB:      s.BufferBudgetMB,
-		LongPollTimeout:     s.LongPollTimeout,
-		MaxConns:            s.MaxConns,
-		IdleTimeout:         s.IdleTimeout,
-		MaxIdleConnsPerHost: s.MaxIdleConns,
-		TrustProxyHeaders:   s.TrustProxy,
-		Brutal:              s.brutal(),
+		MaxPollWorkers:            s.MaxPollWorkers,
+		Padding:                   s.Padding,
+		WindowSizeMB:              s.WindowSizeMB,
+		BufferBudgetMB:            s.BufferBudgetMB,
+		LongPollTimeout:           s.LongPollTimeout,
+		MaxConns:                  s.MaxConns,
+		IdleTimeout:               s.IdleTimeout,
+		MaxIdleConnsPerHost:       s.MaxIdleConns,
+		TrustProxyHeaders:         s.TrustProxy,
+		Brutal:                    s.brutal(),
 	}
 
 	psk, err := s.resolvePSK(mode)
