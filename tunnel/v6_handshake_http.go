@@ -50,7 +50,7 @@ type activeV6Session struct {
 	activityMu sync.Mutex
 	retiring   bool
 
-	// lifetimeCtx is cancelled as soon as an authenticated Close is accepted.
+	// lifetimeCtx is cancelled as soon as Close or idle retirement claims the session.
 	// Poll handlers derive their request work from it so a parked long-poll can
 	// release mu before Close waits for exclusive ownership.
 	lifetimeCtx    context.Context
