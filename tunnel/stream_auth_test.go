@@ -111,6 +111,7 @@ func TestStreamUplinkRejectsUnauthenticatedFrameBeforeStateMutation(t *testing.T
 	r := httptest.NewRequest("POST", "http://example.test/stream", bytes.NewReader(wire))
 	r.Header.Set(namer.name(slotNetwork), "tcp")
 	r.Header.Set(namer.name(slotTarget), "example.com:443")
+	r.Header.Set(streamFrameAuthHeader, streamFrameAuthAlgorithm)
 	serveStreamUplinkWithCred(httptest.NewRecorder(), r, newServerState(1), vc, "auth-session", requestCred{key: "server-psk", proto: offeredProtoVersion}, namer)
 	if !vc.isClosed() {
 		t.Fatal("session remained open after invalid frame MAC")
@@ -120,7 +121,7 @@ func TestStreamUplinkRejectsUnauthenticatedFrameBeforeStateMutation(t *testing.T
 	}
 }
 
-func TestAuthenticatedStreamMACStateReuseAndLegacyProtocol(t *testing.T) {
+func TestAuthenticatedStreamMACStateReuseAndProtocolV5Only(t *testing.T) {
 	keys, err := deriveStreamFrameKeys("secret", "state-reuse", "tcp", "127.0.0.1:443")
 	if err != nil {
 		t.Fatal(err)
@@ -162,5 +163,25 @@ func TestAuthenticatedStreamMACStateReuseAndLegacyProtocol(t *testing.T) {
 	}
 	if supportsAuthenticatedStream(requestCred{proto: streamFrameAuthProtoVersion}) {
 		t.Fatal("Stream without an authenticated PSK was allowed")
+	}
+}
+
+
+func TestStreamUplinkRejectsMissingOrDifferentMACAlgorithm(t *testing.T) {
+	for _, algorithm := range []string{"", "hmac-sha256-128-v1", "unknown"} {
+		t.Run(algorithm, func(t *testing.T) {
+			vc := newMeekVirtualConn("strict-mac", nil, nil, nil)
+			namer := defaultHeaderNamer()
+			r := httptest.NewRequest("POST", "http://example.test/stream", bytes.NewReader(nil))
+			r.Header.Set(namer.name(slotNetwork), "tcp")
+			r.Header.Set(namer.name(slotTarget), "example.com:443")
+			if algorithm != "" {
+				r.Header.Set(streamFrameAuthHeader, algorithm)
+			}
+			serveStreamUplinkWithCred(httptest.NewRecorder(), r, newServerState(1), vc, "strict-mac", requestCred{key: "server-psk", proto: offeredProtoVersion}, namer)
+			if !vc.isClosed() {
+				t.Fatal("session remained open after missing or mismatched MAC algorithm")
+			}
+		})
 	}
 }
