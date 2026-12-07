@@ -52,6 +52,10 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	if active.config.Mode == "stream" {
+		w.WriteHeader(http.StatusUpgradeRequired)
+		return
+	}
 	active.mu.RLock()
 	if active.closed || active.pollSlots == nil || !active.touch() {
 		active.mu.RUnlock()
