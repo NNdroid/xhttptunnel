@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestV6ClientSessionOfferIsPollOnly(t *testing.T) {
+func TestV6ClientSessionOfferRespectsExplicitTransportMode(t *testing.T) {
 	cfg := &DialConfig{Password: strings.Repeat("00", 32), StreamMode: "auto"}
 	offer, err := v6ClientSessionOffer(cfg)
 	if err != nil {
@@ -18,8 +18,12 @@ func TestV6ClientSessionOfferIsPollOnly(t *testing.T) {
 	}
 
 	cfg.StreamMode = "stream"
-	if _, err := v6ClientSessionOffer(cfg); err == nil {
-		t.Fatal("v6 unexpectedly offered an unimplemented Stream data path")
+	streamOffer, err := v6ClientSessionOffer(cfg)
+	if err != nil {
+		t.Fatalf("v6ClientSessionOffer stream: %v", err)
+	}
+	if len(streamOffer.Modes) != 1 || streamOffer.Modes[0] != "stream" {
+		t.Fatalf("v6 stream modes = %v, want [stream]", streamOffer.Modes)
 	}
 }
 
@@ -45,14 +49,15 @@ func TestNewClientV6RequiresCanonicalPSK(t *testing.T) {
 	}
 }
 
-func TestNewClientV6RejectsUnimplementedStreamMode(t *testing.T) {
-	_, err := NewClient(ClientConfig{
+func TestNewClientV6AcceptsExplicitStreamMode(t *testing.T) {
+	client, err := NewClient(ClientConfig{
 		ServerURL:       "https://example.test/tunnel",
 		PSK:             strings.Repeat("00", 32),
 		ProtocolVersion: 6,
 		StreamMode:      "stream",
 	})
-	if err == nil || !strings.Contains(err.Error(), "Poll mode only") {
-		t.Fatalf("NewClient v6 StreamMode error = %v, want Poll-only rejection", err)
+	if err != nil {
+		t.Fatalf("NewClient v6 StreamMode=stream: %v", err)
 	}
+	_ = client.Close()
 }
