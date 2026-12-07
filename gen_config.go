@@ -755,6 +755,7 @@ func renderClientConfig(cfg *FileConfig, withDocs bool) ([]byte, error) {
 		jsonLine{key: "cert", val: cfg.Cert},
 		jsonLine{key: "key", val: cfg.Key},
 		jsonLine{key: "chunk_size_kb", val: cfg.ChunkSizeKB},
+		jsonLine{key: "max_concurrent_poll_requests", val: cfg.MaxConcurrentPollRequests},
 		jsonLine{key: "max_poll_workers", val: cfg.MaxPollWorkers},
 		jsonLine{key: "padding", val: cfg.Padding},
 		jsonLine{key: "idle_timeout", val: cfg.IdleTimeout},

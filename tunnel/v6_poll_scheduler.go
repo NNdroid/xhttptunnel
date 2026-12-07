@@ -55,12 +55,12 @@ func pollConcurrencyLimit(n int) int {
 }
 
 type v6ConcurrentPollJob struct {
-	seq    uint64
-	end    uint64
+	seq     uint64
+	end     uint64
 	payload []byte
-	retry  bool
-	idle   bool
-	cancel context.CancelFunc
+	retry   bool
+	idle    bool
+	cancel  context.CancelFunc
 }
 
 type v6ConcurrentPollResult struct {
