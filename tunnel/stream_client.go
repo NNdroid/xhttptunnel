@@ -76,6 +76,10 @@ var errStreamUnavailable = errors.New("tunnel: streaming downlink unavailable")
 // (HTTP 401/407). Retrying cannot help, so the tunnel aborts with this.
 var errAuthRejected = errors.New("tunnel: authentication rejected by server")
 
+// errStreamProtocolMismatch means the peer does not implement mandatory
+// protocol-v5 keyed-BLAKE2s Stream frames. It is fatal, not a poll fallback.
+var errStreamProtocolMismatch = errors.New("tunnel: incompatible Stream protocol; protocol v5 keyed BLAKE2s required")
+
 // errTargetDenied reports that the server refused the session's target (HTTP
 // 403). attachOrCreateSession runs the allowlist before it registers the
 // session, so a poll retry cannot succeed — there is no session to poll and
@@ -422,6 +426,11 @@ func dialXHTTPStream(a streamDialArgs) (net.Conn, error) {
 				a.events.emit(TunnelDied{SessionID: a.sessionID, Target: a.targetAddr, Network: a.network, Reason: "auth rejected", Detail: err.Error()})
 				return
 			}
+			if errors.Is(err, errStreamProtocolMismatch) {
+				virtualConn.setCloseErr(err)
+				a.events.emit(TunnelDied{SessionID: a.sessionID, Target: a.targetAddr, Network: a.network, Reason: "incompatible Stream protocol", Detail: err.Error()})
+				return
+			}
 			if errors.Is(err, errTargetDenied) {
 				// A 403 must not reach the reconnect loop below: policy will not
 				// change while we sit here, and retrying just hammers the origin
@@ -726,6 +735,9 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 		if resp.StatusCode == http.StatusProxyAuthRequired || resp.StatusCode == http.StatusUnauthorized {
 			return false, errAuthRejected
 		}
+		if resp.StatusCode == http.StatusUpgradeRequired {
+			return false, errStreamProtocolMismatch
+		}
 		if resp.StatusCode == http.StatusForbidden {
 			a.events.emit(TargetDenied{SessionID: a.sessionID, Target: a.targetAddr, Network: a.network, Remote: resp.Request.RemoteAddr})
 			return false, errTargetDenied
@@ -740,7 +752,7 @@ func (a streamDialArgs) runStreamRound(pumpCtx context.Context, client *http.Cli
 		// A missing or different algorithm is a protocol mismatch, not a
 		// compatibility signal. Never start an unauthenticated upload.
 		_ = resp.Body.Close()
-		return false, fmt.Errorf("%w (origin does not support protocol-v5 keyed BLAKE2s Stream frames)", errStreamUnavailable)
+		return false, fmt.Errorf("%w (origin does not advertise the required Stream frame algorithm)", errStreamProtocolMismatch)
 	}
 	if resp.Header.Get(a.namer.name(slotDownstreamAccepted)) != "1" {
 		// Old origin or a proxy that dropped the header: it ran the long-poll
