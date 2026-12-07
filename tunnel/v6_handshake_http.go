@@ -115,6 +115,10 @@ func v6ConfirmEndpointPath(basePath string) string {
 	return strings.TrimRight(basePath, "/") + "/.well-known/v6/confirm"
 }
 
+func v6CloseEndpointPath(basePath string) string {
+	return strings.TrimRight(basePath, "/") + "/.well-known/v6/close"
+}
+
 func decodeV6SessionID(value string) ([16]byte, error) {
 	var sessionID [16]byte
 	if len(value) != 32 || strings.ToLower(value) != value {
@@ -396,5 +400,82 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 	st.activeV6Sessions[id] = active
 	st.sessionsMu.Unlock()
 
+	w.WriteHeader(http.StatusNoContent)
+}
+
+
+const v6CloseRecordBytes = v6RecordHeaderSize + v6RecordTagSize
+
+// handleV6CloseHTTP removes an active v6 session only after authenticating
+// its next client-to-server AEAD record as an empty Close record.
+func (st *serverState) handleV6CloseHTTP(w http.ResponseWriter, r *http.Request, endpointPath string) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.Method != http.MethodPost || r.URL.Path != endpointPath || r.URL.RawPath != "" {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if r.ContentLength > v6CloseRecordBytes || r.Header.Get("Content-Encoding") != "" {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/octet-stream" || len(params) != 0 {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 || query.Encode() != r.URL.RawQuery {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	sessionID, err := decodeV6SessionID(query.Get(saltParam))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	id := hex.EncodeToString(sessionID[:])
+	source := ipOnly(st.getClientIP(r))
+	if st.v6HandshakeLimiter == nil || !st.v6HandshakeLimiter.acquire(source, time.Now()) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	defer st.v6HandshakeLimiter.release()
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, int64(v6CloseRecordBytes)+1))
+	if err != nil || len(body) != v6CloseRecordBytes ||
+		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	st.sessionsMu.RLock()
+	active := st.activeV6Sessions[id]
+	st.sessionsMu.RUnlock()
+	if active == nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	recordType, payload, err := active.recordLayer.Open(body)
+	if err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if recordType != v6RecordTypeClose || len(payload) != 0 {
+		st.sessionsMu.Lock()
+		if st.activeV6Sessions[id] == active {
+			delete(st.activeV6Sessions, id)
+		}
+		st.sessionsMu.Unlock()
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	st.sessionsMu.Lock()
+	if st.activeV6Sessions[id] != active {
+		st.sessionsMu.Unlock()
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	delete(st.activeV6Sessions, id)
+	st.sessionsMu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }

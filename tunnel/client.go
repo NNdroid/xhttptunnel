@@ -2588,6 +2588,72 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	return c, nil
 }
 
+// OpenV6Session establishes an authenticated v6 Noise/AEAD session without
+// entering the legacy Poll or Stream handlers. It exposes record operations
+// for protocol integrations; it is not a net.Conn and does not yet transport
+// application bytes through the Poll/Stream data plane.
+func (c *Client) OpenV6Session(ctx context.Context, network, target string) (*V6Session, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("tunnel: v6 session requires a context")
+	}
+	if c.isClosed() {
+		return nil, fmt.Errorf("tunnel: client is closed")
+	}
+	if network != "tcp" && network != "udp" {
+		return nil, fmt.Errorf("tunnel: unsupported v6 network %q", network)
+	}
+	if err := validateV6Target(target); err != nil {
+		return nil, err
+	}
+	for {
+		n := c.dialCount.Add(1)
+		if n <= int64(c.maxConns) {
+			break
+		}
+		c.dialCount.Add(-1)
+		return nil, fmt.Errorf("tunnel: %w (limit %d)", ErrSessionLimit, c.maxConns)
+	}
+	release := func() { c.dialCount.Add(-1) }
+	failed := true
+	defer func() {
+		if failed {
+			release()
+		}
+	}()
+
+	cfg := c.dialCfg
+	isTLS, hostPort, _ := serverEndpoint(c.serverURL, cfg.Path)
+	nextProtos := buildNextProtos(cfg.ALPN)
+	protocol, err := detectProtocol(ctx, cfg, nextProtos, isTLS, hostPort)
+	if err != nil {
+		return nil, err
+	}
+	rt, _ := selectTransport(protocol, cfg, nextProtos, isTLS, hostPort)
+	if rt == nil {
+		return nil, fmt.Errorf("tunnel: could not create HTTP transport for v6 session")
+	}
+	origin := c.serverURL.Scheme + "://" + c.serverURL.Host
+	offer, err := v6ClientSessionOffer(cfg)
+	if err != nil {
+		return nil, err
+	}
+	httpClient := &http.Client{Transport: rt, Timeout: clientRequestTimeout}
+	recordLayer, negotiated, sessionID, err := performV6NoiseHandshakeHTTPWithHost(
+		ctx, httpClient, origin, cfg.Path, cfg.Password, target, network, offer, cfg.Host,
+	)
+	if err != nil {
+		return nil, err
+	}
+	session := newV6ClientSession(recordLayer, negotiated, sessionID, target, network, httpClient, origin, cfg.Path, cfg.Host, release)
+	if c.isClosed() {
+		failed = false
+		_ = session.Close()
+		return nil, fmt.Errorf("tunnel: client closed while v6 session was opening")
+	}
+	failed = false
+	return session, nil
+}
+
 // DialContext opens a tunnelled stream to addr on the server side. network
 // must be "tcp" (a byte stream) or "udp" (datagram framing — prefer DialUDP,
 // which makes the framing contract explicit).

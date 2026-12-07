@@ -27,6 +27,20 @@ func performV6NoiseHandshakeHTTP(
 	network string,
 	offer sessionConfigOffer,
 ) (*v6RecordLayer, negotiatedSessionConfig, [16]byte, error) {
+	return performV6NoiseHandshakeHTTPWithHost(ctx, client, origin, basePath, encodedPSK, target, network, offer, "")
+}
+
+func performV6NoiseHandshakeHTTPWithHost(
+	ctx context.Context,
+	client *http.Client,
+	origin string,
+	basePath string,
+	encodedPSK string,
+	target string,
+	network string,
+	offer sessionConfigOffer,
+	hostOverride string,
+) (*v6RecordLayer, negotiatedSessionConfig, [16]byte, error) {
 	if ctx == nil {
 		return nil, negotiatedSessionConfig{}, [16]byte{}, errV6HandshakeHTTP
 	}
@@ -70,7 +84,7 @@ func performV6NoiseHandshakeHTTP(
 	if err != nil {
 		return nil, negotiatedSessionConfig{}, [16]byte{}, err
 	}
-	response, err := postV6HandshakeBody(ctx, &httpClient, handshakeURL, message1)
+	response, err := postV6HandshakeBodyWithHost(ctx, &httpClient, handshakeURL, message1, hostOverride)
 	if err != nil {
 		return nil, negotiatedSessionConfig{}, [16]byte{}, err
 	}
@@ -105,7 +119,7 @@ func performV6NoiseHandshakeHTTP(
 	if err != nil {
 		return nil, negotiatedSessionConfig{}, [16]byte{}, err
 	}
-	confirmResponse, err := postV6HandshakeBody(ctx, &httpClient, confirmURL, confirmation)
+	confirmResponse, err := postV6HandshakeBodyWithHost(ctx, &httpClient, confirmURL, confirmation, hostOverride)
 	if err != nil {
 		return nil, negotiatedSessionConfig{}, [16]byte{}, err
 	}
@@ -131,12 +145,19 @@ func v6HandshakeURL(origin, endpointPath string, sessionID [16]byte) (string, er
 }
 
 func postV6HandshakeBody(ctx context.Context, client *http.Client, endpointURL string, body []byte) (*http.Response, error) {
+	return postV6HandshakeBodyWithHost(ctx, client, endpointURL, body, "")
+}
+
+func postV6HandshakeBodyWithHost(ctx context.Context, client *http.Client, endpointURL string, body []byte, hostOverride string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, errV6HandshakeHTTP
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Cache-Control", "no-store")
+	if hostOverride != "" {
+		req.Host = hostOverride
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errV6HandshakeHTTP

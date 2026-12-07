@@ -1,0 +1,224 @@
+package tunnel
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// V6RecordType identifies an authenticated record carried by a v6 session.
+type V6RecordType byte
+
+const (
+	V6RecordData      V6RecordType = V6RecordType(v6RecordTypeData)
+	V6RecordAck       V6RecordType = V6RecordType(v6RecordTypeAck)
+	V6RecordKeepalive V6RecordType = V6RecordType(v6RecordTypeKeepalive)
+	V6RecordControl   V6RecordType = V6RecordType(v6RecordTypeControl)
+	V6RecordClose     V6RecordType = V6RecordType(v6RecordTypeClose)
+)
+
+// V6SessionInfo is the immutable identity and negotiated configuration of an
+// authenticated v6 record session.
+type V6SessionInfo struct {
+	SessionID       string
+	Target          string
+	Network         string
+	ProtocolVersion int
+	ChunkSizeBytes  int
+	WindowSizeBytes int64
+	MaxPollWorkers  int
+	LongPollTimeout time.Duration
+	Mode            string
+	PadBody         bool
+}
+
+// V6Session is an authenticated Noise/AEAD record session. It is deliberately
+// separate from net.Conn until the v6 Poll and Stream data paths are wired.
+type V6Session struct {
+	mu           sync.Mutex
+	recordLayer  *v6RecordLayer
+	sessionID    [16]byte
+	info         V6SessionInfo
+	httpClient   *http.Client
+	origin       string
+	basePath     string
+	hostOverride string
+	release      func()
+	closeOnce    sync.Once
+	closeErr     error
+}
+
+func v6ClientSessionOffer(cfg *DialConfig) (sessionConfigOffer, error) {
+	if cfg == nil {
+		return sessionConfigOffer{}, fmt.Errorf("tunnel: missing v6 client configuration")
+	}
+	window, err := windowBytes(cfg.WindowSizeMB)
+	if err != nil {
+		return sessionConfigOffer{}, err
+	}
+	chunk := int(currentMaxSendBufSize())
+	if cfg.ChunkSizeKB > 0 {
+		chunk = chunkSizeBytes(cfg.ChunkSizeKB)
+	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.StreamMode))
+	modes := []string{"stream", "poll"}
+	switch mode {
+	case "", "auto":
+	case "poll":
+		modes = []string{"poll"}
+	case "stream":
+		modes = []string{"stream"}
+	default:
+		return sessionConfigOffer{}, fmt.Errorf("tunnel: invalid v6 stream mode %q", cfg.StreamMode)
+	}
+	offer := sessionConfigOffer{
+		ProtocolVersion:  6,
+		ChunkSizeBytes:   chunk,
+		WindowSizeBytes: int64(window),
+		MaxPollWorkers:   pollWorkerLimit(cfg.MaxPollWorkers),
+		LongPollTimeout:  longPollTimeout,
+		Modes:            modes,
+		PadBody:          true,
+	}
+	if err := validateV6SessionOffer(offer); err != nil {
+		return sessionConfigOffer{}, err
+	}
+	return offer, nil
+}
+
+func newV6ClientSession(
+	layer *v6RecordLayer,
+	negotiated negotiatedSessionConfig,
+	sessionID [16]byte,
+	target, network string,
+	client *http.Client,
+	origin, basePath, hostOverride string,
+	release func(),
+) *V6Session {
+	return &V6Session{
+		recordLayer: layer,
+		sessionID:   sessionID,
+		info: V6SessionInfo{
+			SessionID:       hex.EncodeToString(sessionID[:]),
+			Target:          target,
+			Network:          network,
+			ProtocolVersion: negotiated.ProtocolVersion,
+			ChunkSizeBytes:  negotiated.ChunkSizeBytes,
+			WindowSizeBytes: negotiated.WindowSizeBytes,
+			MaxPollWorkers:  negotiated.MaxPollWorkers,
+			LongPollTimeout: negotiated.LongPollTimeout,
+			Mode:            negotiated.Mode,
+			PadBody:         negotiated.PadBody,
+		},
+		httpClient:   client,
+		origin:       origin,
+		basePath:     basePath,
+		hostOverride: hostOverride,
+		release:      release,
+	}
+}
+
+// Info returns a copy of the immutable session identity and negotiated limits.
+func (s *V6Session) Info() V6SessionInfo {
+	if s == nil {
+		return V6SessionInfo{}
+	}
+	return s.info
+}
+
+// SealRecord authenticates and encrypts one application/control record.
+func (s *V6Session) SealRecord(recordType V6RecordType, plaintext []byte) ([]byte, error) {
+	if s == nil {
+		return nil, errV6RecordMalformed
+	}
+	switch recordType {
+	case V6RecordData, V6RecordAck, V6RecordKeepalive, V6RecordControl:
+	default:
+		return nil, errV6RecordType
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.recordLayer == nil {
+		return nil, errV6SessionClosed
+	}
+	return s.recordLayer.Seal(byte(recordType), plaintext)
+}
+
+// OpenRecord authenticates a complete peer record before returning plaintext.
+func (s *V6Session) OpenRecord(record []byte) (V6RecordType, []byte, error) {
+	if s == nil {
+		return 0, nil, errV6RecordMalformed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.recordLayer == nil {
+		return 0, nil, errV6SessionClosed
+	}
+	recordType, plaintext, err := s.recordLayer.Open(record)
+	if err != nil {
+		return 0, nil, err
+	}
+	if recordType == v6RecordTypeKeyConfirm {
+		return 0, nil, errV6RecordType
+	}
+	if recordType == v6RecordTypeClose && len(plaintext) != 0 {
+		return 0, nil, errV6RecordMalformed
+	}
+	return V6RecordType(recordType), plaintext, nil
+}
+
+var errV6SessionClosed = errors.New("tunnel: v6 session is closed")
+
+// CloseContext sends an authenticated Close record and releases the local
+// session slot. It is idempotent; a failed remote close still closes locally.
+func (s *V6Session) CloseContext(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		layer := s.recordLayer
+		s.recordLayer = nil
+		var record []byte
+		var err error
+		if layer == nil {
+			err = errV6SessionClosed
+		} else {
+			record, err = layer.Seal(v6RecordTypeClose, nil)
+		}
+		s.mu.Unlock()
+
+		if err == nil {
+			endpoint, urlErr := v6HandshakeURL(s.origin, v6CloseEndpointPath(s.basePath), s.sessionID)
+			if urlErr != nil {
+				err = urlErr
+			} else {
+				var response *http.Response
+				response, err = postV6HandshakeBodyWithHost(ctx, s.httpClient, endpoint, record, s.hostOverride)
+				if err == nil {
+					_, err = readV6HandshakeResponse(response, http.StatusNoContent, 0, false)
+				}
+			}
+		}
+		s.closeErr = err
+		if s.release != nil {
+			s.release()
+		}
+	})
+	return s.closeErr
+}
+
+// Close sends the authenticated close record with a bounded shutdown timeout.
+func (s *V6Session) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.CloseContext(ctx)
+}
