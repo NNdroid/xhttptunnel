@@ -133,8 +133,11 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		if err != nil {
 			if vConn.isClosed() {
 				upAck = vConn.consumedUpSeq()
-			} else {
+			} else if r.Context().Err() != nil {
 				w.WriteHeader(http.StatusRequestTimeout)
+				return
+			} else {
+				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 		}
