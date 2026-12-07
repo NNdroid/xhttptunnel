@@ -9,10 +9,10 @@ import (
 
 func TestV6ClientSessionOfferConcurrentPollRequests(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		cfg   DialConfig
-		want  int
-		bad   bool
+		name string
+		cfg  DialConfig
+		want int
+		bad  bool
 	}{
 		{name: "default", want: maxPumpWorkers},
 		{name: "serial", cfg: DialConfig{MaxConcurrentPollRequests: 1}, want: 1},

@@ -110,7 +110,7 @@ func TestNegotiateSessionConfigRejectsInvalidOffers(t *testing.T) {
 			name: "invalid workers",
 			client: func() sessionConfigOffer {
 				o := valid
-				o.MaxPollWorkers = 1
+				o.MaxPollWorkers = maxPollWorkersLimit + 1
 				return o
 			}(),
 			server: valid,
