@@ -949,6 +949,9 @@ func serverEndpoint(u *url.URL, path string) (isTLS bool, hostPort, reqURL strin
 }
 
 func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetAddr, network string) (net.Conn, error) {
+	if cfg != nil && cfg.ProtocolVersion == 6 {
+		return DialV6XHTTP(ctx, serverURL, cfg, targetAddr, network)
+	}
 	// Strict mode at the low-level entry point too, matching NewClient: a
 	// password-less dial would send unsigned requests that the strict server
 	// refuses one by one, silently producing a tunnel that can never
@@ -2251,7 +2254,11 @@ type DialConfig struct {
 	// Host overrides the HTTP Host header (ClientConfig.Host in the SDK path).
 	Host string
 	// Password is the pre-shared token (ClientConfig.PSK in the SDK path).
+	// ProtocolVersion 6 requires a canonical encoding of exactly 32 random PSK bytes.
 	Password string
+	// ProtocolVersion selects the wire protocol. Zero keeps the legacy path;
+	// 6 selects the strict Noise/AEAD Poll path with no legacy fallback.
+	ProtocolVersion int
 	// ALPN selects the transport protocol: "h3", "h2", "h1" or "auto"
 	// (ClientConfig.ALPN in the SDK path).
 	ALPN string
@@ -2355,6 +2362,10 @@ type ClientConfig struct {
 	// rejects an empty value rather than running an unauthenticated open
 	// mode.
 	PSK string
+	// ProtocolVersion selects the wire protocol. Zero keeps the legacy
+	// compatibility path; 6 selects Noise/AEAD v6 and requires a canonical
+	// encoding of exactly 32 random PSK bytes. v6 currently uses Poll mode.
+	ProtocolVersion int
 	// SNI overrides the TLS SNI. Empty derives it from ServerURL's host.
 	SNI string
 	// Host overrides the HTTP Host header. Empty derives it from ServerURL.
@@ -2493,6 +2504,17 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if cfg.PSK == "" {
 		return nil, fmt.Errorf("tunnel: a PSK is required (open/unauthenticated mode is not allowed)")
 	}
+	if cfg.ProtocolVersion != 0 && cfg.ProtocolVersion != 6 {
+		return nil, fmt.Errorf("tunnel: unsupported ProtocolVersion %d (want 0 or 6)", cfg.ProtocolVersion)
+	}
+	if cfg.ProtocolVersion == 6 {
+		if _, err := decodePSK(cfg.PSK); err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(strings.TrimSpace(cfg.StreamMode), "stream") {
+			return nil, fmt.Errorf("tunnel: protocol v6 currently supports Poll mode only")
+		}
+	}
 	switch strings.ToLower(strings.TrimSpace(cfg.StreamMode)) {
 	case "", "auto", "poll", "stream":
 	default:
@@ -2557,6 +2579,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	c.dialCfg = &DialConfig{
 		WindowSizeMB:           cfg.WindowSizeMB,
 		Password:               cfg.PSK,
+		ProtocolVersion:        cfg.ProtocolVersion,
 		Path:                   serverURL.Path,
 		SNI:                    sni,
 		Host:                   host,
@@ -2763,7 +2786,7 @@ func (c *Client) dialTracked(ctx context.Context, network, addr string) (net.Con
 	// client is provably alive and a socket is about to be opened, which is
 	// exactly when the value matters. Non-blocking by contract — see
 	// maybeBwExchange — so this never adds latency to the dial.
-	if c.dialCfg.Brutal.bwCapable() {
+	if c.dialCfg.ProtocolVersion != 6 && c.dialCfg.Brutal.bwCapable() {
 		c.maybeBwExchange(ctx)
 	}
 	for {
