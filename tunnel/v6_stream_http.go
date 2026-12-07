@@ -316,30 +316,22 @@ func (st *serverState) serveV6StreamUplink(
 	ctx context.Context,
 ) {
 	rc := http.NewResponseController(w)
-	if err := rc.EnableFullDuplex(); err != nil {
-		lease.Abort()
-		st.retireV6StreamSession(vConn.sessionID, active)
-		w.WriteHeader(http.StatusNotImplemented)
-		return
-	}
 	defer r.Body.Close()
 	stopBody := context.AfterFunc(ctx, func() { _ = r.Body.Close() })
 	defer stopBody()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	if err := rc.Flush(); err != nil {
+
+	abort := func(status int) {
 		lease.Abort()
 		st.retireV6StreamSession(vConn.sessionID, active)
-		return
+		w.WriteHeader(status)
 	}
-
 	reader := &streamDeadlineReader{r: r.Body, rc: rc}
 	for {
 		recordType, plaintext, err := readV6StreamRecord(reader, active.recordLayer)
 		if err != nil {
-			lease.Abort()
-			st.retireV6StreamSession(vConn.sessionID, active)
+			abort(http.StatusBadRequest)
 			return
 		}
 		active.touch()
@@ -352,8 +344,7 @@ func (st *serverState) serveV6StreamUplink(
 				maxPayload = v6MaxPollPayload
 			}
 			if decodeErr != nil || envelope.Retry || len(envelope.Payload) > maxPayload {
-				lease.Abort()
-				st.retireV6StreamSession(vConn.sessionID, active)
+				abort(http.StatusBadRequest)
 				return
 			}
 			if !vConn.writeBuf.validAck(envelope.Ack) {
@@ -386,10 +377,10 @@ func (st *serverState) serveV6StreamUplink(
 			if lease.Context().Err() != nil {
 				st.retireV6StreamSession(vConn.sessionID, active)
 			}
+			w.WriteHeader(http.StatusOK)
 			return
 		default:
-			lease.Abort()
-			st.retireV6StreamSession(vConn.sessionID, active)
+			abort(http.StatusBadRequest)
 			return
 		}
 	}
