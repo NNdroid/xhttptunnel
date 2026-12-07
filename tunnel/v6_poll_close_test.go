@@ -40,7 +40,7 @@ func TestV6ActiveSessionCloseCancelsPollRequestContext(t *testing.T) {
 	requestCtx, cancelRequest := active.requestContext(context.Background())
 	defer cancelRequest()
 
-	active.cancelRequests()
+	active.beginClosing()
 	select {
 	case <-requestCtx.Done():
 	case <-time.After(time.Second):
