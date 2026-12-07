@@ -1,0 +1,79 @@
+package tunnel
+
+import (
+	"bytes"
+	"context"
+	"net/url"
+	"testing"
+	"time"
+)
+
+func TestV6ConcurrentPollE2E_H1H2H3(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		scheme string
+		alpn   string
+	}{
+		{name: "http1", scheme: "tcp://127.0.0.1:0", alpn: "h1"},
+		{name: "http2", scheme: "tcp://127.0.0.1:0", alpn: "h2"},
+		{name: "http3", scheme: "tcp+udp://127.0.0.1:0", alpn: "h3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			defer cancel()
+
+			certDir := t.TempDir()
+			certFile := filepath.Join(certDir, "cert.pem")
+			keyFile := filepath.Join(certDir, "key.pem")
+			if err := GenerateSelfSignedCert(certFile, keyFile, "localhost"); err != nil {
+				t.Fatalf("generate test certificate: %v", err)
+			}
+
+			echoAddr, closeEcho := startTCPEchoServer(t)
+			defer closeEcho()
+
+			secret := "v6-concurrent-poll-" + tc.alpn
+			origin, err := ListenXHTTP(ctx, tc.scheme, "/stream", secret, certFile, keyFile, "")
+			if err != nil {
+				t.Fatalf("start %s origin: %v", tc.name, err)
+			}
+			defer origin.Close()
+			serveAcceptedTCPEcho(t, ctx, origin)
+
+			serverURL, err := url.Parse("https://" + origin.Addr().String() + "/stream")
+			if err != nil {
+				t.Fatalf("parse %s URL: %v", tc.name, err)
+			}
+			conn, err := DialXHTTP(ctx, serverURL, &DialConfig{
+				Password:               secret,
+				Path:                   "/stream",
+				SNI:                    "localhost",
+				ALPN:                   tc.alpn,
+				CertificateFingerprint: testCertificateFingerprint(t, certFile),
+				ProtocolVersion:        6,
+				StreamMode:             "poll",
+				ChunkSizeKB:            64,
+				MaxConcurrentPollRequests: 4,
+			}, echoAddr, "tcp")
+			if err != nil {
+				t.Fatalf("dial v6 %s tunnel: %v", tc.name, err)
+			}
+			defer conn.Close()
+
+			payload := make([]byte, 1<<20)
+			for i := range payload {
+				payload[i] = byte(i*31 + 7)
+			}
+			if _, err := conn.Write(payload); err != nil {
+				t.Fatalf("write %s payload: %v", tc.name, err)
+			}
+			got, err := readFullBefore(conn, len(payload), 25*time.Second)
+			if err != nil {
+				t.Fatalf("read %s echo: %v", tc.name, err)
+			}
+			if !bytes.Equal(got, payload) {
+				t.Fatalf("%s concurrent Poll echo mismatch", tc.name)
+			}
+		})
+	}
+}
