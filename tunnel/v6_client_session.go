@@ -38,8 +38,8 @@ type V6SessionInfo struct {
 }
 
 // V6Session is an authenticated Noise/AEAD record session. It exposes the
-// record and Poll operations used by the v6 net.Conn adapter; Stream mode is
-// intentionally not negotiated until its authenticated data path is ready.
+// authenticated record operations used by the v6 Poll and one-shot Stream
+// net.Conn adapters.
 type V6Session struct {
 	mu           sync.Mutex
 	recordLayer  *v6RecordLayer
