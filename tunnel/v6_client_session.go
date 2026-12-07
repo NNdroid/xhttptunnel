@@ -31,6 +31,8 @@ type V6SessionInfo struct {
 	ProtocolVersion int
 	ChunkSizeBytes  int
 	WindowSizeBytes int64
+	MaxConcurrentPollRequests int
+	// MaxPollWorkers is retained as a compatibility view of the negotiated limit.
 	MaxPollWorkers  int
 	LongPollTimeout time.Duration
 	Mode            string
@@ -77,11 +79,15 @@ func v6ClientSessionOffer(cfg *DialConfig) (sessionConfigOffer, error) {
 	default:
 		return sessionConfigOffer{}, fmt.Errorf("tunnel: invalid v6 stream mode %q", cfg.StreamMode)
 	}
+	concurrency, err := resolveV6PollConcurrency(cfg.MaxConcurrentPollRequests, cfg.MaxPollWorkers)
+	if err != nil {
+		return sessionConfigOffer{}, err
+	}
 	offer := sessionConfigOffer{
 		ProtocolVersion: 6,
 		ChunkSizeBytes:  chunk,
 		WindowSizeBytes: int64(window),
-		MaxPollWorkers:  pollWorkerLimit(cfg.MaxPollWorkers),
+		MaxPollWorkers:  concurrency,
 		LongPollTimeout: longPollTimeout,
 		Modes:           modes,
 		PadBody:         true,
@@ -111,7 +117,8 @@ func newV6ClientSession(
 			ProtocolVersion: negotiated.ProtocolVersion,
 			ChunkSizeBytes:  negotiated.ChunkSizeBytes,
 			WindowSizeBytes: negotiated.WindowSizeBytes,
-			MaxPollWorkers:  negotiated.MaxPollWorkers,
+			MaxConcurrentPollRequests: negotiated.MaxPollWorkers,
+			MaxPollWorkers:             negotiated.MaxPollWorkers,
 			LongPollTimeout: negotiated.LongPollTimeout,
 			Mode:            negotiated.Mode,
 			PadBody:         negotiated.PadBody,

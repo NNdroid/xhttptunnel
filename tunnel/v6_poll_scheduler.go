@@ -8,6 +8,52 @@ import (
 	"go.uber.org/zap"
 )
 
+// ValidateConcurrentPollRequests validates the public v6 Poll concurrency
+// setting. Zero selects the default; explicit values from 1 through 32 are
+// accepted, with one preserving the serial single-flight behavior.
+func ValidateConcurrentPollRequests(n int) error {
+	if n == 0 || (n >= 1 && n <= maxPollWorkersLimit) {
+		return nil
+	}
+	return fmt.Errorf("max_concurrent_poll_requests must be 0 or 1-%d", maxPollWorkersLimit)
+}
+
+func resolveV6PollConcurrency(requested, legacy int) (int, error) {
+	if requested != 0 && legacy != 0 && requested != legacy {
+		return 0, fmt.Errorf("tunnel: MaxConcurrentPollRequests and deprecated MaxPollWorkers disagree")
+	}
+	if requested == 0 {
+		requested = legacy
+	}
+	if err := ValidateConcurrentPollRequests(requested); err != nil {
+		return 0, err
+	}
+	return pollConcurrencyLimit(requested), nil
+}
+
+func pollConcurrency(info V6SessionInfo) int {
+	if info.MaxConcurrentPollRequests > 0 {
+		return pollConcurrencyLimit(info.MaxConcurrentPollRequests)
+	}
+	if info.MaxPollWorkers > 0 {
+		return pollConcurrencyLimit(info.MaxPollWorkers)
+	}
+	return maxPumpWorkers
+}
+
+func pollConcurrencyLimit(n int) int {
+	if n <= 0 {
+		return maxPumpWorkers
+	}
+	if n > maxPollWorkersLimit {
+		return maxPollWorkersLimit
+	}
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
 type v6ConcurrentPollJob struct {
 	seq    uint64
 	end    uint64

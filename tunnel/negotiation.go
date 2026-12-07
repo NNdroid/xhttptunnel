@@ -64,8 +64,8 @@ func validateSessionOffer(o sessionConfigOffer) error {
 	if o.WindowSizeBytes < 1<<20 || o.WindowSizeBytes > 64<<20 {
 		return fmt.Errorf("window size must be between 1 and 64 MiB")
 	}
-	if o.MaxPollWorkers < minPumpWorkers || o.MaxPollWorkers > maxPollWorkersLimit {
-		return fmt.Errorf("poll workers must be between %d and %d", minPumpWorkers, maxPollWorkersLimit)
+	if o.MaxPollWorkers < 1 || o.MaxPollWorkers > maxPollWorkersLimit {
+		return fmt.Errorf("concurrent Poll requests must be between 1 and %d", maxPollWorkersLimit)
 	}
 	if o.LongPollTimeout < time.Second || o.LongPollTimeout > 60*time.Second || o.LongPollTimeout%time.Millisecond != 0 {
 		return fmt.Errorf("long-poll timeout must be between 1s and 60s in whole milliseconds")

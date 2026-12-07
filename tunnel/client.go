@@ -1019,6 +1019,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 		dialCopy.sessionConfig = &negotiated
 		dialCopy.WindowSizeMB = int(negotiated.WindowSizeBytes >> 20)
 		dialCopy.ChunkSizeKB = negotiated.ChunkSizeBytes / 1000
+		dialCopy.MaxConcurrentPollRequests = negotiated.MaxPollWorkers
 		dialCopy.MaxPollWorkers = negotiated.MaxPollWorkers
 		dialCfg = &dialCopy
 		window = int(negotiated.WindowSizeBytes)
@@ -2283,6 +2284,18 @@ type DialConfig struct {
 	// against the CDN, so the ceiling times the chunk size is the per-session
 	// uplink's bandwidth-delay product; raise it together with the server's
 	// max_poll_workers, which admits them.
+	// MaxConcurrentPollRequests sets the maximum number of v6 Poll HTTP requests
+	// that may be in flight for one session. 0 selects the default (8);
+	// explicit values are 1-32, with 1 selecting serial Poll operation.
+	// The server's MaxConcurrentPollRequests must admit the negotiated value.
+	MaxConcurrentPollRequests int
+	// MaxPollWorkers is the deprecated compatibility alias for
+	// MaxConcurrentPollRequests. Do not set both.
+	// MaxConcurrentPollRequests sets the maximum number of v6 Poll HTTP requests
+	// in flight per session. 0 selects the default (8); explicit values are
+	// 1-32. Set to 1 to disable concurrent Poll requests. See DialConfig.
+	MaxConcurrentPollRequests int
+	// MaxPollWorkers is the deprecated compatibility alias. Do not set both.
 	MaxPollWorkers int
 	// MaxIdleConnsPerHost overrides the shared HTTP/1.1 transport's idle
 	// keep-alive socket pool per endpoint. 0 selects the default (512).
@@ -2521,7 +2534,15 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if err := cfg.Brutal.Validate("client"); err != nil {
 		return nil, err
 	}
-	if err := ValidatePollWorkers(cfg.MaxPollWorkers); err != nil {
+	if cfg.MaxConcurrentPollRequests != 0 && cfg.MaxPollWorkers != 0 &&
+		cfg.MaxConcurrentPollRequests != cfg.MaxPollWorkers {
+		return nil, fmt.Errorf("tunnel: MaxConcurrentPollRequests and deprecated MaxPollWorkers disagree")
+	}
+	if cfg.MaxConcurrentPollRequests != 0 {
+		if err := ValidateConcurrentPollRequests(cfg.MaxConcurrentPollRequests); err != nil {
+			return nil, err
+		}
+	} else if err := ValidatePollWorkers(cfg.MaxPollWorkers); err != nil {
 		return nil, err
 	}
 	if err := installDeclaredPadding("client", cfg.Padding); err != nil {
@@ -2585,7 +2606,8 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		QUICDial:               cfg.QUICDial,
 		TransportKey:           transportKey,
 		ChunkSizeKB:            cfg.ChunkSizeKB,
-		MaxPollWorkers:         cfg.MaxPollWorkers,
+		MaxConcurrentPollRequests: cfg.MaxConcurrentPollRequests,
+		MaxPollWorkers:             cfg.MaxPollWorkers,
 		MaxIdleConnsPerHost:    cfg.MaxIdleConnsPerHost,
 		StreamMode:             cfg.StreamMode,
 		Brutal:                 cfg.Brutal,

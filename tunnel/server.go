@@ -1618,6 +1618,10 @@ type ServerConfig struct {
 	// them — workers × chunk_size_kb is the per-session uplink's
 	// bandwidth-delay product in poll mode.
 	MaxUploadsPerSession int
+	// MaxConcurrentPollRequests is the public per-session limit for concurrent
+	// v6 Poll HTTP requests. 0 uses MaxUploadsPerSession or the default (8);
+	// explicit values are 1-32. Do not set both fields to different values.
+	MaxConcurrentPollRequests int
 	// Padding sets the frame padding rule for traffic this process emits, in
 	// the syntax documented on SetPadding ("400-600", "23:120-200,400:400-600",
 	// "off"). Empty leaves the process policy alone, and restating the rule in
@@ -1735,8 +1739,18 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if err := installDeclaredPadding("server", cfg.Padding); err != nil {
 		return nil, err
 	}
-	if err := ValidatePollWorkers(cfg.MaxUploadsPerSession); err != nil {
-		return nil, err
+	if cfg.MaxConcurrentPollRequests != 0 && cfg.MaxUploadsPerSession != 0 &&
+		cfg.MaxConcurrentPollRequests != cfg.MaxUploadsPerSession {
+		return nil, fmt.Errorf("tunnel: MaxConcurrentPollRequests and MaxUploadsPerSession disagree")
+	}
+	serverPollLimit := cfg.MaxConcurrentPollRequests
+	if serverPollLimit == 0 {
+		serverPollLimit = cfg.MaxUploadsPerSession
+	}
+	if serverPollLimit != 0 {
+		if err := ValidateConcurrentPollRequests(serverPollLimit); err != nil {
+			return nil, err
+		}
 	}
 
 	certFile, keyFile := cfg.CertFile, cfg.KeyFile
@@ -1775,7 +1789,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	state.trustProxy.Store(cfg.TrustProxyHeaders)
 	state.maxPerIP = cfg.MaxSessionsPerIP
 	state.minProto = cfg.MinProtoVersion
-	state.maxUploadsPerSession = pollWorkerLimit(cfg.MaxUploadsPerSession)
+	state.maxUploadsPerSession = pollConcurrencyLimit(serverPollLimit)
 	state.healthPath = cfg.HealthPath
 	state.corsOrigin = cfg.CORSOrigin
 	state.brutalCfg = cfg.Brutal
