@@ -34,7 +34,6 @@ func TestV6PollOpenAcceptsAuthenticatedPeerClose(t *testing.T) {
 	}
 }
 
-
 func TestV6ActiveSessionCloseCancelsPollRequestContext(t *testing.T) {
 	lifetimeCtx, cancelLifetime := context.WithCancel(context.Background())
 	active := &activeV6Session{lifetimeCtx: lifetimeCtx, cancelLifetime: cancelLifetime}
