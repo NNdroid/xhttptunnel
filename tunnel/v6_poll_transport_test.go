@@ -49,17 +49,22 @@ func TestV6ConcurrentPollE2E_H1H2H3(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse %s URL: %v", tc.name, err)
 			}
-			conn, err := DialXHTTP(ctx, serverURL, &DialConfig{
-				Password:                  secret,
-				Path:                      "/stream",
+			client, err := NewClient(ClientConfig{
+				ServerURL:                 serverURL.String(),
+				PSK:                       secret,
+				ProtocolVersion:           6,
 				SNI:                       "localhost",
 				ALPN:                      tc.alpn,
-				CertificateFingerprint:    testCertificateFingerprint(t, certFile),
-				ProtocolVersion:           6,
+				Fingerprint:               testCertificateFingerprint(t, certFile),
 				StreamMode:                "poll",
 				ChunkSizeKB:               64,
 				MaxConcurrentPollRequests: 4,
-			}, echoAddr, "tcp")
+			})
+			if err != nil {
+				t.Fatalf("create v6 %s client: %v", tc.name, err)
+			}
+			defer client.Close()
+			conn, err := client.DialV6Context(ctx, "tcp", echoAddr)
 			if err != nil {
 				t.Fatalf("dial v6 %s tunnel: %v", tc.name, err)
 			}
