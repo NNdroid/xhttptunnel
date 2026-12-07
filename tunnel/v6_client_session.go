@@ -77,13 +77,13 @@ func v6ClientSessionOffer(cfg *DialConfig) (sessionConfigOffer, error) {
 		return sessionConfigOffer{}, fmt.Errorf("tunnel: invalid v6 stream mode %q", cfg.StreamMode)
 	}
 	offer := sessionConfigOffer{
-		ProtocolVersion:  6,
-		ChunkSizeBytes:   chunk,
+		ProtocolVersion: 6,
+		ChunkSizeBytes:  chunk,
 		WindowSizeBytes: int64(window),
-		MaxPollWorkers:   pollWorkerLimit(cfg.MaxPollWorkers),
-		LongPollTimeout:  longPollTimeout,
-		Modes:            modes,
-		PadBody:          true,
+		MaxPollWorkers:  pollWorkerLimit(cfg.MaxPollWorkers),
+		LongPollTimeout: longPollTimeout,
+		Modes:           modes,
+		PadBody:         true,
 	}
 	if err := validateV6SessionOffer(offer); err != nil {
 		return sessionConfigOffer{}, err
@@ -106,7 +106,7 @@ func newV6ClientSession(
 		info: V6SessionInfo{
 			SessionID:       hex.EncodeToString(sessionID[:]),
 			Target:          target,
-			Network:          network,
+			Network:         network,
 			ProtocolVersion: negotiated.ProtocolVersion,
 			ChunkSizeBytes:  negotiated.ChunkSizeBytes,
 			WindowSizeBytes: negotiated.WindowSizeBytes,
