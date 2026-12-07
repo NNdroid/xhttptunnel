@@ -60,3 +60,18 @@ func TestV6StreamOpenControlRejectsNonCanonicalPayload(t *testing.T) {
 		t.Fatal("unknown stream role was accepted")
 	}
 }
+
+
+func TestV6StreamOpenHeaderRequiresCanonicalBase64URL(t *testing.T) {
+	client, server := newV6RecordLayerPair(t)
+	value, err := encodeV6StreamOpenHeader(client, testV6StreamID(0x54), v6StreamDownlink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeV6StreamOpenHeader(server, value, v6StreamDownlink); err != nil {
+		t.Fatalf("decode canonical header: %v", err)
+	}
+	if _, err := decodeV6StreamOpenHeader(server, value+"=", v6StreamDownlink); err == nil {
+		t.Fatal("padded Base64URL stream-open header was accepted")
+	}
+}
