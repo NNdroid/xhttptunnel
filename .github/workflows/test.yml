@@ -51,10 +51,10 @@ jobs:
     # so both get compile + vet + test-compile only. -race is unsupported on 386,
     # which is why the race job stays 64-bit.
     env:
-      # Same regex and the same per-benchmark MIN method as benchmark-regression,
+      # Same regex and per-benchmark MEDIAN statistic as benchmark-regression,
       # so the two gates measure the same thing rather than two different ones.
-      # The threshold is wider than amd64's 1.25: the 32-bit runner is slower and
-      # noisier, and a real regression still lifts the floor well past 1.50.
+      # The threshold is wider than amd64's 1.25 because the 32-bit runner is
+      # slower and noisier; median remains robust to isolated timing outliers.
       BENCH_REGEX: 'Benchmark(XHTTPTunnel_(ThroughCDN_72KB|TCP_h[123]|UDP_h[123])|ReliableBuffer_.*)$'
       BENCH_THRESHOLD: '1.50'
     steps:
@@ -167,7 +167,7 @@ jobs:
           unset GOOS GOARCH
           go run golang.org/x/perf/cmd/benchstat@latest base32.txt new32.txt | tee benchstat32.txt
           { echo '### 32-bit benchmark comparison (baseline → HEAD, linux/386)'; echo ''; echo '```'; cat benchstat32.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          python3 scripts/bench_gate.py base32.txt new32.txt --threshold "$BENCH_THRESHOLD"
+          python3 scripts/bench_gate.py base32.txt new32.txt --threshold "$BENCH_THRESHOLD" --stat median
 
       - name: Capture CPU profiles per transport on linux/386
         continue-on-error: true
@@ -300,10 +300,9 @@ jobs:
     timeout-minutes: 30
     env:
       BENCH_REGEX: 'Benchmark(XHTTPTunnel_(ThroughCDN_72KB|TCP_h[123]|UDP_h[123])|ReliableBuffer_.*)$'
-      # Fail when a benchmark's MINIMUM ns/op grows beyond this ratio vs the
-      # baseline. The gate compares the per-benchmark floor (robust to shared-
-      # runner GC/scheduler spikes that inflate the mean) — a real regression
-      # lifts the floor too, so it is still caught. 1.25 is meaningful on min.
+      # Fail when a benchmark's MEDIAN ns/op grows beyond this ratio vs the
+      # baseline. Median rejects isolated low/high samples without hiding a
+      # sustained slowdown; 1.25 remains a 25% regression threshold.
       BENCH_THRESHOLD: '1.25'
     steps:
       - name: Check out repository
@@ -377,7 +376,7 @@ jobs:
 
       - name: Fail on regression
         if: steps.base.outputs.ref != ''
-        run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD"
+        run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD" --stat median
 
   profiling:
     name: pprof / flamegraph profiles (h1/h2/h3 throughput)
