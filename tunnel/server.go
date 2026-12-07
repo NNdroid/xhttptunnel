@@ -1786,7 +1786,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	state.trustProxy.Store(cfg.TrustProxyHeaders)
 	state.maxPerIP = cfg.MaxSessionsPerIP
 	state.minProto = cfg.MinProtoVersion
-		state.maxUploadsPerSession = legacyPollLimit
+	state.maxUploadsPerSession = legacyPollLimit
 	state.maxV6PollRequestsPerSession = pollConcurrencyLimit(v6PollLimit)
 	state.healthPath = cfg.HealthPath
 	state.corsOrigin = cfg.CORSOrigin

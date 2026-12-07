@@ -401,9 +401,10 @@ The negotiated limit is the lower of the client and server settings. It is
 independent of HTTP version: H1 uses concurrent connections, while H2 and H3
 can multiplex the requests over their respective connections. The transport
 may impose a lower peer stream limit. The setting affects Poll mode only; the
-persistent v6 GET/POST Stream pair is unchanged. `MaxPollWorkers` and
-`MaxUploadsPerSession` remain compatibility aliases for existing Go callers
-and configurations.
+persistent v6 GET/POST Stream pair is unchanged. `MaxPollWorkers` remains a compatibility alias on the client. On the server,
+`MaxUploadsPerSession` continues to limit legacy Poll handlers and supplies
+the v6 fallback when `MaxConcurrentPollRequests` is zero. The two server
+limits can be configured independently.
 
 Example:
 
