@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -367,6 +368,17 @@ func (st *serverState) serveV6StreamUplink(
 			if len(plaintext) != 0 {
 				abort(http.StatusBadRequest)
 				return
+			}
+			var trailing [1]byte
+			for {
+				n, readErr := reader.Read(trailing[:])
+				if n != 0 || (readErr != nil && readErr != io.EOF) {
+					abort(http.StatusBadRequest)
+					return
+				}
+				if readErr == io.EOF {
+					break
+				}
 			}
 			_ = vConn.CloseRead()
 			w.WriteHeader(http.StatusOK)
