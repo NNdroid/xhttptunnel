@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-
 func TestV6StreamHTTPRequestCancellationWhileWaitingForPairRetiresSession(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	sessionID := [16]byte{0x81, 0x82, 0x83}
@@ -22,10 +21,10 @@ func TestV6StreamHTTPRequestCancellationWhileWaitingForPairRetiresSession(t *tes
 	lifetimeCtx, cancelLifetime := context.WithCancel(context.Background())
 	defer cancelLifetime()
 	active := &activeV6Session{
-		recordLayer:    serverLayer,
-		target:         "example.test:443",
-		network:        "tcp",
-		remoteIP:       "198.51.100.78",
+		recordLayer: serverLayer,
+		target:      "example.test:443",
+		network:     "tcp",
+		remoteIP:    "198.51.100.78",
 		config: negotiatedSessionConfig{
 			ProtocolVersion: 6,
 			ChunkSizeBytes:  1024,
