@@ -325,7 +325,6 @@ func TestMeekVirtualConn_OutOfOrderBackpressure(t *testing.T) {
 	_ = conn.Close()
 }
 
-
 func TestMeekVirtualConnCloseReadDrainsQueuedUplinkBeforeEOF(t *testing.T) {
 	conn := newMeekVirtualConn("v6-half-close", stringAddr("local"), stringAddr("peer"), nil)
 	if _, err := conn.PutReadDataContext(context.Background(), 0, []byte("queued")); err != nil {
