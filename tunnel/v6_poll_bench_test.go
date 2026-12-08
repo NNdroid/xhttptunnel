@@ -95,6 +95,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	}
 	var pollInFlight, pollPeak atomic.Int32
 	var sealNS, httpNS, bodyNS, openNS atomic.Int64
+	var connWaitNS, requestWriteNS, firstByteNS atomic.Int64
+	var connWaitN, requestWriteN, firstByteN atomic.Int64
 	var sealN, httpN, bodyN, openN atomic.Int64
 	var workerStartNS, ackNS, downAdmissionNS, upBufferWaitNS atomic.Int64
 	var workerStartN, ackN, downAdmissionN, upBufferWaitN atomic.Int64
@@ -106,6 +108,15 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		case "http_roundtrip_headers":
 			httpNS.Add(int64(elapsed))
 			httpN.Add(1)
+		case "http_connection_wait":
+			connWaitNS.Add(int64(elapsed))
+			connWaitN.Add(1)
+		case "http_request_write":
+			requestWriteNS.Add(int64(elapsed))
+			requestWriteN.Add(1)
+		case "http_first_byte_wait":
+			firstByteNS.Add(int64(elapsed))
+			firstByteN.Add(1)
 		case "response_body_read":
 			bodyNS.Add(int64(elapsed))
 			bodyN.Add(1)
@@ -188,6 +199,9 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	}
 	reportPollPhase(&sealNS, &sealN, "seal_us/req")
 	reportPollPhase(&httpNS, &httpN, "http_headers_us/req")
+	reportPollPhase(&connWaitNS, &connWaitN, "conn_wait_us/req")
+	reportPollPhase(&requestWriteNS, &requestWriteN, "request_write_us/req")
+	reportPollPhase(&firstByteNS, &firstByteN, "first_byte_wait_us/req")
 	reportPollPhase(&bodyNS, &bodyN, "body_read_us/req")
 	reportPollPhase(&openNS, &openN, "open_us/req")
 	reportPollPhase(&workerStartNS, &workerStartN, "worker_start_us")
