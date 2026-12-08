@@ -537,6 +537,32 @@ func TestStripAddrScheme(t *testing.T) {
 	}
 }
 
+func TestGenURIProtocolCompatibility(t *testing.T) {
+	tests := []struct {
+		name        string
+		cfg         *FileConfig
+		wantErr     bool
+		wantWarning bool
+	}{
+		{name: "v6 client rejected", cfg: &FileConfig{Mode: "client", ProtocolVersion: 6}, wantErr: true},
+		{name: "legacy client accepted", cfg: &FileConfig{Mode: "client", ProtocolVersion: 0}},
+		{name: "server warns that QR cannot force v6", cfg: &FileConfig{Mode: "server"}, wantWarning: true},
+		{name: "nil config accepted", cfg: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateGenURIProtocolCompatibility(tc.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validateGenURIProtocolCompatibility() error = %v, wantErr %t", err, tc.wantErr)
+			}
+			warning := genURIProtocolCompatibilityWarning(tc.cfg)
+			if (warning != "") != tc.wantWarning {
+				t.Fatalf("genURIProtocolCompatibilityWarning() = %q, wantWarning %t", warning, tc.wantWarning)
+			}
+		})
+	}
+}
+
 func TestResolveConfigProtocolVersionFlag(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "client.json")
 	data := []byte(`{"mode":"client","psk":"` + strings.Repeat("ab", 32) + `"}`)
