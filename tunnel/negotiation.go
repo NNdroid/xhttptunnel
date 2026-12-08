@@ -59,6 +59,9 @@ func normalizeSessionOffer(o sessionConfigOffer) sessionConfigOffer {
 }
 
 func validateSessionOffer(o sessionConfigOffer) error {
+	if o.ProtocolVersion == 6 && !o.EncryptRequestMetadata {
+		return fmt.Errorf("v6 requires encrypted request metadata")
+	}
 	if o.ProtocolVersion != offeredProtoVersion {
 		return fmt.Errorf("unsupported session protocol version %d (want %d)", o.ProtocolVersion, offeredProtoVersion)
 	}
