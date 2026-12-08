@@ -142,6 +142,92 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 				}
 			})
 			}
+
+		// Race request cancellation against the public connection Close method.
+		// Both callers must converge on one teardown without leaking either
+		// the client session slot or the server-side paired HTTP session.
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			t.Run(method+"_close_race", func(t *testing.T) {
+				session, err := client.OpenV6Session(ctx, "tcp", echoAddr)
+				if err != nil {
+					t.Fatalf("open v6 session: %v", err)
+				}
+				directional := &v6DirectionalCancelTransport{
+					base: session.httpClient.Transport, started: make(chan string, 2),
+				}
+				session.httpClient.Transport = directional
+				conn, err := newV6StreamXHTTPConn(
+					ctx, session, stringAddr("close-race-local"), stringAddr(server.Addr().String()), zap.NewNop(),
+				)
+				if err != nil {
+					session.CloseLocal()
+					t.Fatalf("open Stream adapter: %v", err)
+				}
+				seen := make(map[string]bool, 2)
+				for len(seen) != 2 {
+					select {
+					case started := <-directional.started:
+						seen[started] = true
+					case <-ctx.Done():
+						_ = conn.Close()
+						t.Fatalf("GET/POST did not both start: seen=%v: %v", seen, ctx.Err())
+					}
+				}
+				if !directional.cancelMethod(method) {
+					_ = conn.Close()
+					t.Fatalf("missing cancellation handle for %s", method)
+				}
+
+				start := make(chan struct{})
+				closeResults := make(chan error, 2)
+				cancelDone := make(chan struct{})
+				go func() {
+					<-start
+					directional.cancelMethod(method)
+					close(cancelDone)
+				}()
+				for i := 0; i < 2; i++ {
+					go func() {
+						<-start
+						closeResults <- conn.Close()
+					}()
+				}
+				close(start)
+				select {
+				case <-cancelDone:
+				case <-time.After(2 * time.Second):
+					t.Fatal("request cancellation did not return")
+				}
+				for i := 0; i < 2; i++ {
+					select {
+					case <-closeResults:
+					case <-time.After(12 * time.Second):
+						t.Fatal("concurrent Close did not return")
+					}
+				}
+				// Close is idempotent after the racing callers have completed.
+				for i := 0; i < 3; i++ {
+					if err := conn.Close(); err != nil {
+						t.Fatalf("repeated Close %d: %v", i+1, err)
+					}
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("request cancellation unexpectedly cancelled parent context: %v", ctx.Err())
+				}
+				retireBy := time.Now().Add(5 * time.Second)
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				for (server.Stats().ActiveSessions != 0 || client.ActiveDials() != 0) && time.Now().Before(retireBy) {
+					<-ticker.C
+				}
+				if got := server.Stats().ActiveSessions; got != 0 {
+					t.Fatalf("cancel/Close race left %d active server sessions", got)
+				}
+				if got := client.ActiveDials(); got != 0 {
+					t.Fatalf("cancel/Close race leaked %d client session slots", got)
+				}
+			})
+		}
 		})
 	}
 }
