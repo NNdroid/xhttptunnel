@@ -241,6 +241,12 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 		}
 	}
 	session := newV6ClientSession(layer, negotiated, sessionID, targetAddr, network, httpClient, origin, cfg.Path, cfg.Host, releaseTransport)
+	psk, err := decodePSK(cfg.Password)
+	if err != nil {
+		session.CloseLocal()
+		return nil, err
+	}
+	session.routeKey = deriveV6RouteKey(psk)
 	local := net.Addr(stringAddr("tunnel-local"))
 	remote := net.Addr(stringAddr(hostPort))
 	if negotiated.Mode == "stream" {
