@@ -559,9 +559,10 @@ jobs:
             echo ''
             echo "- Commit: $GITHUB_SHA"
             echo "- Go: $(go version 2>/dev/null || echo unavailable)"
-            echo "- Runner: $(uname -a)"
+            echo "- Runner: $(uname -a); CPUs: $(nproc 2>/dev/null || echo unknown)"
             echo '- Matrix: Poll and Stream x H1/H2/H3 x concurrency 1/2/4/8.'
             echo '- Repetitions: 5 runs per case; 8 measured benchmark iterations per run.'
+            echo '- Network: no tc/netem impairment; Poll retains its built-in 5 ms per-I/O overlap delay, Stream has no injected I/O delay.'
             echo '- Metrics: ns/op, B/op, allocs/op (and throughput where reported).'
             echo ''
             for f in normal-poll-benchstat.txt normal-stream-benchstat.txt; do
