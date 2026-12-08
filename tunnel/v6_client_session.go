@@ -59,8 +59,19 @@ type V6Session struct {
 
 	// pollObserver is an optional internal observation hook. Production sessions
 	// leave it nil, keeping the hot Poll path free of measurement atomics.
-	pollObserver      func(delta int32)
-	pollStageObserver func(stage string, elapsed time.Duration)
+	pollObserver          func(delta int32)
+	pollStageObserver     func(stage string, elapsed time.Duration)
+	pollSchedulerObserver func(stage string, elapsed time.Duration)
+}
+
+// observePollScheduler records optional scheduler-side timings. It is nil for
+// production sessions; benchmark instrumentation is opt-in and test-local.
+func (s *V6Session) observePollScheduler(stage string, elapsed time.Duration) {
+	if s != nil {
+		if observe := s.pollSchedulerObserver; observe != nil {
+			observe(stage, elapsed)
+		}
+	}
 }
 
 func v6ClientSessionOffer(cfg *DialConfig) (sessionConfigOffer, error) {
