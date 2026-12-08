@@ -190,3 +190,35 @@ func TestV6RouteRequestParserBindsHTTPMethodAndEndpoint(t *testing.T) {
 		t.Fatal("route capsule was accepted for a different endpoint")
 	}
 }
+
+func TestV6RouteCapsulePSKRotationAndExactlyOneMatch(t *testing.T) {
+	var oldPSK, newPSK [pskSize]byte
+	oldPSK[0], newPSK[0] = 0xA1, 0xB2
+	sessionID := [16]byte{0x71, 0x72, 0x73}
+	capsule, err := sealV6RouteCapsuleWithRand(
+		bytes.NewReader(bytes.Repeat([]byte{0xC3}, v6RouteCapsuleNonceSize)),
+		sessionID, http.MethodPost, "/v6/poll", deriveV6RouteKey(oldPSK),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// During rotation, retain the old PSK alongside the new one until every
+	// session established with the old key has drained.
+	got, err := openV6RouteCapsule(capsule, http.MethodPost, "/v6/poll", [][pskSize]byte{newPSK, oldPSK})
+	if err != nil || got != sessionID {
+		t.Fatalf("capsule did not survive overlapping keyring: got %x, err %v", got, err)
+	}
+
+	// Removing the old key intentionally retires its sessions: their route
+	// capsules can no longer be authenticated.
+	if _, err := openV6RouteCapsule(capsule, http.MethodPost, "/v6/poll", [][pskSize]byte{newPSK}); err == nil {
+		t.Fatal("capsule authenticated after its PSK was removed")
+	}
+
+	// Even if a caller bypasses decodePSKSet's duplicate-key rejection, the
+	// capsule layer itself must reject more than one successful key match.
+	if _, err := openV6RouteCapsule(capsule, http.MethodPost, "/v6/poll", [][pskSize]byte{oldPSK, oldPSK}); err == nil {
+		t.Fatal("capsule authenticated with multiple matching keyring entries")
+	}
+}
