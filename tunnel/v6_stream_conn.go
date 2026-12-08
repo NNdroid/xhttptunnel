@@ -217,9 +217,24 @@ func newV6StreamXHTTPConn(
 			cancelPump()
 			_ = getResponse.Body.Close()
 			_ = pipeWriter.CloseWithError(fatalErr)
+			_ = pipeReader.CloseWithError(fatalErr)
 			_ = vc.Close()
 		})
 	}
+
+	// The session context owns both HTTP directions. Cancelling it must also
+	// close the pipe endpoints and response body: in particular, an HTTP/1
+	// POST can otherwise keep the pump group alive while its request body is
+	// still waiting on the pipe, leaving application Read blocked until its
+	// deadline. Route this through fatal so Err records the cancellation cause
+	// and all transports converge on the same teardown.
+	parentCancelDone := make(chan struct{})
+	stopParentCancel := context.AfterFunc(ctx, func() {
+		defer close(parentCancelDone)
+		if err := ctx.Err(); err != nil {
+			fatal(fmt.Errorf("tunnel: v6 Stream context: %w", err))
+		}
+	})
 	sendClose := func() error {
 		if !closeSent.CompareAndSwap(false, true) {
 			return nil
@@ -408,6 +423,9 @@ func newV6StreamXHTTPConn(
 
 	go func() {
 		wg.Wait()
+		if !stopParentCancel() {
+			<-parentCancelDone
+		}
 		_ = vc.Close()
 		session.CloseLocal()
 		close(done)
