@@ -46,6 +46,7 @@ type V6SessionInfo struct {
 type V6Session struct {
 	mu           sync.Mutex
 	recordLayer  *v6RecordLayer
+	routeKey    v6RouteKey
 	sessionID    [16]byte
 	info         V6SessionInfo
 	httpClient   *http.Client
@@ -205,7 +206,7 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	if err != nil {
 		return V6PollEnvelope{}, err
 	}
-	endpoint, err := v6HandshakeURL(s.origin, v6PollEndpointPath(s.basePath), s.sessionID)
+	endpoint, err := v6HandshakeURL(s.origin, v6PollEndpointPath(s.basePath), http.MethodPost, s.sessionID, s.routeKey)
 	if err != nil {
 		return V6PollEnvelope{}, err
 	}
@@ -289,7 +290,7 @@ func (s *V6Session) CloseContext(ctx context.Context) error {
 		s.mu.Unlock()
 
 		if err == nil {
-			endpoint, urlErr := v6HandshakeURL(s.origin, v6CloseEndpointPath(s.basePath), s.sessionID)
+			endpoint, urlErr := v6HandshakeURL(s.origin, v6CloseEndpointPath(s.basePath), http.MethodPost, s.sessionID, s.routeKey)
 			if urlErr != nil {
 				err = urlErr
 			} else {
