@@ -33,8 +33,8 @@ type V6SessionInfo struct {
 	WindowSizeBytes           int64
 	MaxConcurrentPollRequests int
 	// MaxPollWorkers is retained as a compatibility view of the negotiated limit.
-	MaxPollWorkers  int
-	LongPollTimeout time.Duration
+	MaxPollWorkers         int
+	LongPollTimeout        time.Duration
 	Mode                   string
 	PadBody                bool
 	EncryptRequestMetadata bool
@@ -85,12 +85,12 @@ func v6ClientSessionOffer(cfg *DialConfig) (sessionConfigOffer, error) {
 		return sessionConfigOffer{}, err
 	}
 	offer := sessionConfigOffer{
-		ProtocolVersion: 6,
-		ChunkSizeBytes:  chunk,
-		WindowSizeBytes: int64(window),
-		MaxPollWorkers:  concurrency,
-		LongPollTimeout: longPollTimeout,
-		Modes:           modes,
+		ProtocolVersion:        6,
+		ChunkSizeBytes:         chunk,
+		WindowSizeBytes:        int64(window),
+		MaxPollWorkers:         concurrency,
+		LongPollTimeout:        longPollTimeout,
+		Modes:                  modes,
 		PadBody:                true,
 		EncryptRequestMetadata: true,
 	}
