@@ -48,7 +48,7 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 				Listen: tc.scheme, Path: "/stream-cancel", PSK: secret,
 				CertFile: certFile, KeyFile: keyFile,
 				AllowedTargets: []string{"tcp://" + echoAddr},
-				MaxSessions: 8, MaxSessionsPerIP: 8,
+				MaxSessions:    8, MaxSessionsPerIP: 8,
 			})
 			if err != nil {
 				t.Fatalf("create %s server: %v", tc.name, err)
@@ -70,7 +70,7 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 				ServerURL: serverURL.String(), PSK: secret, ProtocolVersion: 6,
 				SNI: "localhost", ALPN: tc.alpn,
 				Fingerprint: testCertificateFingerprint(t, certFile),
-				StreamMode: "stream", ChunkSizeKB: 64,
+				StreamMode:  "stream", ChunkSizeKB: 64,
 				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 					return (&net.Dialer{}).DialContext(ctx, network, addr)
 				},
@@ -87,7 +87,7 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 						t.Fatalf("open v6 session: %v", err)
 					}
 					directional := &v6DirectionalCancelTransport{
-						base: session.httpClient.Transport,
+						base:    session.httpClient.Transport,
 						started: make(chan string, 2),
 					}
 					session.httpClient.Transport = directional
@@ -141,8 +141,8 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 						t.Fatalf("cancelling %s on %s did not release the client session slot: ActiveDials=%d", method, tc.name, got)
 					}
 				})
-				}
-	
+			}
+
 			// Race request cancellation against the public connection Close method.
 			// Both callers must converge on one teardown without leaking either
 			// the client session slot or the server-side paired HTTP session.
