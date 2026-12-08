@@ -314,10 +314,20 @@ func TestRememberPendingV6SessionHonorsMaxSessionsAcrossActiveProtocols(t *testi
 	}
 }
 
+func TestRememberPendingV6SessionCountsV6BridgeOnceGlobally(t *testing.T) {
+	st := newServerState(2)
+	st.activeV6Sessions["v6-active"] = &activeV6Session{remoteIP: "192.0.2.19"}
+	st.sessions["v6-active"] = &meekVirtualConn{remote: stringAddr("192.0.2.19:1234")}
+
+	if !st.rememberPendingV6Session("v6-pending", pendingV6Session{remoteIP: "192.0.2.20"}) {
+		t.Fatal("v6 bridge and active session must consume one global session slot, not two")
+	}
+}
+
 func TestRememberPendingV6SessionCountsLogicalSessionsPerIP(t *testing.T) {
 	const ip = "192.0.2.20"
 	st := newServerState(32)
-	st.maxPerIP = 3
+	st.maxPerIP = 2
 
 	// The v6 session and its Stream bridge are two registry entries but one
 	// logical session for admission purposes.
@@ -325,7 +335,7 @@ func TestRememberPendingV6SessionCountsLogicalSessionsPerIP(t *testing.T) {
 	st.sessions["v6-active"] = &meekVirtualConn{remote: stringAddr(ip + ":1234")}
 
 	if !st.rememberPendingV6Session("v6-pending-1", pendingV6Session{remoteIP: ip}) {
-		t.Fatal("second logical session should fit under MaxSessionsPerIP=3")
+		t.Fatal("second logical session should fit under MaxSessionsPerIP=2")
 	}
 	if st.rememberPendingV6Session("v6-pending-2", pendingV6Session{remoteIP: ip}) {
 		t.Fatal("third logical reservation should be rejected when one active plus one pending already fill the limit")
