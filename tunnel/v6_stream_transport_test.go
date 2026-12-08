@@ -129,6 +129,30 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 			if err := conn.Close(); err != nil {
 				t.Fatalf("close %s Stream connection: %v", tc.name, err)
 			}
+
+			// Cancellation of the caller-owned context must tear down both
+			// HTTP directions and retire the server-side session for every
+			// negotiated transport (H1, H2 and H3).
+			cancelCtx, cancelSession := context.WithCancel(ctx)
+			cancelConn, err := client.DialV6Context(cancelCtx, "tcp", echoAddr)
+			if err != nil {
+				cancelSession()
+				t.Fatalf("dial %s cancellation session: %v", tc.name, err)
+			}
+			cancelSession()
+			_ = cancelConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			if _, err := cancelConn.Read(make([]byte, 1)); err == nil {
+				_ = cancelConn.Close()
+				t.Fatalf("%s Stream connection remained readable after context cancellation", tc.name)
+			}
+			_ = cancelConn.Close()
+			deadline := time.Now().Add(3 * time.Second)
+			for server.Stats().ActiveSessions != 0 && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := server.Stats().ActiveSessions; got != 0 {
+				t.Fatalf("%s cancellation leaked %d active server sessions; logs: %+v", tc.name, got, observedLogs.All())
+			}
 		})
 	}
 }
