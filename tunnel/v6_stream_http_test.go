@@ -759,12 +759,13 @@ func TestV6StreamHTTPUnexpectedDownlinkDisconnectAbortsPairAndRetiresSession(t *
 	if err := getResponse.Body.Close(); err != nil {
 		t.Fatalf("close downlink response body: %v", err)
 	}
-	// Force a downlink write immediately. Without this, the handler may not
-	// discover a peer close until its periodic keepalive deadline, making the
-	// cancellation assertion depend on the five-second idle interval.
-	if _, err := virtualConn.Write([]byte("disconnect probe")); err != nil {
-		t.Fatalf("queue downlink disconnect probe: %v", err)
-	}
+	// Closing the response body can synchronously cancel the downlink handler
+	// and close the virtual bridge before this probe is queued. A successful
+	// write wakes the handler on implementations where cancellation is
+	// observed asynchronously; an already-closed bridge is also the expected
+	// outcome. The assertions below verify paired POST termination and session
+	// retirement in either scheduling order.
+	_, _ = virtualConn.Write([]byte("disconnect probe"))
 
 	select {
 	case result := <-postResult:
