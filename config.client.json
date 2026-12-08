@@ -6,7 +6,7 @@
     "server": "Remote xhttptunnel server streaming URL (e.g. https://example.com:8443/stream)",
     "target": "Target backend service to connect through the tunnel (e.g. 127.0.0.1:22). Alias: forward",
     "psk": "Pre-shared key matching the server. Protocol version 6 requires exactly 32 random bytes encoded as 64 hex characters or canonical unpadded Base64URL; the key is never sent over the wire.",
-    "protocol_version": "Client wire protocol: 0 keeps the legacy path; 6 selects the fail-closed Noise/AEAD transport and requires a canonical 32-byte PSK.",
+    "protocol_version": "Client wire protocol: 6 (default) selects the fail-closed Noise/AEAD transport and requires a canonical 32-byte PSK; 0 explicitly selects legacy compatibility.",
     "sni": "Optional TLS SNI disguise/domain (default: inherited from the server URL domain. Required if the server URL uses a CDN IP)",
     "host": "Optional HTTP Host disguise/domain (default: inherited from the server URL domain. Required if the server URL uses a CDN IP)",
     "alpn": "HTTP protocol selection: 'auto' (probe HTTP/3, fall back), 'h3', 'h2', or 'h1'",
