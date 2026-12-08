@@ -3,6 +3,8 @@ package tunnel
 import (
 	"bytes"
 	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -146,5 +148,45 @@ func TestV6RouteCapsuleTriesKeyringWithoutWireKeyID(t *testing.T) {
 	got, err := openV6RouteCapsule(capsule, "POST", "/v6", [][pskSize]byte{first, second})
 	if err != nil || got != sessionID {
 		t.Fatalf("keyring open = %x, %v", got, err)
+	}
+}
+
+func TestV6RouteRequestParserRejectsPlaintextAndQuerySmuggling(t *testing.T) {
+	psk := [pskSize]byte{0x31, 0x32, 0x33}
+	sessionID := [16]byte{0x41, 0x42, 0x43}
+	const endpoint = "/t/.well-known/v6/poll"
+	valid := v6TestRouteQuery(t, psk, http.MethodPost, endpoint, sessionID)
+	for name, rawQuery := range map[string]string{
+		"plaintext session id": saltParam + "=" + "41424300000000000000000000000000",
+		"extra parameter":      valid + "&extra=1",
+		"duplicate route":      valid + "&" + valid,
+		"noncanonical query":   saltParam + "=%" + valid[len(saltParam)+2:],
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, endpoint+"?"+rawQuery, nil)
+			if _, err := v6RouteSessionIDFromRequest(req, endpoint, encodePSK(psk)); err == nil {
+				t.Fatal("invalid v6 route query unexpectedly accepted")
+			}
+		})
+	}
+}
+
+func TestV6RouteRequestParserBindsHTTPMethodAndEndpoint(t *testing.T) {
+	psk := [pskSize]byte{0x51, 0x52, 0x53}
+	sessionID := [16]byte{0x61, 0x62, 0x63}
+	const endpoint = "/t/.well-known/v6/stream"
+	capsule := v6TestRouteQuery(t, psk, http.MethodGet, endpoint, sessionID)
+	req := httptest.NewRequest(http.MethodGet, endpoint+"?"+capsule, nil)
+	got, err := v6RouteSessionIDFromRequest(req, endpoint, encodePSK(psk))
+	if err != nil || got != sessionID {
+		t.Fatalf("valid route capsule = %x, %v", got, err)
+	}
+	req.Method = http.MethodPost
+	if _, err := v6RouteSessionIDFromRequest(req, endpoint, encodePSK(psk)); err == nil {
+		t.Fatal("GET-bound route capsule was accepted for POST")
+	}
+	req.Method = http.MethodGet
+	if _, err := v6RouteSessionIDFromRequest(req, endpoint+"/other", encodePSK(psk)); err == nil {
+		t.Fatal("route capsule was accepted for a different endpoint")
 	}
 }
