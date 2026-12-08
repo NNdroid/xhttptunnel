@@ -609,7 +609,19 @@ func resolveConfig(args []string) (*FileConfig, string) {
 	fs := flag.NewFlagSet("xhttptunnel", flag.ExitOnError)
 	cfgPath := fs.String("c", "", "Path to configuration file")
 	confPath := fs.String("config", "", "Path to configuration file")
+	protocolVersion := fs.Int("protocol-version", 0, "Client wire protocol: 0 = legacy compatibility, 6 = Noise/AEAD")
 	_ = fs.Parse(args)
+
+	protocolVersionSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "protocol-version" {
+			protocolVersionSet = true
+		}
+	})
+	if protocolVersionSet && *protocolVersion != 0 && *protocolVersion != 6 {
+		fmt.Fprintf(os.Stderr, "invalid -protocol-version %d: expected 0 or 6\\n", *protocolVersion)
+		os.Exit(2)
+	}
 
 	cp := *cfgPath
 	if cp == "" {
@@ -625,6 +637,13 @@ func resolveConfig(args []string) (*FileConfig, string) {
 		cfg = fileCfg
 	}
 	applyEnvOverrides(cfg)
+	if protocolVersionSet {
+		if strings.EqualFold(cfg.Mode, "server") {
+			fmt.Fprintln(os.Stderr, "-protocol-version is a client-only option")
+			os.Exit(2)
+		}
+		cfg.ProtocolVersion = *protocolVersion
+	}
 	return cfg, cp
 }
 
