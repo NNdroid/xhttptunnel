@@ -181,7 +181,12 @@ jobs:
           mkdir -p profiles32
           export CGO_ENABLED=0 GOOS=linux GOARCH=386
           declare -A BENCHS=(
-            [h1]='BenchmarkXHTTPTunnel_TCP_h1
+            [h1]='BenchmarkXHTTPTunnel_TCP_h1$'
+            [h2]='BenchmarkXHTTPTunnel_TCP_h2$'
+            [h3]='BenchmarkXHTTPTunnel_TCP_h3$'
+            [cdn]='BenchmarkXHTTPTunnel_ThroughCDN_72KB$'
+          )
+          for label in h1 h2 h3 cdn; do
             go test ./tunnel/ -run '^$' -bench "${BENCHS[$label]}" -benchmem \
               -benchtime=3s -count=1 \
               -cpuprofile "profiles32/cpu-${label}.out"
@@ -192,7 +197,7 @@ jobs:
           {
             echo '### 32-bit CPU top (flat), linux/386'
             echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
+            for label in h1 h2 h3 cdn; do
               echo "<details><summary>${label}</summary>"
               echo ''
               echo '```'
@@ -348,7 +353,7 @@ jobs:
     timeout-minutes: 45
     env:
       # Poll concurrency = in-flight requests in one session; Stream concurrency = independent persistent sessions.
-      BENCH_REGEX: 'Benchmark(V6(Poll|Stream)_H[123](_Concurrency(2|4|8))?|XHTTPTunnel_(ThroughCDN_72KB|TCP_h[123]|UDP_h[123])|ReliableBuffer_.*)$'
+      BENCH_REGEX: 'Benchmark(V6(Poll|Stream)_H[123](_Concurrency(2|4|8))?|XHTTPTunnel_(ThroughCDN_72KB|TCP_h[123]|UDP_h[123])|ReliableBuffer_.*)
       # Fail when a benchmark's MEDIAN ns/op grows beyond this ratio vs the
       # baseline. Median rejects isolated low/high samples without hiding a
       # sustained slowdown; 1.25 remains a 25% regression threshold.
@@ -408,8 +413,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 | tee new.txt
-          echo '- Regression-gate matrix: v6 Poll and Stream x H1/H2/H3 x concurrency 1/2/4/8, plus existing transport and ReliableBuffer benchmarks.' >> "$GITHUB_STEP_SUMMARY"
+          go test ./... -run '^
 
       - name: Benchmark baseline (same v6 concurrency matrix)
         if: steps.base.outputs.ref != ''
@@ -431,8 +435,189 @@ jobs:
         if: steps.base.outputs.ref != ''
         run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD" --stat median
 
+
+      # Fail when a benchmark's MEDIAN ns/op grows beyond this ratio vs the
+      # baseline. Median rejects isolated low/high samples without hiding a
+      # sustained slowdown; 1.25 remains a 25% regression threshold.
+      BENCH_THRESHOLD: '1.25'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve baseline ref
+        id: base
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            # Compare this PR commit with its immediate branch parent. The PR
+            # may intentionally introduce a new transport/security feature;
+            # the push run and PR run must gate incremental regressions, not
+            # penalize the feature's initial cost against an unauthenticated main.
+            ref="${{ github.event.pull_request.head.sha }}^"
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            ref="${{ github.event.before }}"
+          else
+            ref="HEAD~1"
+          fi
+          zero="0000000000000000000000000000000000000000"
+          if [ -z "$ref" ] || [ "$ref" = "$zero" ] || ! git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            ref="HEAD~1"
+          fi
+          if git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            probe="$RUNNER_TEMP/bench-baseline-probe"
+            git worktree add --quiet --detach "$probe" "$ref"
+            if ! ( cd "$probe" && go test ./... -run "^$" -count=1 >/dev/null 2>&1 ); then
+              git worktree remove --force "$probe"
+              ref="$(git rev-parse "${ref}^" 2>/dev/null || true)"
+            else
+              git worktree remove --force "$probe"
+            fi
+          fi
+          if [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "Benchmark baseline is the nearest buildable parent." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No buildable benchmark baseline; skipping gate." >> "$GITHUB_STEP_SUMMARY"
+            echo "ref=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Benchmark current HEAD
+        if: steps.base.outputs.ref != ''
+        run: go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 | tee new.txt
+
+      - name: Benchmark baseline
+        if: steps.base.outputs.ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add --detach ../bench-base "${{ steps.base.outputs.ref }}"
+          ( cd ../bench-base && go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 ) > base.txt
+
+      - name: Compare with benchstat
+        if: steps.base.outputs.ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run golang.org/x/perf/cmd/benchstat@latest base.txt new.txt | tee benchstat.txt
+          { echo '### Benchmark comparison (baseline → HEAD)'; echo '```'; cat benchstat.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on regression
+        if: steps.base.outputs.ref != ''
+        run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD" --stat median
+
+ -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 | tee new.txt
+          echo '- Regression-gate matrix: v6 Poll and Stream x H1/H2/H3 x concurrency 1/2/4/8, plus existing transport and ReliableBuffer benchmarks.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Benchmark baseline
+        if: steps.base.outputs.ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add --detach ../bench-base "${{ steps.base.outputs.ref }}"
+          ( cd ../bench-base && go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 ) > base.txt
+
+      - name: Compare with benchstat
+        if: steps.base.outputs.ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run golang.org/x/perf/cmd/benchstat@latest base.txt new.txt | tee benchstat.txt
+          { echo '### Benchmark comparison (baseline → HEAD)'; echo '```'; cat benchstat.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on regression
+        if: steps.base.outputs.ref != ''
+        run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD" --stat median
+
+
+      # Fail when a benchmark's MEDIAN ns/op grows beyond this ratio vs the
+      # baseline. Median rejects isolated low/high samples without hiding a
+      # sustained slowdown; 1.25 remains a 25% regression threshold.
+      BENCH_THRESHOLD: '1.25'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve baseline ref
+        id: base
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            # Compare this PR commit with its immediate branch parent. The PR
+            # may intentionally introduce a new transport/security feature;
+            # the push run and PR run must gate incremental regressions, not
+            # penalize the feature's initial cost against an unauthenticated main.
+            ref="${{ github.event.pull_request.head.sha }}^"
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            ref="${{ github.event.before }}"
+          else
+            ref="HEAD~1"
+          fi
+          zero="0000000000000000000000000000000000000000"
+          if [ -z "$ref" ] || [ "$ref" = "$zero" ] || ! git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            ref="HEAD~1"
+          fi
+          if git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            probe="$RUNNER_TEMP/bench-baseline-probe"
+            git worktree add --quiet --detach "$probe" "$ref"
+            if ! ( cd "$probe" && go test ./... -run "^$" -count=1 >/dev/null 2>&1 ); then
+              git worktree remove --force "$probe"
+              ref="$(git rev-parse "${ref}^" 2>/dev/null || true)"
+            else
+              git worktree remove --force "$probe"
+            fi
+          fi
+          if [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "Benchmark baseline is the nearest buildable parent." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No buildable benchmark baseline; skipping gate." >> "$GITHUB_STEP_SUMMARY"
+            echo "ref=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Benchmark current HEAD
+        if: steps.base.outputs.ref != ''
+        run: go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 | tee new.txt
+
+      - name: Benchmark baseline
+        if: steps.base.outputs.ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add --detach ../bench-base "${{ steps.base.outputs.ref }}"
+          ( cd ../bench-base && go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 ) > base.txt
+
+      - name: Compare with benchstat
+        if: steps.base.outputs.ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run golang.org/x/perf/cmd/benchstat@latest base.txt new.txt | tee benchstat.txt
+          { echo '### Benchmark comparison (baseline → HEAD)'; echo '```'; cat benchstat.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on regression
+        if: steps.base.outputs.ref != ''
+        run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD" --stat median
+
   profiling:
-    name: pprof / flamegraph profiles (legacy + v6 Poll/Stream throughput)
+    name: pprof / flamegraph profiles (h1/h2/h3 throughput)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Informational only: profile artifacts never gate the build, so a
@@ -461,538 +646,12 @@ jobs:
           # is included because the CDN downlink (ack cadence / buffering) was
           # the original throughput pain point, not just raw transport speed.
           declare -A BENCHS=(
-            [h1]='BenchmarkXHTTPTunnel_TCP_h1
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go test ./tunnel/ -run '^$' \
-              -bench "${BENCHS[$label]}" -benchmem \
-              -benchtime=3s -count=1 \
-              -cpuprofile "profiles/cpu-${label}.out" \
-              -blockprofile "profiles/block-${label}.out" \
-              -memprofile  "profiles/mem-${label}.out"
-          done
-
-      - name: Render SVG call graphs and summary tables
-        shell: bash
-        run: |
-          set -uo pipefail
-          {
-            echo '### Transport profiles — CPU top (flat)'
-            echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-              echo "<details><summary>${label} (cpu)</summary>"
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/cpu-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo ''
-              echo 'Block waits (where goroutines stall — flow control, reads, locks):'
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/block-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo '</details>'
-              echo ''
-            done
-            echo 'Open any raw profile locally for an interactive flamegraph:'
-            echo '`go tool pprof -http=. profiles/cpu-h2.out`'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # SVG rendering is best-effort (needs graphviz); the raw .out files
-          # are always uploaded and are the canonical flamegraph source.
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
-            go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
-            go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
-          done
-
-      - name: Upload profile artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: profiles-${{ github.sha }}
-          path: profiles/
-          if-no-files-found: warn
-          retention-days: 14
-
-
-            [h2]='BenchmarkXHTTPTunnel_TCP_h2
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go test ./tunnel/ -run '^$' \
-              -bench "${BENCHS[$label]}" -benchmem \
-              -benchtime=3s -count=1 \
-              -cpuprofile "profiles/cpu-${label}.out" \
-              -blockprofile "profiles/block-${label}.out" \
-              -memprofile  "profiles/mem-${label}.out"
-          done
-
-      - name: Render SVG call graphs and summary tables
-        shell: bash
-        run: |
-          set -uo pipefail
-          {
-            echo '### Transport profiles — CPU top (flat)'
-            echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-              echo "<details><summary>${label} (cpu)</summary>"
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/cpu-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo ''
-              echo 'Block waits (where goroutines stall — flow control, reads, locks):'
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/block-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo '</details>'
-              echo ''
-            done
-            echo 'Open any raw profile locally for an interactive flamegraph:'
-            echo '`go tool pprof -http=. profiles/cpu-h2.out`'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # SVG rendering is best-effort (needs graphviz); the raw .out files
-          # are always uploaded and are the canonical flamegraph source.
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
-            go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
-            go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
-          done
-
-      - name: Upload profile artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: profiles-${{ github.sha }}
-          path: profiles/
-          if-no-files-found: warn
-          retention-days: 14
-
-
-            [h3]='BenchmarkXHTTPTunnel_TCP_h3
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go test ./tunnel/ -run '^$' \
-              -bench "${BENCHS[$label]}" -benchmem \
-              -benchtime=3s -count=1 \
-              -cpuprofile "profiles/cpu-${label}.out" \
-              -blockprofile "profiles/block-${label}.out" \
-              -memprofile  "profiles/mem-${label}.out"
-          done
-
-      - name: Render SVG call graphs and summary tables
-        shell: bash
-        run: |
-          set -uo pipefail
-          {
-            echo '### Transport profiles — CPU top (flat)'
-            echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-              echo "<details><summary>${label} (cpu)</summary>"
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/cpu-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo ''
-              echo 'Block waits (where goroutines stall — flow control, reads, locks):'
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/block-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo '</details>'
-              echo ''
-            done
-            echo 'Open any raw profile locally for an interactive flamegraph:'
-            echo '`go tool pprof -http=. profiles/cpu-h2.out`'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # SVG rendering is best-effort (needs graphviz); the raw .out files
-          # are always uploaded and are the canonical flamegraph source.
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
-            go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
-            go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
-          done
-
-      - name: Upload profile artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: profiles-${{ github.sha }}
-          path: profiles/
-          if-no-files-found: warn
-          retention-days: 14
-
-
-            [cdn]='BenchmarkXHTTPTunnel_ThroughCDN_72KB
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go test ./tunnel/ -run '^$' \
-              -bench "${BENCHS[$label]}" -benchmem \
-              -benchtime=3s -count=1 \
-              -cpuprofile "profiles/cpu-${label}.out" \
-              -blockprofile "profiles/block-${label}.out" \
-              -memprofile  "profiles/mem-${label}.out"
-          done
-
-      - name: Render SVG call graphs and summary tables
-        shell: bash
-        run: |
-          set -uo pipefail
-          {
-            echo '### Transport profiles — CPU top (flat)'
-            echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-              echo "<details><summary>${label} (cpu)</summary>"
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/cpu-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo ''
-              echo 'Block waits (where goroutines stall — flow control, reads, locks):'
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/block-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo '</details>'
-              echo ''
-            done
-            echo 'Open any raw profile locally for an interactive flamegraph:'
-            echo '`go tool pprof -http=. profiles/cpu-h2.out`'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # SVG rendering is best-effort (needs graphviz); the raw .out files
-          # are always uploaded and are the canonical flamegraph source.
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
-            go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
-            go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
-          done
-
-      - name: Upload profile artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: profiles-${{ github.sha }}
-          path: profiles/
-          if-no-files-found: warn
-          retention-days: 14
-
-
-            [v6-poll-h1]='^BenchmarkV6Poll_H1_Concurrency4
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go test ./tunnel/ -run '^$' \
-              -bench "${BENCHS[$label]}" -benchmem \
-              -benchtime=3s -count=1 \
-              -cpuprofile "profiles/cpu-${label}.out" \
-              -blockprofile "profiles/block-${label}.out" \
-              -memprofile  "profiles/mem-${label}.out"
-          done
-
-      - name: Render SVG call graphs and summary tables
-        shell: bash
-        run: |
-          set -uo pipefail
-          {
-            echo '### Transport profiles — CPU top (flat)'
-            echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-              echo "<details><summary>${label} (cpu)</summary>"
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/cpu-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo ''
-              echo 'Block waits (where goroutines stall — flow control, reads, locks):'
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/block-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo '</details>'
-              echo ''
-            done
-            echo 'Open any raw profile locally for an interactive flamegraph:'
-            echo '`go tool pprof -http=. profiles/cpu-h2.out`'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # SVG rendering is best-effort (needs graphviz); the raw .out files
-          # are always uploaded and are the canonical flamegraph source.
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
-            go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
-            go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
-          done
-
-      - name: Upload profile artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: profiles-${{ github.sha }}
-          path: profiles/
-          if-no-files-found: warn
-          retention-days: 14
-
-
-            [v6-poll-h2]='^BenchmarkV6Poll_H2_Concurrency4
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go test ./tunnel/ -run '^$' \
-              -bench "${BENCHS[$label]}" -benchmem \
-              -benchtime=3s -count=1 \
-              -cpuprofile "profiles/cpu-${label}.out" \
-              -blockprofile "profiles/block-${label}.out" \
-              -memprofile  "profiles/mem-${label}.out"
-          done
-
-      - name: Render SVG call graphs and summary tables
-        shell: bash
-        run: |
-          set -uo pipefail
-          {
-            echo '### Transport profiles — CPU top (flat)'
-            echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-              echo "<details><summary>${label} (cpu)</summary>"
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/cpu-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo ''
-              echo 'Block waits (where goroutines stall — flow control, reads, locks):'
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/block-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo '</details>'
-              echo ''
-            done
-            echo 'Open any raw profile locally for an interactive flamegraph:'
-            echo '`go tool pprof -http=. profiles/cpu-h2.out`'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # SVG rendering is best-effort (needs graphviz); the raw .out files
-          # are always uploaded and are the canonical flamegraph source.
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
-            go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
-            go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
-          done
-
-      - name: Upload profile artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: profiles-${{ github.sha }}
-          path: profiles/
-          if-no-files-found: warn
-          retention-days: 14
-
-
-            [v6-poll-h3]='^BenchmarkV6Poll_H3_Concurrency4
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go test ./tunnel/ -run '^$' \
-              -bench "${BENCHS[$label]}" -benchmem \
-              -benchtime=3s -count=1 \
-              -cpuprofile "profiles/cpu-${label}.out" \
-              -blockprofile "profiles/block-${label}.out" \
-              -memprofile  "profiles/mem-${label}.out"
-          done
-
-      - name: Render SVG call graphs and summary tables
-        shell: bash
-        run: |
-          set -uo pipefail
-          {
-            echo '### Transport profiles — CPU top (flat)'
-            echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-              echo "<details><summary>${label} (cpu)</summary>"
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/cpu-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo ''
-              echo 'Block waits (where goroutines stall — flow control, reads, locks):'
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/block-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo '</details>'
-              echo ''
-            done
-            echo 'Open any raw profile locally for an interactive flamegraph:'
-            echo '`go tool pprof -http=. profiles/cpu-h2.out`'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # SVG rendering is best-effort (needs graphviz); the raw .out files
-          # are always uploaded and are the canonical flamegraph source.
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
-            go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
-            go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
-          done
-
-      - name: Upload profile artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: profiles-${{ github.sha }}
-          path: profiles/
-          if-no-files-found: warn
-          retention-days: 14
-
-
-            [v6-stream-h1]='^BenchmarkV6Stream_H1_Concurrency4
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go test ./tunnel/ -run '^$' \
-              -bench "${BENCHS[$label]}" -benchmem \
-              -benchtime=3s -count=1 \
-              -cpuprofile "profiles/cpu-${label}.out" \
-              -blockprofile "profiles/block-${label}.out" \
-              -memprofile  "profiles/mem-${label}.out"
-          done
-
-      - name: Render SVG call graphs and summary tables
-        shell: bash
-        run: |
-          set -uo pipefail
-          {
-            echo '### Transport profiles — CPU top (flat)'
-            echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-              echo "<details><summary>${label} (cpu)</summary>"
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/cpu-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo ''
-              echo 'Block waits (where goroutines stall — flow control, reads, locks):'
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/block-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo '</details>'
-              echo ''
-            done
-            echo 'Open any raw profile locally for an interactive flamegraph:'
-            echo '`go tool pprof -http=. profiles/cpu-h2.out`'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # SVG rendering is best-effort (needs graphviz); the raw .out files
-          # are always uploaded and are the canonical flamegraph source.
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
-            go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
-            go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
-          done
-
-      - name: Upload profile artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: profiles-${{ github.sha }}
-          path: profiles/
-          if-no-files-found: warn
-          retention-days: 14
-
-
-            [v6-stream-h2]='^BenchmarkV6Stream_H2_Concurrency4
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go test ./tunnel/ -run '^$' \
-              -bench "${BENCHS[$label]}" -benchmem \
-              -benchtime=3s -count=1 \
-              -cpuprofile "profiles/cpu-${label}.out" \
-              -blockprofile "profiles/block-${label}.out" \
-              -memprofile  "profiles/mem-${label}.out"
-          done
-
-      - name: Render SVG call graphs and summary tables
-        shell: bash
-        run: |
-          set -uo pipefail
-          {
-            echo '### Transport profiles — CPU top (flat)'
-            echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-              echo "<details><summary>${label} (cpu)</summary>"
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/cpu-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo ''
-              echo 'Block waits (where goroutines stall — flow control, reads, locks):'
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/block-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo '</details>'
-              echo ''
-            done
-            echo 'Open any raw profile locally for an interactive flamegraph:'
-            echo '`go tool pprof -http=. profiles/cpu-h2.out`'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # SVG rendering is best-effort (needs graphviz); the raw .out files
-          # are always uploaded and are the canonical flamegraph source.
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
-            go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
-            go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
-          done
-
-      - name: Upload profile artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: profiles-${{ github.sha }}
-          path: profiles/
-          if-no-files-found: warn
-          retention-days: 14
-
-
-            [v6-stream-h3]='^BenchmarkV6Stream_H3_Concurrency4
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go test ./tunnel/ -run '^$' \
-              -bench "${BENCHS[$label]}" -benchmem \
-              -benchtime=3s -count=1 \
-              -cpuprofile "profiles/cpu-${label}.out" \
-              -blockprofile "profiles/block-${label}.out" \
-              -memprofile  "profiles/mem-${label}.out"
-          done
-
-      - name: Render SVG call graphs and summary tables
-        shell: bash
-        run: |
-          set -uo pipefail
-          {
-            echo '### Transport profiles — CPU top (flat)'
-            echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-              echo "<details><summary>${label} (cpu)</summary>"
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/cpu-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo ''
-              echo 'Block waits (where goroutines stall — flow control, reads, locks):'
-              echo ''
-              echo '```'
-              go tool pprof -top -nodecount=12 "profiles/block-${label}.out" 2>/dev/null || true
-              echo '```'
-              echo '</details>'
-              echo ''
-            done
-            echo 'Open any raw profile locally for an interactive flamegraph:'
-            echo '`go tool pprof -http=. profiles/cpu-h2.out`'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # SVG rendering is best-effort (needs graphviz); the raw .out files
-          # are always uploaded and are the canonical flamegraph source.
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
-            go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
-            go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
-            go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
-          done
-
-      - name: Upload profile artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: profiles-${{ github.sha }}
-          path: profiles/
-          if-no-files-found: warn
-          retention-days: 14
-
-
+            [h1]='BenchmarkXHTTPTunnel_TCP_h1$'
+            [h2]='BenchmarkXHTTPTunnel_TCP_h2$'
+            [h3]='BenchmarkXHTTPTunnel_TCP_h3$'
+            [cdn]='BenchmarkXHTTPTunnel_ThroughCDN_72KB$'
           )
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
+          for label in h1 h2 h3 cdn; do
             go test ./tunnel/ -run '^$' \
               -bench "${BENCHS[$label]}" -benchmem \
               -benchtime=3s -count=1 \
@@ -1008,7 +667,7 @@ jobs:
           {
             echo '### Transport profiles — CPU top (flat)'
             echo ''
-            for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
+            for label in h1 h2 h3 cdn; do
               echo "<details><summary>${label} (cpu)</summary>"
               echo ''
               echo '```'
@@ -1028,7 +687,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           # SVG rendering is best-effort (needs graphviz); the raw .out files
           # are always uploaded and are the canonical flamegraph source.
-          for label in h1 h2 h3 cdn v6-poll-h1 v6-poll-h2 v6-poll-h3 v6-stream-h1 v6-stream-h2 v6-stream-h3; do
+          for label in h1 h2 h3 cdn; do
             go tool pprof -svg "profiles/cpu-${label}.out"   > "profiles/cpu-${label}.svg"   2>/dev/null || true
             go tool pprof -svg "profiles/block-${label}.out" > "profiles/block-${label}.svg" 2>/dev/null || true
             go tool pprof -svg "profiles/mem-${label}.out"   > "profiles/mem-${label}.svg"   2>/dev/null || true
