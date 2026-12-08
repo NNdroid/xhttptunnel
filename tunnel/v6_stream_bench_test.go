@@ -62,7 +62,7 @@ func benchV6Stream(b *testing.B, alpn string, concurrency int, impairment time.D
 		ServerURL: u.String(), PSK: secret, ProtocolVersion: 6,
 		SNI: "localhost", ALPN: alpn,
 		Fingerprint: testCertificateFingerprint(b, certFile),
-		StreamMode: "stream", ChunkSizeKB: 64,
+		StreamMode:  "stream", ChunkSizeKB: 64,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
 			if err != nil || impairment <= 0 {
