@@ -3,6 +3,7 @@ package tunnel
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -193,6 +194,24 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 						_ = item.conn.Close()
 					}
 					t.Fatalf("%s cancellation session %d remained readable after context cancellation", tc.name, i)
+				} else {
+					var timeoutErr net.Error
+					if errors.As(readErr, &timeoutErr) && timeoutErr.Timeout() {
+						for _, item := range cases {
+							_ = item.conn.Close()
+						}
+						t.Fatalf("%s cancellation session %d only stopped at its read deadline: %v", tc.name, i, readErr)
+					}
+					xconn, ok := established.conn.(*XHTTPConn)
+					if !ok {
+						t.Fatalf("%s cancellation session %d has unexpected connection type %T", tc.name, i, established.conn)
+					}
+					if xconn.Err() == nil {
+						for _, item := range cases {
+							_ = item.conn.Close()
+						}
+						t.Fatalf("%s cancellation session %d returned an error without recording terminal failure: %v", tc.name, i, readErr)
+					}
 				}
 				if closeErr := established.conn.Close(); closeErr != nil {
 					t.Errorf("%s cancellation session %d close: %v", tc.name, i, closeErr)
