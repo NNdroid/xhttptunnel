@@ -86,10 +86,14 @@ func benchV6Stream(b *testing.B, alpn string, concurrency int, impairment time.D
 			}
 			b.Fatalf("open Stream tunnel %d/%d: %v", i+1, concurrency, err)
 		}
-		if info, ok := conn.(interface{ V6SessionInfo() V6SessionInfo }); ok {
-			if got := info.V6SessionInfo().Mode; got != "stream" {
-				b.Fatalf("negotiated mode = %q, want stream", got)
-			}
+		info, ok := conn.(interface{ V6SessionInfo() V6SessionInfo })
+		if !ok {
+			_ = conn.Close()
+			b.Fatal("Stream connection does not expose negotiated v6 session info")
+		}
+		if got := info.V6SessionInfo().Mode; got != "stream" {
+			_ = conn.Close()
+			b.Fatalf("negotiated mode = %q, want stream", got)
 		}
 		conns[i] = conn
 		// Each v6 session consumes one handshake and one key-confirm request.
@@ -131,11 +135,12 @@ func benchV6Stream(b *testing.B, alpn string, concurrency int, impairment time.D
 			defer wg.Done()
 			received := make([]byte, len(payload))
 			for i := worker; i < b.N; i += concurrency {
-				if n, err := conn.Write(payload); err != nil || n != len(payload) {
-					errOnce.Do(func() { firstErr = err })
+				n, err := io.Copy(conn, bytes.NewReader(payload))
+				if err != nil || n != int64(len(payload)) {
 					if err == nil {
-						errOnce.Do(func() { firstErr = io.ErrShortWrite })
+						err = io.ErrShortWrite
 					}
+					errOnce.Do(func() { firstErr = err })
 					return
 				}
 				if _, err := io.ReadFull(conn, received); err != nil {
