@@ -744,9 +744,6 @@ validate_config() {
 
   # Do not normalize secret material: whitespace and non-canonical
   # encodings must be rejected exactly as by the v6 runtime decoder.
-  if [[ "${CFG_PSK}" =~ (my-secret-token|change-me-before-use|replace-with-a-random-secret) ]]; then
-    die "the supplied PSK contains a published example token"
-  fi
   validate_psk_set
   return 0
 }
@@ -844,7 +841,7 @@ mask_psk() {
   if [ -z "${CFG_PSK}" ]; then
     printf '<empty: invalid>'
   elif [ "${#CFG_PSK}" -le 6 ]; then
-    printf '%s' "${CFG_PSK}"
+    printf '<set: %d chars>' "${#CFG_PSK}"
   else
     printf '%s... (%d chars)' "${CFG_PSK:0:6}" "${#CFG_PSK}"
   fi
