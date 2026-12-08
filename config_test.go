@@ -71,6 +71,64 @@ func TestXHTTPTunnel_JSONConfigParsing(t *testing.T) {
 	}
 }
 
+func TestServerSizingConfigRequestsAndLegacyAliases(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		return path
+	}
+
+	current := write("server-current.json", `{
+		"mode":"server","psk":"server-secret",
+		"max_chunk_size_kb":512,"max_window_size_mb":16
+	}`)
+	cfg, err := loadConfigFile(current)
+	if err != nil {
+		t.Fatalf("load current server sizing config: %v", err)
+	}
+	if cfg.MaxChunkSizeKB != 512 || cfg.MaxWindowSizeMB != 16 ||
+		effectiveServerChunkKB(cfg) != 512 || effectiveServerWindowMB(cfg) != 16 {
+		t.Fatalf("current server sizing config was not resolved: %+v", cfg)
+	}
+
+	legacy := write("server-legacy.json", `{
+		"mode":"server","psk":"server-secret",
+		"chunk_size_kb":384,"window_size_mb":12
+	}`)
+	cfg, err = loadConfigFile(legacy)
+	if err != nil {
+		t.Fatalf("load legacy server sizing config: %v", err)
+	}
+	if effectiveServerChunkKB(cfg) != 384 || effectiveServerWindowMB(cfg) != 12 {
+		t.Fatalf("legacy server sizing aliases were not retained: %+v", cfg)
+	}
+
+	conflict := write("server-conflict.json", `{
+		"mode":"server","psk":"server-secret",
+		"chunk_size_kb":256,"max_chunk_size_kb":512
+	}`)
+	if _, err := loadConfigFile(conflict); err == nil || !strings.Contains(err.Error(), "deprecated server alias") {
+		t.Fatalf("conflicting old/new chunk settings error = %v, want an explicit alias conflict", err)
+	}
+
+	client := write("client-request.json", `{
+		"mode":"client","psk":"client-secret",
+		"chunk_size_kb":700,"window_size_mb":24
+	}`)
+	cfg, err = loadConfigFile(client)
+	if err != nil {
+		t.Fatalf("load client sizing request: %v", err)
+	}
+	if cfg.ChunkSizeKB != 700 || cfg.WindowSizeMB != 24 ||
+		cfg.MaxChunkSizeKB != 0 || cfg.MaxWindowSizeMB != 0 {
+		t.Fatalf("client sizing requests were misclassified: %+v", cfg)
+	}
+}
+
 func TestPlaceholderPSKDetection(t *testing.T) {
 	for _, psk := range []string{"my-secret-token", " change-me-before-use ", "replace-with-a-random-secret"} {
 		if !isPlaceholderPSK(psk) {
