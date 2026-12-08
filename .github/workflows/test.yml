@@ -544,7 +544,7 @@ jobs:
         run: |
           set -euo pipefail
           regex='^BenchmarkV6Poll_H[123](_Concurrency(2|4|8))?$'
-          go test ./tunnel/ -run '^$' -bench "$regex" -benchmem -benchtime=8x -count=5 -timeout=20m | tee normal-poll.txt
+          go test ./tunnel/ -run '^$' -bench "$regex" -benchmem -benchtime=1s -count=5 -timeout=20m | tee normal-poll.txt
           go run golang.org/x/perf/cmd/benchstat@latest normal-poll.txt | tee normal-poll-benchstat.txt
 
       - name: Benchmark normal-network v6 Stream (H1/H2/H3 x 1/2/4/8)
@@ -552,7 +552,7 @@ jobs:
         run: |
           set -euo pipefail
           regex='^BenchmarkV6Stream_H[123](_Concurrency(2|4|8))?$'
-          go test ./tunnel/ -run '^$' -bench "$regex" -benchmem -benchtime=8x -count=5 -timeout=20m | tee normal-stream.txt
+          go test ./tunnel/ -run '^$' -bench "$regex" -benchmem -benchtime=1s -count=5 -timeout=20m | tee normal-stream.txt
           go run golang.org/x/perf/cmd/benchstat@latest normal-stream.txt | tee normal-stream-benchstat.txt
 
       - name: Write normal-network benchmark summary
@@ -566,8 +566,8 @@ jobs:
             echo "- Go: $(go version 2>/dev/null || echo unavailable)"
             echo "- Runner: $(uname -a); CPUs: $(nproc 2>/dev/null || echo unknown)"
             echo '- Matrix: Poll and Stream x H1/H2/H3 x concurrency 1/2/4/8.'
-            echo '- Repetitions: 5 runs per case; 8 measured benchmark iterations per run.'
-            echo '- Network: no tc/netem impairment; Poll retains its built-in 5 ms per-I/O overlap delay, Stream has no injected I/O delay.'
+            echo '- Repetitions: 5 runs per case; 1 second minimum measurement time per run (Go may extend it to complete an iteration).'
+            echo '- Network: no tc/netem or synthetic I/O delay in the normal throughput matrix; Poll concurrency is verified by the in-flight request observer.'
             echo '- Metrics: ns/op, B/op, allocs/op (and throughput where reported).'
             echo ''
             for f in normal-poll-benchstat.txt normal-stream-benchstat.txt; do
