@@ -13,7 +13,8 @@ concurrency:
   group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   # Separate PR validation from default-branch pushes; feature-branch pushes
   # are covered by pull_request synchronize events.
-  cancel-in-progress: false
+  # New commits supersede obsolete runs for the same PR/branch.
+  cancel-in-progress: true
 
 jobs:
   test:
