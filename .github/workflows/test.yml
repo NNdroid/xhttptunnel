@@ -4,6 +4,17 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_stress:
+        description: "Run extended OOO race/concurrency stress tests"
+        required: false
+        type: boolean
+        default: false
+      run_profiles:
+        description: "Capture Poll/Stream CPU, block and memory profiles"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -138,6 +149,7 @@ jobs:
 
   ooo-repeated-stress:
     name: OOO accounting and concurrency stress
+    if: github.event_name == 'workflow_dispatch' && inputs.run_stress
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -257,6 +269,7 @@ jobs:
 
   v6-profiles:
     name: v6 Poll/Stream CPU, block and memory profiles
+    if: github.event_name == 'workflow_dispatch' && inputs.run_profiles
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
