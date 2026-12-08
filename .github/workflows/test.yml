@@ -1,7 +1,6 @@
 name: Tests
 
 on:
-  push:
   pull_request:
   workflow_dispatch:
     inputs:
@@ -91,7 +90,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          printf 'package main\nfunc main() {}\n' > probe.go
+          printf 'package main\\nfunc main() {}\\n' > probe.go
           CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -o probe386 probe.go
           ./probe386
           rm -f probe.go probe386
@@ -137,6 +136,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Go
+      - name: Set up Go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -165,11 +165,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # These tests cover retransmission accounting, overlapping ranges,
-      # stale-range reconciliation, reader/writer wakeups, Close, and
-      # cancellation. Repetition under the race detector catches scheduling-
-      # dependent state and accounting regressions that a single suite run
-      # may not expose.
       - name: Repeat OOO accounting and concurrency tests under race detector
         env:
           CGO_ENABLED: "1"
@@ -180,10 +175,9 @@ jobs:
 
   v6-regression-gate:
     name: v6 throughput + regression gate (24 cases)
-    # Run the expensive baseline comparison once per PR, not again on its branch push.
-    if: github.event_name != 'push'
+    # Pull requests run the full gate; manual dispatch remains available for diagnostics.
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # The full current + baseline matrix takes about 80 minutes on hosted runners.
     timeout-minutes: 120
     env:
       BENCH_REGEX: '^BenchmarkV6(Poll|Stream)_H[123](_Concurrency(2|4|8))?$'
@@ -207,8 +201,6 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             ref="${{ github.event.pull_request.head.sha }}^"
-          elif [ "$GITHUB_EVENT_NAME" = push ]; then
-            ref="${{ github.event.before }}"
           else
             ref="HEAD~1"
           fi
