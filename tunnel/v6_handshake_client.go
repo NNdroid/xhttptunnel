@@ -89,8 +89,11 @@ func performV6NoiseHandshakeHTTPWithHost(
 		return nil, negotiatedSessionConfig{}, [16]byte{}, err
 	}
 	answerBytes, err := readV6HandshakeResponse(response, http.StatusOK, v6NoiseMaxMessage, true)
-	if err != nil || len(answerBytes) < 48 {
-		return nil, negotiatedSessionConfig{}, [16]byte{}, errV6HandshakeHTTP
+	if err != nil {
+		return nil, negotiatedSessionConfig{}, [16]byte{}, err
+	}
+	if len(answerBytes) < 48 {
+		return nil, negotiatedSessionConfig{}, [16]byte{}, fmt.Errorf("%w: handshake response is too short", errV6HandshakeHTTP)
 	}
 	serverPayloadBytes, clientStates, err := readV6NoiseHandshakeMessage(handshakeState, answerBytes, true)
 	if err != nil {
