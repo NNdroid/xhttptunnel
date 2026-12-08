@@ -71,7 +71,7 @@ CFG_FINGERPRINT=""
 # Authentication
 CFG_PSK=""
 CFG_PSK_GIVEN="false"              # --psk or XHTTPTUNNEL_PSK was supplied
-CFG_PSK_MODE="auto"                # auto | manual | open
+CFG_PSK_MODE="auto"                # auto | manual (open mode is not supported)
 CFG_PSK_SOURCE="default"           # auto | flag | env | manual | open
 
 # Target policy
@@ -423,81 +423,95 @@ generate_psk() {
   printf '%s' "${out}"
 }
 
+# validate_psk_set mirrors tunnel.decodePSK/decodePSKSet: one canonical
+# 32-byte key for a client, or 1-8 unique keys for a server rotation keyring.
+# Hex is case-insensitive at decode time; Base64URL must be unpadded and
+# canonical (43 chars, with the final two unused bits zero).
+normalize_psk() {
+  local value="$1" decoded
+  if [[ "${value}" =~ ^[[:xdigit:]]{64}$ ]]; then
+    printf '%s' "${value,,}"
+    return 0
+  fi
+  if [[ ! "${value}" =~ ^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$ ]]; then
+    return 1
+  fi
+  decoded="$(printf '%s=' "${value}" | tr '_-' '/+' | base64 -d 2>/dev/null | od -An -v -tx1 | tr -d ' \n')" || return 1
+  [[ "${#decoded}" -eq 64 ]] || return 1
+  printf '%s' "${decoded}"
+}
+
+validate_psk_set() {
+  local rest="${CFG_PSK}" entry normalized count=0 prior
+  local -a seen=()
+  [ -n "${rest}" ] || die "PSK is required; v6 has no open/empty-secret mode"
+  while :; do
+    if [[ "${rest}" == *,* ]]; then
+      entry="${rest%%,*}"
+      rest="${rest#*,}"
+    else
+      entry="${rest}"
+      rest=""
+    fi
+    [ -n "${entry}" ] || die "PSK keyring contains an empty entry"
+    normalized="$(normalize_psk "${entry}")" || die "PSK entries must be canonical 32-byte hex (64 chars) or unpadded Base64URL (43 chars)"
+    for prior in "${seen[@]}"; do
+      [ "${prior}" != "${normalized}" ] || die "PSK keyring contains duplicate keys"
+    done
+    seen+=("${normalized}")
+    count=$((count + 1))
+    [ "${count}" -le 8 ] || die "server PSK keyring supports 1-8 keys"
+    [ -n "${rest}" ] || break
+  done
+  if [ "${CFG_MODE}" = "client" ] && [ "${count}" -ne 1 ]; then
+    die "client mode accepts exactly one PSK; comma-separated keyrings are server-only"
+  fi
+}
+
 # resolve_psk fills CFG_PSK. Server mode invents its own secret; client mode
 # must not, because a freshly generated one would never authenticate.
 resolve_psk() {
   if [ "${CFG_PSK_GIVEN}" = "true" ]; then
     CFG_PSK_SOURCE="flag"
-    [ -z "${CFG_PSK}" ] && { CFG_PSK_MODE="open"; CFG_PSK_SOURCE="open"; }
-    return 0
-  fi
-  if [ "${CFG_PSK_MODE}" = "open" ]; then
-    CFG_PSK=""
-    CFG_PSK_SOURCE="open"
+    [ -n "${CFG_PSK}" ] || die "an empty PSK is not supported; v6 is always authenticated"
     return 0
   fi
 
   if [ "${INTERACTIVE}" -ne 1 ]; then
-    if [ "${CFG_MODE}" = "server" ] || [ "${CFG_PSK_MODE}" = "auto" ]; then
+    if [ "${CFG_MODE}" = "server" ] && [ "${CFG_PSK_MODE}" = "auto" ]; then
       CFG_PSK="$(generate_psk)" || die "failed to generate a 256-bit PSK"
       CFG_PSK_SOURCE="auto"
-    else
-      CFG_PSK=""
-      CFG_PSK_MODE="open"
-      CFG_PSK_SOURCE="open"
-      warn "--> Client mode with no PSK: the client will connect unauthenticated"
+      return 0
     fi
-    return 0
+    die "no PSK supplied; pass --psk or XHTTPTUNNEL_PSK (clients must use the server's key)"
   fi
 
-  local label="PSK token"
-  local dflt="a" answer=""
+  local label="PSK token" dflt="a" answer=""
   if [ "${CFG_MODE}" = "client" ]; then
     label="Server PSK (must match the server config psk)"
-    # A freshly generated secret would never authenticate against the server,
-    # so client mode defaults to typing the real one instead.
     dflt="m"
   fi
   if [ "${dflt}" = "m" ]; then
-    printf "  ${PLAIN}(${CYAN}m${PLAIN} = manual input)\n" >&2
-    printf "  ${PLAIN}(${CYAN}a${PLAIN} = auto-generate; test only, will not match any server)\n" >&2
+    printf "  ${PLAIN}(${CYAN}m${PLAIN} = manual input)\\n" >&2
   else
-    printf "  ${PLAIN}(${CYAN}a${PLAIN} = auto-generate a 256-bit random token)\n" >&2
-    printf "  ${PLAIN}(${CYAN}m${PLAIN} = manual input)\n" >&2
+    printf "  ${PLAIN}(${CYAN}a${PLAIN} = auto-generate a 256-bit random key)\\n" >&2
+    printf "  ${PLAIN}(${CYAN}m${PLAIN} = manual input)\\n" >&2
   fi
-  printf "  ${PLAIN}(${CYAN}s${PLAIN} = leave empty for explicit open mode)\n" >&2
   prompt_input "${label}" "${dflt}"
   answer="${PROMPT_REPLY}"
   case "${answer}" in
     a|auto)
+      [ "${CFG_MODE}" = "server" ] || die "client mode cannot generate a PSK; enter the server's existing key"
       CFG_PSK="$(generate_psk)" || die "failed to generate a 256-bit PSK"
       CFG_PSK_MODE="auto"
       CFG_PSK_SOURCE="auto"
       ;;
     m|manual)
-      # m means "I will type the secret now", so the secret comes on the next
-      # line; storing the literal "m" would lock the operator out.
-      prompt_input "${label} (Enter = leave empty for open mode)" ""
-      answer="${PROMPT_REPLY}"
-      if [ -z "${answer}" ]; then
-        CFG_PSK=""
-        CFG_PSK_MODE="open"
-        CFG_PSK_SOURCE="open"
-      else
-        CFG_PSK="${answer}"
-        CFG_PSK_MODE="manual"
-        CFG_PSK_SOURCE="manual"
-      fi
-      ;;
-    s|skip|open)
-      CFG_PSK=""
-      CFG_PSK_MODE="open"
-      CFG_PSK_SOURCE="open"
-      ;;
-    "")
-      CFG_PSK=""
-      CFG_PSK_MODE="open"
-      CFG_PSK_SOURCE="open"
+      prompt_input "${label} (required; empty is not allowed)" ""
+      CFG_PSK="${PROMPT_REPLY}"
+      [ -n "${CFG_PSK}" ] || die "PSK is required; open mode is not supported"
+      CFG_PSK_MODE="manual"
+      CFG_PSK_SOURCE="manual"
       ;;
     *)
       CFG_PSK="${answer}"
@@ -718,13 +732,12 @@ validate_config() {
     validate_allowed_targets "${CFG_ALLOWED_TARGETS}"
   fi
 
-  # Reject the documented example tokens regardless of where they came from
-  # (flag, env or interactive). The Go binary refuses the same set at startup.
-  psk_trimmed="$(trim_space "${CFG_PSK}")"
-  if [ -n "${psk_trimmed}" ] && \
-     [[ "${psk_trimmed}" =~ ^(my-secret-token|change-me-before-use|replace-with-a-random-secret)$ ]]; then
-    die "the supplied PSK is a published example token; generate a real secret instead"
+  # Do not normalize secret material: whitespace and non-canonical
+  # encodings must be rejected exactly as by the v6 runtime decoder.
+  if [[ "${CFG_PSK}" =~ (my-secret-token|change-me-before-use|replace-with-a-random-secret) ]]; then
+    die "the supplied PSK contains a published example token"
   fi
+  validate_psk_set
   return 0
 }
 
@@ -779,6 +792,7 @@ write_client_config() {
   "server": "$(json_escape "$(derive_server_url)")",
   "target": "$(json_escape "${CFG_CLIENT_TARGET}")",
   "psk": "$(json_escape "${CFG_PSK}")",
+  "protocol_version": 6,
   "sni": "$(json_escape "${sni}")",
   "host": "$(json_escape "${sni}")",
   "alpn": "$(json_escape "${CFG_ALPN}")",
@@ -818,7 +832,7 @@ write_config_for_mode() {
 
 mask_psk() {
   if [ -z "${CFG_PSK}" ]; then
-    printf '<empty: open mode>'
+    printf '<empty: invalid>'
   elif [ "${#CFG_PSK}" -le 6 ]; then
     printf '%s' "${CFG_PSK}"
   else
@@ -1051,7 +1065,7 @@ Configuration flags (a value given here is used verbatim and never prompted):
   --selfsign-cn <cn>        Common name for the self-signed certificate
   --fallback <url>          Fallback URL for unauthorized requests
   --psk <value>             Explicit PSK; an empty value writes a config the binary refuses to start with (there is no open mode)
-  --psk-auto | --psk-manual PSK mode (server defaults to auto, client to manual)
+  --psk-auto | --psk-manual PSK mode (server auto-generates; client must provide server key)
   --sni <domain>            Client TLS SNI and HTTP Host (default: selfsign_cn, else derived)
   --fingerprint <hex>       Client certificate pin (SHA-256 of the DER certificate)
   --max-sessions <n>        Server max concurrent sessions (default 2000)
