@@ -79,6 +79,13 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	currentInFlight := int32(len(active.pollSlots))
+	for peak := active.maxPollInFlight.Load(); currentInFlight > peak; peak = active.maxPollInFlight.Load() {
+		if active.maxPollInFlight.CompareAndSwap(peak, currentInFlight) {
+			break
+		}
+	}
+
 	// The session and concurrency budgets are now reserved. Do not hold the
 	// lifetime read lock while consuming a potentially slow request body: an
 	// authenticated Close must be able to retire the session independently.
