@@ -493,7 +493,7 @@ jobs:
   weak-network-benchmarks:
     name: Weak-network benchmarks (delay / jitter / loss)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     # Informational only: impairment benchmarks are noisy and do not gate CI.
     continue-on-error: true
     env:
