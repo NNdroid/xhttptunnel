@@ -216,8 +216,14 @@ func applyEnvOverrides(cfg *FileConfig) {
 	if v := getEnv("XHTTPTUNNEL_PATH", "TUNNEL_PATH", "PROXY_PATH"); v != "" {
 		cfg.Path = v
 	}
-	if v := getEnv("XHTTPTUNNEL_PSK", "XHTTPTUNNEL_TOKEN", "PSK", "TOKEN"); v != "" {
-		cfg.PSK = v
+	// PSKs are secrets, not ordinary text settings: preserve every byte so
+	// v6 canonical decoding can reject surrounding whitespace instead of
+	// silently normalising a malformed key into a valid one.
+	for _, key := range []string{"XHTTPTUNNEL_PSK", "XHTTPTUNNEL_TOKEN", "PSK", "TOKEN"} {
+		if value := os.Getenv(key); value != "" {
+			cfg.PSK = value
+			break
+		}
 	}
 	if v := getEnv("XHTTPTUNNEL_FALLBACK", "FALLBACK"); v != "" {
 		cfg.Fallback = v

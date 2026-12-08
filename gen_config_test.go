@@ -337,16 +337,33 @@ func TestPskModePlaceholderOnServer(t *testing.T) {
 func TestPskFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "secret")
-	secret := "file-secret-0123456789\n"
+	secret := " file-secret-0123456789 \n"
 	if err := os.WriteFile(path, []byte(secret), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := mustBuild(t, mustSpec(t, "-psk-file", path))
-	if cfg.PSK != strings.TrimSpace(secret) {
-		t.Errorf("psk = %q, want the trimmed file contents", cfg.PSK)
+	if cfg.PSK != " file-secret-0123456789 " {
+		t.Errorf("psk = %q, want whitespace-preserving file contents", cfg.PSK)
+	}
+
+	if err := os.WriteFile(path, []byte("key\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mustSpec(t, "-psk-file", path).build(); err == nil || !strings.Contains(err.Error(), "exactly one line") {
+		t.Fatalf("multi-line PSK file error = %v, want single-line rejection", err)
 	}
 	if _, err := mustSpec(t, "-psk-file", filepath.Join(dir, "missing")).build(); err == nil {
 		t.Error("a missing -psk-file did not fail")
+	}
+}
+
+func TestApplyEnvOverridesPreservesPSKWhitespace(t *testing.T) {
+	value := " " + strings.Repeat("a", 64) + " "
+	t.Setenv("XHTTPTUNNEL_PSK", value)
+	cfg := &FileConfig{}
+	applyEnvOverrides(cfg)
+	if cfg.PSK != value {
+		t.Fatalf("environment PSK = %q, want exact value %q", cfg.PSK, value)
 	}
 }
 

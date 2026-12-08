@@ -137,7 +137,11 @@ func (s *genSpec) resolvePSK(mode string) (string, error) {
 			return "", fmt.Errorf("read -psk-file %s: %w", s.PSKFile, err)
 		}
 		s.PSKExplicit = true
-		return strings.TrimSpace(string(b)), nil
+		value, err := stripPSKFileLineEnding(string(b))
+		if err != nil {
+			return "", fmt.Errorf("read -psk-file %s: %w", s.PSKFile, err)
+		}
+		return value, nil
 	}
 	if s.Changed["psk"] {
 		s.PSKExplicit = true
@@ -169,6 +173,24 @@ func (s *genSpec) resolvePSK(mode string) (string, error) {
 	default:
 		return "", fmt.Errorf("-psk-mode %q is not %q, %q or %q (there is no open mode; the tunnel is always authenticated)", s.PSKMode, pskModeAuto, pskModeRandom, pskModePlaceholder)
 	}
+}
+
+// stripPSKFileLineEnding accepts one conventional line terminator at the
+// end of a secret file, but preserves all other bytes. Spaces are significant
+// and must reach the strict v6 decoder unchanged.
+func stripPSKFileLineEnding(value string) (string, error) {
+	switch {
+	case strings.HasSuffix(value, "\r\n"):
+		value = strings.TrimSuffix(value, "\r\n")
+	case strings.HasSuffix(value, "\n"):
+		value = strings.TrimSuffix(value, "\n")
+	case strings.HasSuffix(value, "\r"):
+		value = strings.TrimSuffix(value, "\r")
+	}
+	if strings.ContainsAny(value, "\r\n") {
+		return "", errors.New("PSK file must contain exactly one line")
+	}
+	return value, nil
 }
 
 // brutal folds the flat -brutal-* flags into the nested config block. No
