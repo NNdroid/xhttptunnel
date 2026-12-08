@@ -307,12 +307,7 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 || query.Encode() != r.URL.RawQuery {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	sessionID, err := decodeV6SessionID(query.Get(saltParam))
+	sessionID, err := v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -407,7 +402,7 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 // handleV6ConfirmHTTP accepts exactly one authenticated client key-confirmation
 // record. Only after its AEAD tag, record type, and fixed confirmation payload
 // validate does the server promote the pending context into the active v6 map.
-func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Request, endpointPath string) {
+func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Request, endpointPath, token string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.Method != http.MethodPost || r.URL.Path != endpointPath || r.URL.RawPath != "" {
@@ -513,7 +508,7 @@ const v6CloseRecordBytes = v6RecordHeaderSize + v6RecordTagSize
 
 // handleV6CloseHTTP removes an active v6 session only after authenticating
 // its next client-to-server AEAD record as an empty Close record.
-func (st *serverState) handleV6CloseHTTP(w http.ResponseWriter, r *http.Request, endpointPath string) {
+func (st *serverState) handleV6CloseHTTP(w http.ResponseWriter, r *http.Request, endpointPath, token string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.Method != http.MethodPost || r.URL.Path != endpointPath || r.URL.RawPath != "" {
