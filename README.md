@@ -83,6 +83,13 @@ prompts, and it is also selected automatically when stdin is not a terminal, so
 piped installs never hang. `--yes` skips just the confirmation prompt.
 `install.sh --help` lists all flags.
 
+**Share-link protocol limitation.** The Stun `stun://` profile currently has no
+`protocol_version` field. `gen-uri` therefore refuses a client config set to
+`protocol_version: 6` rather than emitting a QR code that silently loses its
+Noise/AEAD selection. When generating from a server config, it warns that the
+Stun QR cannot force a future xhttptunnel client to use v6. This is a format
+limitation; it does not change or extend the Stun importer.
+
 Other actions: `reconfig [server|client]` re-runs the wizard without touching
 the binary or the systemd unit; `uri` / `qr` prints the Stun share URI and QR
 code; `start|stop|restart|status|logs` manage the service.
