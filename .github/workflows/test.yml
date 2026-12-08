@@ -249,6 +249,9 @@ jobs:
             exit 1
           fi
 
+      - name: Check installer shell syntax
+        run: bash -n scripts/install.sh
+
   race-and-network-stress:
     name: Race and repeated delay tests
     runs-on: ubuntu-latest
