@@ -94,6 +94,24 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		b.Fatalf("negotiated Poll concurrency = %d, want %d", got, concurrency)
 	}
 	var pollInFlight, pollPeak atomic.Int32
+	var sealNS, httpNS, bodyNS, openNS atomic.Int64
+	var sealN, httpN, bodyN, openN atomic.Int64
+	session.pollStageObserver = func(stage string, elapsed time.Duration) {
+		switch stage {
+		case "seal_envelope_aead":
+			sealNS.Add(int64(elapsed))
+			sealN.Add(1)
+		case "http_roundtrip_headers":
+			httpNS.Add(int64(elapsed))
+			httpN.Add(1)
+		case "response_body_read":
+			bodyNS.Add(int64(elapsed))
+			bodyN.Add(1)
+		case "response_aead_decode":
+			openNS.Add(int64(elapsed))
+			openN.Add(1)
+		}
+	}
 	session.pollObserver = func(delta int32) {
 		current := pollInFlight.Add(delta)
 		if delta < 0 {
@@ -145,6 +163,15 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	peak := pollPeak.Load()
 	b.ReportMetric(float64(peak), "poll_req_peak")
 	b.ReportMetric(float64(concurrency), "poll_req_configured")
+	reportPollPhase := func(total *atomic.Int64, count *atomic.Int64, metric string) {
+		if n := count.Load(); n > 0 {
+			b.ReportMetric(float64(total.Load())/float64(n)/float64(time.Microsecond), metric)
+		}
+	}
+	reportPollPhase(&sealNS, &sealN, "seal_us/req")
+	reportPollPhase(&httpNS, &httpN, "http_headers_us/req")
+	reportPollPhase(&bodyNS, &bodyN, "body_read_us/req")
+	reportPollPhase(&openNS, &openN, "open_us/req")
 	if peak < int32(concurrency) {
 		b.Fatalf("observed peak client-side in-flight Poll requests = %d, want at least %d; fixed 1 MiB streaming echo workload did not saturate the configured request slots", peak, concurrency)
 	}
