@@ -172,8 +172,19 @@ func (st *serverState) serveV6StreamDownlink(
 	ctx context.Context,
 ) {
 	rc := http.NewResponseController(w)
-	stopWrite := context.AfterFunc(ctx, func() { _ = rc.SetWriteDeadline(time.Now()) })
-	defer stopWrite()
+	writeDeadlineDone := make(chan struct{})
+	stopWrite := context.AfterFunc(ctx, func() {
+		defer close(writeDeadlineDone)
+		_ = rc.SetWriteDeadline(time.Now())
+	})
+	defer func() {
+		// AfterFunc's stop function does not wait for an already-started
+		// callback. Join it before returning so HTTP/2 handler teardown
+		// cannot race with ResponseController.SetWriteDeadline.
+		if !stopWrite() {
+			<-writeDeadlineDone
+		}
+	}()
 
 	h := w.Header()
 	h.Set("Content-Type", "application/octet-stream")
