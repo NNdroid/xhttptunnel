@@ -297,6 +297,13 @@ func (s *genSpec) build() (*FileConfig, error) {
 		}
 		cfg.AllowedTargets = s.allowedTargets()
 	case "client":
+		// New generated client configs use the authenticated v6 transport by
+		// default. An explicit -protocol-version 0 remains available during
+		// the compatibility window; the inert placeholder is allowed only as
+		// a template warning until the operator provisions the real key.
+		if !s.Changed["protocol-version"] {
+			cfg.ProtocolVersion = 6
+		}
 		if cfg.Listen == "" {
 			cfg.Listen = "tcp://127.0.0.1:1080"
 		}
@@ -448,7 +455,7 @@ func checkConfig(cfg *FileConfig, explicitPSK bool) *configCheck {
 	if cfg.Mode != "client" && cfg.ProtocolVersion != 0 {
 		c.fail("protocol_version is a client-only setting")
 	}
-	if cfg.ProtocolVersion == 6 {
+	if cfg.ProtocolVersion == 6 && !(isPlaceholderPSK(cfg.PSK) && !explicitPSK) {
 		if err := tunnel.ValidatePSK(cfg.PSK); err != nil {
 			c.fail("protocol_version 6 requires a canonical 32-byte PSK: %v", err)
 		}
