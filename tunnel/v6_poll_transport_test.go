@@ -44,13 +44,13 @@ func TestV6ConcurrentPollE2E_H1H2H3(t *testing.T) {
 			// package-global registry, so repeated protocol subtests can inherit
 			// per-IP/session admission state from unrelated tests.
 			server, err := NewServer(ServerConfig{
-				Listen:        tc.scheme,
-				Path:          "/stream",
-				PSK:           secret,
-				CertFile:      certFile,
-				KeyFile:       keyFile,
+				Listen:         tc.scheme,
+				Path:           "/stream",
+				PSK:            secret,
+				CertFile:       certFile,
+				KeyFile:        keyFile,
 				AllowedTargets: []string{"tcp://" + echoAddr},
-				MaxSessions:   16,
+				MaxSessions:    16,
 			})
 			if err != nil {
 				t.Fatalf("create %s origin: %v", tc.name, err)
