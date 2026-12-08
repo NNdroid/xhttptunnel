@@ -162,6 +162,10 @@ func benchV6Stream(b *testing.B, alpn string, concurrency int, impairment time.D
 	if firstErr != nil {
 		b.Fatal(firstErr)
 	}
+	// SetBytes reports one-way payload goodput for compatibility with older
+	// benchmark dashboards. Also expose aggregate uplink+downlink throughput
+	// so the full-duplex echo workload has an unambiguous byte accounting.
+	b.ReportMetric(float64(2*len(payload)*b.N)/b.Elapsed().Seconds()/1e6, "duplex_MB/s")
 }
 
 func BenchmarkV6Stream_H1(b *testing.B)              { benchV6Stream(b, "h1", 1, 0) }
