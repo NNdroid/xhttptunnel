@@ -537,7 +537,6 @@ func TestStripAddrScheme(t *testing.T) {
 	}
 }
 
-
 func TestResolveConfigProtocolVersionFlag(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "client.json")
 	data := []byte(`{"mode":"client","psk":"` + strings.Repeat("ab", 32) + `"}`)
