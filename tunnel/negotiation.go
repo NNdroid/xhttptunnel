@@ -196,7 +196,8 @@ func (st *serverState) serverSessionOffer() sessionConfigOffer {
 		MaxPollWorkers:  workers,
 		LongPollTimeout: timeout,
 		Modes:           []string{"stream", "poll"},
-		PadBody:         true,
+		PadBody:                true,
+		EncryptRequestMetadata: true,
 	}
 }
 
