@@ -90,7 +90,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          printf 'package main\\nfunc main() {}\\n' > probe.go
+          printf 'package main\nfunc main() {}\n' > probe.go
           CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -o probe386 probe.go
           ./probe386
           rm -f probe.go probe386
