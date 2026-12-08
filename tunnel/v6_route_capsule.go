@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"net/http"
+	"net/url"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -101,4 +103,23 @@ func openV6RouteCapsule(encoded, method, endpointPath string, psks [][pskSize]by
 		return sessionID, errV6RouteCapsule
 	}
 	return matched, nil
+}
+
+
+// v6RouteSessionIDFromRequest authenticates the per-request routing capsule.
+// It deliberately accepts no plaintext session-ID fallback on v6 endpoints.
+func v6RouteSessionIDFromRequest(r *http.Request, endpointPath, encodedPSKs string) ([16]byte, error) {
+	var zero [16]byte
+	if r == nil || r.URL == nil || r.URL.Path != endpointPath || r.URL.RawPath != "" {
+		return zero, errV6RouteCapsule
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 || query.Encode() != r.URL.RawQuery {
+		return zero, errV6RouteCapsule
+	}
+	psks, err := decodePSKSet(encodedPSKs)
+	if err != nil {
+		return zero, errV6RouteCapsule
+	}
+	return openV6RouteCapsule(query.Get(saltParam), r.Method, endpointPath, psks)
 }
