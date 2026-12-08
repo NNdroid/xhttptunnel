@@ -173,18 +173,12 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 						t.Fatalf("GET/POST did not both start: seen=%v: %v", seen, ctx.Err())
 					}
 				}
-				if !directional.cancelMethod(method) {
-					_ = conn.Close()
-					t.Fatalf("missing cancellation handle for %s", method)
-				}
-
 				start := make(chan struct{})
 				closeResults := make(chan error, 2)
-				cancelDone := make(chan struct{})
+				cancelResults := make(chan bool, 1)
 				go func() {
 					<-start
-					directional.cancelMethod(method)
-					close(cancelDone)
+					cancelResults <- directional.cancelMethod(method)
 				}()
 				for i := 0; i < 2; i++ {
 					go func() {
@@ -194,7 +188,10 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 				}
 				close(start)
 				select {
-				case <-cancelDone:
+				case ok := <-cancelResults:
+					if !ok {
+						t.Fatalf("missing cancellation handle for %s", method)
+					}
 				case <-time.After(2 * time.Second):
 					t.Fatal("request cancellation did not return")
 				}
