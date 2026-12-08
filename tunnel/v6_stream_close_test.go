@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,7 +13,11 @@ import (
 // Read before the HTTP close handshake finishes.
 func TestV6StreamCloseUnblocksReadBeforeCloserReturns(t *testing.T) {
 	vc := newMeekVirtualConn("request-close-read", nil, nil, zap.NewNop())
+	defer vc.Close()
 	finishCloser := make(chan struct{})
+	var finishOnce sync.Once
+	releaseCloser := func() { finishOnce.Do(func() { close(finishCloser) }) }
+	defer releaseCloser()
 	conn := newRawXHTTPConn(vc, vc, func() error {
 		vc.requestClose()
 		<-finishCloser
@@ -46,7 +51,7 @@ func TestV6StreamCloseUnblocksReadBeforeCloserReturns(t *testing.T) {
 		t.Fatal("Close did not wake the blocked Read before its closer returned")
 	}
 
-	close(finishCloser)
+	releaseCloser()
 	select {
 	case err := <-closeResult:
 		if err != nil {
