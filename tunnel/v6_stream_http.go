@@ -24,7 +24,7 @@ func v6StreamEndpointPath(basePath string) string {
 // handleV6StreamHTTP is the v6-only continuous transport. A GET owns the
 // downlink and a POST owns the uplink; both must present an AEAD-authenticated
 // Open control record for the same one-shot stream generation.
-func (st *serverState) handleV6StreamHTTP(w http.ResponseWriter, r *http.Request, endpointPath string, xl *XHTTPListener) {
+func (st *serverState) handleV6StreamHTTP(w http.ResponseWriter, r *http.Request, endpointPath, token string, xl *XHTTPListener) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Path != endpointPath || r.URL.RawPath != "" ||
@@ -47,12 +47,7 @@ func (st *serverState) handleV6StreamHTTP(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 || query.Encode() != r.URL.RawQuery {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	sessionID, err := decodeV6SessionID(query.Get(saltParam))
+	sessionID, err := v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
