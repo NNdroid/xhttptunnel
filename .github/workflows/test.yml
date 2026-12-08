@@ -2,6 +2,7 @@ name: Tests
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -10,8 +11,8 @@ permissions:
 
 concurrency:
   group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
-  # Push and pull_request events can target the same PR head. Let the active
-  # run finish instead of having the two event types cancel each other.
+  # Separate PR validation from default-branch pushes; feature-branch pushes
+  # are covered by pull_request synchronize events.
   cancel-in-progress: false
 
 jobs:
