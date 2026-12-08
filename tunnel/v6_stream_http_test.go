@@ -659,7 +659,11 @@ func TestV6StreamHTTPUnexpectedDownlinkDisconnectAbortsPairAndRetiresSession(t *
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		state.handleV6StreamHTTP(w, r, endpoint, encodePSK(psk), listener)
 	})
-	server := httptest.NewServer(mux)
+	// Exercise the disconnect path over HTTP/2 as well as HTTP/1.1 (the
+	// unexpected-uplink-EOF integration test covers HTTP/1.1).
+	server := httptest.NewUnstartedServer(mux)
+	server.EnableHTTP2 = true
+	server.StartTLS()
 	defer server.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
