@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -68,9 +69,12 @@ func TestV6StreamClientSingleDirectionRequestCancellationRetiresPair(t *testing.
 			targetDone := make(chan struct{})
 			go func() {
 				defer close(targetDone)
-				targetConn := <-listener.connCh
-				_, _ = io.Copy(io.Discard, targetConn)
-				_ = targetConn.Close()
+				select {
+				case targetConn := <-listener.connCh:
+					_, _ = io.Copy(io.Discard, targetConn)
+					_ = targetConn.Close()
+				case <-ctx.Done():
+				}
 			}()
 
 			offer := sessionConfigOffer{
@@ -109,6 +113,7 @@ func TestV6StreamClientSingleDirectionRequestCancellationRetiresPair(t *testing.
 			if err != nil {
 				t.Fatalf("open v6 Stream adapter: %v", err)
 			}
+			defer conn.Close()
 
 			seen := make(map[string]bool, 2)
 			for len(seen) != 2 {
@@ -127,10 +132,16 @@ func TestV6StreamClientSingleDirectionRequestCancellationRetiresPair(t *testing.
 
 			_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
 			if _, readErr := conn.Read(make([]byte, 1)); readErr == nil {
-				_ = conn.Close()
 				t.Fatalf("client Stream remained readable after cancelling only the %s request", method)
+			} else {
+				xconn, ok := conn.(*XHTTPConn)
+				if !ok {
+					t.Fatalf("unexpected connection type %T", conn)
+				}
+				if !errors.Is(xconn.Err(), context.Canceled) {
+					t.Fatalf("cancelling only %s did not terminate the Stream because of context cancellation: read=%v conn=%v", method, readErr, xconn.Err())
+				}
 			}
-			_ = conn.Close()
 
 			id := hex.EncodeToString(sessionID[:])
 			deadline := time.NewTimer(5 * time.Second)
@@ -150,6 +161,7 @@ func TestV6StreamClientSingleDirectionRequestCancellationRetiresPair(t *testing.
 					t.Fatalf("cancelling only %s did not retire the paired server session", method)
 				}
 			}
+			_ = conn.Close()
 			select {
 			case <-targetDone:
 			case <-time.After(2 * time.Second):
