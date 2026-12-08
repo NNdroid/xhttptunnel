@@ -78,14 +78,14 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 				t.Fatalf("parse %s URL: %v", tc.name, err)
 			}
 			client, err := NewClient(ClientConfig{
-				ServerURL:   serverURL.String(),
-				PSK:         secret,
+				ServerURL:       serverURL.String(),
+				PSK:             secret,
 				ProtocolVersion: 6,
-				SNI:         "localhost",
-				ALPN:        tc.alpn,
-				Fingerprint: testCertificateFingerprint(t, certFile),
-				StreamMode:  "stream",
-				ChunkSizeKB: 64,
+				SNI:             "localhost",
+				ALPN:            tc.alpn,
+				Fingerprint:     testCertificateFingerprint(t, certFile),
+				StreamMode:      "stream",
+				ChunkSizeKB:     64,
 				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 					return (&net.Dialer{}).DialContext(ctx, network, addr)
 				},
