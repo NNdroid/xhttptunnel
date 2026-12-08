@@ -554,7 +554,10 @@ func TestResolveConfigProtocolVersionFlag(t *testing.T) {
 }
 
 func TestValidateProtocolVersionMode(t *testing.T) {
-	cases := []struct { name, mode string; explicit, wantErr bool }{
+	cases := []struct {
+		name, mode        string
+		explicit, wantErr bool
+	}{
 		{name: "client override", mode: "client", explicit: true},
 		{name: "server override rejected", mode: "server", explicit: true, wantErr: true},
 		{name: "server without override", mode: "server"},
