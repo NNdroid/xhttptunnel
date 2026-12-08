@@ -29,7 +29,7 @@ func TestPerformV6NoiseHandshakeHTTP(t *testing.T) {
 		case handshakePath:
 			state.handleV6HandshakeHTTP(w, r, handshakePath, encodePSK(psk))
 		case confirmPath:
-			state.handleV6ConfirmHTTP(w, r, confirmPath)
+			state.handleV6ConfirmHTTP(w, r, confirmPath, encodePSK(psk))
 		default:
 			http.NotFound(w, r)
 		}
