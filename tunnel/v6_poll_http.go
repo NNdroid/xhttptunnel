@@ -18,7 +18,7 @@ func v6PollEndpointPath(basePath string) string {
 
 // handleV6PollHTTP is the v6-only Poll data path. It authenticates the record
 // before allocating the target bridge or exposing bytes to a target.
-func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, endpointPath string, xl *XHTTPListener) {
+func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, endpointPath, token string, xl *XHTTPListener) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.Method != http.MethodPost || r.URL.Path != endpointPath || r.URL.RawPath != "" {
@@ -34,12 +34,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 || query.Encode() != r.URL.RawQuery {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	sessionID, err := decodeV6SessionID(query.Get(saltParam))
+	sessionID, err := v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
