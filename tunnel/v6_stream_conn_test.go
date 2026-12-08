@@ -68,6 +68,11 @@ func TestV6StreamClientAdapterBridgesOneAuthenticatedGetPostPair(t *testing.T) {
 		layer, negotiated, sessionID, "example.test:443", "tcp",
 		server.Client(), server.URL, basePath, "", nil,
 	)
+	psk, err := decodePSK(encodedPSK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.routeKey = deriveV6RouteKey(psk)
 	conn, err := newV6StreamXHTTPConn(
 		ctx, session, stringAddr("stream-local"), stringAddr("stream-remote"), zap.NewNop(),
 	)
