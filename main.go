@@ -233,6 +233,33 @@ func applyEnvOverrides(cfg *FileConfig) {
 	}
 }
 
+// validateGenURIProtocolCompatibility prevents a v6 client config from being
+// silently converted into a Stun share profile that cannot represent the
+// Noise/AEAD protocol selection. The Stun profile schema has no
+// protocol_version field, so a QR import cannot preserve this setting.
+func validateGenURIProtocolCompatibility(cfg *FileConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(cfg.Mode), "client") && cfg.ProtocolVersion == 6 {
+		return fmt.Errorf("cannot generate a Stun share URI from a protocol_version 6 client config: the Stun profile format has no protocol_version field and cannot preserve the Noise/AEAD selection; share a compatible legacy profile or use a version-aware import format")
+	}
+	return nil
+}
+
+// genURIProtocolCompatibilityWarning explains the limitation for server-side
+// configs: the generated Stun profile cannot communicate which xhttptunnel
+// wire protocol a future client should select.
+func genURIProtocolCompatibilityWarning(cfg *FileConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(cfg.Mode), "server") {
+		return "the Stun share profile has no protocol_version field; this QR code cannot force an xhttptunnel client to use v6 (Noise/AEAD)"
+	}
+	return ""
+}
+
 func runGenURI(args []string) {
 	fs := flag.NewFlagSet("gen-uri", flag.ExitOnError)
 	cfgPath := fs.String("c", "", "Path to configuration file")
@@ -254,6 +281,13 @@ func runGenURI(args []string) {
 	var selfSigned bool
 	if *cfgPath != "" {
 		if fileCfg, err := loadConfigFile(*cfgPath); err == nil {
+			if err := validateGenURIProtocolCompatibility(fileCfg); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\\n", err)
+				os.Exit(2)
+			}
+			if warning := genURIProtocolCompatibilityWarning(fileCfg); warning != "" {
+				fmt.Fprintf(os.Stderr, "Warning: %s\\n\\n", warning)
+			}
 			// Prefer deriving the public host/port from the client config's server URL
 			if *host == "" && fileCfg.ServerURL != "" {
 				if u, err := url.Parse(fileCfg.ServerURL); err == nil && u.Host != "" {
