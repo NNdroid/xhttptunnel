@@ -447,7 +447,13 @@ func newV6StreamXHTTPConn(
 		}
 		_ = vc.Close()
 		session.CloseLocal()
-		return vc.getCloseErr()
+		closeErr := vc.getCloseErr()
+		// Context cancellation is exposed through Err/Read, but it is not a
+		// failure of the explicit Close operation itself.
+		if errors.Is(closeErr, context.Canceled) {
+			return nil
+		}
+		return closeErr
 	}
 	return newRawXHTTPConn(vc, vc, closer, local, remote, vc), nil
 }
