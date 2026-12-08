@@ -223,7 +223,7 @@ func TestV6ConfirmRejectsAuthenticatedNonConfirmationRecord(t *testing.T) {
 		st.handleV6HandshakeHTTP(w, r, handshakePath, encodePSK(psk))
 	})
 	mux.HandleFunc(confirmPath, func(w http.ResponseWriter, r *http.Request) {
-		st.handleV6ConfirmHTTP(w, r, confirmPath)
+		st.handleV6ConfirmHTTP(w, r, confirmPath, encodePSK(psk))
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
