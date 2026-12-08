@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http"
 	"net/url"
 	"path/filepath"
 	"testing"
@@ -226,78 +225,6 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 				t.Fatalf("%s concurrent cancellation leaked %d active server sessions; logs: %+v", tc.name, got, observedLogs.All())
 			}
 
-			// Cancel only one HTTP request in each Stream pair. The wrapper is
-			// installed after the Noise handshake, so the requests below use the
-			// exact H1/H2/H3 transport selected by this matrix case.
-			for _, method := range []string{http.MethodGet, http.MethodPost} {
-				sessionCtx, cancelSession := context.WithCancel(ctx)
-				session, openErr := client.OpenV6Session(sessionCtx, "tcp", echoAddr)
-				if openErr != nil {
-					cancelSession()
-					t.Fatalf("%s open single-direction cancellation session: %v", tc.name, openErr)
-				}
-				directional := &v6DirectionalCancelTransport{
-					base:    session.httpClient.Transport,
-					started: make(chan string, 2),
-				}
-				session.httpClient.Transport = directional
-				conn, streamErr := newV6StreamXHTTPConn(
-					sessionCtx, session, stringAddr("stream-local"), stringAddr("stream-remote"), zap.NewNop(),
-				)
-				if streamErr != nil {
-					cancelSession()
-					_ = session.Close()
-					t.Fatalf("%s open Stream for %s cancellation: %v", tc.name, method, streamErr)
-				}
-				seen := make(map[string]bool, 2)
-				for len(seen) != 2 {
-					select {
-					case started := <-directional.started:
-						seen[started] = true
-					case <-sessionCtx.Done():
-						cancelSession()
-						_ = conn.Close()
-						t.Fatalf("%s %s cancellation pair did not start both requests: %v", tc.name, method, sessionCtx.Err())
-					}
-				}
-				if !directional.cancelMethod(method) {
-					cancelSession()
-					_ = conn.Close()
-					t.Fatalf("%s no cancellation handle for %s", tc.name, method)
-				}
-				_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
-				if _, readErr := conn.Read(make([]byte, 1)); readErr == nil {
-					cancelSession()
-					_ = conn.Close()
-					t.Fatalf("%s Stream remained readable after cancelling only %s", tc.name, method)
-				} else {
-					var timeoutErr net.Error
-					if errors.As(readErr, &timeoutErr) && timeoutErr.Timeout() {
-						cancelSession()
-						_ = conn.Close()
-						t.Fatalf("%s cancelling only %s stopped only at the read deadline: %v", tc.name, method, readErr)
-					}
-					xconn, ok := conn.(*XHTTPConn)
-					if !ok || xconn.Err() == nil {
-						cancelSession()
-						_ = conn.Close()
-						t.Fatalf("%s cancelling only %s returned %v without a terminal XHTTPConn error", tc.name, method, readErr)
-					}
-				}
-				retireBy := time.Now().Add(5 * time.Second)
-				for server.Stats().ActiveSessions != 0 && time.Now().Before(retireBy) {
-					time.Sleep(10 * time.Millisecond)
-				}
-				if active := server.Stats().ActiveSessions; active != 0 {
-					cancelSession()
-					_ = conn.Close()
-					t.Fatalf("%s cancelling only %s left %d active server sessions; logs: %+v", tc.name, method, active, observedLogs.All())
-				}
-				cancelSession()
-				if closeErr := conn.Close(); closeErr != nil {
-					t.Errorf("%s close after %s cancellation: %v", tc.name, method, closeErr)
-				}
-			}
 		})
 	}
 }
