@@ -149,6 +149,14 @@ func TestV6HandshakePayloadRejectsRoleVersionTrailingAndMalformedFields(t *testi
 	}
 }
 
+func TestV6HandshakePayloadRequiresEncryptedRequestMetadata(t *testing.T) {
+	offer := testV6ClientOffer()
+	offer.EncryptRequestMetadata = false
+	if _, err := marshalV6ClientHandshakePayload(v6ClientHandshakePayload{Network: "tcp", Target: "host:443", Offer: offer}); !errors.Is(err, errV6HandshakePayload) {
+		t.Fatalf("unencrypted metadata offer error = %v, want %v", err, errV6HandshakePayload)
+	}
+}
+
 func TestV6HandshakePayloadRejectsInvalidOfferAndTarget(t *testing.T) {
 	offer := testV6ClientOffer()
 	offer.Modes = []string{"stream", "stream"}
