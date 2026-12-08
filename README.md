@@ -527,9 +527,16 @@ Stream direction and generation metadata are carried in the encrypted
 not a semantic field. No v6 protocol-specific request header may carry a
 cleartext control value. Ordinary HTTP framing headers (for example
 `Content-Type` and `Content-Length`) remain visible because intermediaries
-need them to transport the request. The per-session routing token in the URL
-is separate from request-header protection and remains visible to the HTTP
-front end; it is not claimed to be encrypted by this capability.
+need them to transport the request. The `s` query value is a fresh PSK-derived ChaCha20-Poly1305 routing
+capsule for every v6 HTTP request. It decrypts at the origin to the existing
+Noise session ID and is bound to the exact HTTP method and endpoint path.
+Consequently, the raw session ID is not exposed in v6 URLs and a passive
+front-end observer cannot correlate requests by a stable `s` value alone.
+The endpoint path, method, timing, source/network metadata and request sizes
+remain observable. A routing capsule only selects a session; the existing
+Noise AEAD record authentication remains mandatory. Keep a PSK in the server
+keyring until all sessions established with it have drained, because later
+route capsules for those sessions are derived from that PSK.
 
 
 `StreamMode: "auto"` and `"poll"` use the authenticated Poll transport.
