@@ -41,6 +41,14 @@ func decodePSKSet(encoded string) ([][pskSize]byte, error) {
 	return keys, nil
 }
 
+// ValidatePSK reports whether encoded is a canonical 32-byte PSK accepted by v6.
+// It is useful to config generators that must validate a v6 key before emitting
+// a file; runtime callers should continue to use decodePSK to obtain key bytes.
+func ValidatePSK(encoded string) error {
+	_, err := decodePSK(encoded)
+	return err
+}
+
 // decodePSK accepts only the two canonical configuration encodings selected
 // for protocol v6. It deliberately does not trim whitespace or hash
 // passphrases: callers must provision a CSPRNG-generated 256-bit key.

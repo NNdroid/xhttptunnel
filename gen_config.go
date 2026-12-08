@@ -60,8 +60,9 @@ type genSpec struct {
 	SNI         string
 	Host        string
 	ALPN        string
-	StreamMode  string
-	Fingerprint string
+	StreamMode      string
+	ProtocolVersion int
+	Fingerprint     string
 
 	LogLevel string
 	Dump     bool
@@ -218,6 +219,7 @@ func (s *genSpec) build() (*FileConfig, error) {
 		Host:                      s.Host,
 		ALPN:                      s.ALPN,
 		StreamMode:                s.StreamMode,
+		ProtocolVersion:           s.ProtocolVersion,
 		Fingerprint:               s.Fingerprint,
 		LogLevel:                  s.LogLevel,
 		Dump:                      s.Dump,
@@ -416,6 +418,18 @@ func checkConfig(cfg *FileConfig, explicitPSK bool) *configCheck {
 	}
 	if cfg.HealthPath != "" && cfg.HealthPath == cfg.Path {
 		c.fail("health_path %q must differ from path %q: the exact-match health handler would shadow the tunnel endpoint (GET serves JSON stats, POST gets 405)", cfg.HealthPath, cfg.Path)
+	}
+
+	if cfg.ProtocolVersion != 0 && cfg.ProtocolVersion != 6 {
+		c.fail("protocol_version must be 0 (legacy) or 6 (Noise/AEAD), got %d", cfg.ProtocolVersion)
+	}
+	if cfg.Mode != "client" && cfg.ProtocolVersion != 0 {
+		c.fail("protocol_version is a client-only setting")
+	}
+	if cfg.ProtocolVersion == 6 {
+		if err := tunnel.ValidatePSK(cfg.PSK); err != nil {
+			c.fail("protocol_version 6 requires a canonical 32-byte PSK: %v", err)
+		}
 	}
 
 	if isPlaceholderPSK(cfg.PSK) {
@@ -741,6 +755,7 @@ func renderClientConfig(cfg *FileConfig, withDocs bool) ([]byte, error) {
 		jsonLine{key: "server", val: cfg.ServerURL},
 		jsonLine{key: "target", val: cfg.Target},
 		jsonLine{key: "psk", val: cfg.PSK},
+		jsonLine{key: "protocol_version", val: cfg.ProtocolVersion},
 		jsonLine{key: "sni", val: cfg.SNI},
 		jsonLine{key: "host", val: cfg.Host},
 		jsonLine{key: "alpn", val: cfg.ALPN},
@@ -811,7 +826,8 @@ func clientFieldDocs() []stringDoc {
 		{"listen", "Local TCP listening address for applications to connect to (e.g. tcp://127.0.0.1:1080)"},
 		{"server", "Remote xhttptunnel server streaming URL (e.g. https://example.com:8443/stream)"},
 		{"target", "Target backend service to connect through the tunnel (e.g. 127.0.0.1:22). Alias: forward"},
-		{"psk", "Pre-shared key matching the server. It is never sent: each request carries a fresh nonce plus its HMAC-SHA256 over the nonce, session id, network and target — and from protocol generation 3 also the request metadata (including the masked sequence counters and the pad length) and a digest of the body — so a captured request leaks nothing and cannot be replayed, retargeted or rewritten in flight. Aliases: token, auth_token. Empty is rejected at startup; there is no open mode."},
+		{"psk", "Pre-shared key matching the server. Protocol version 6 requires exactly 32 random bytes encoded as 64 hex characters or canonical unpadded Base64URL; the key is never sent over the wire."},
+		{"protocol_version", "Client wire protocol: 0 keeps the legacy path; 6 selects the fail-closed Noise/AEAD transport and requires a canonical 32-byte PSK."},
 		{"sni", "Optional TLS SNI disguise/domain (default: inherited from the server URL domain. Required if the server URL uses a CDN IP)"},
 		{"host", "Optional HTTP Host disguise/domain (default: inherited from the server URL domain. Required if the server URL uses a CDN IP)"},
 		{"alpn", "HTTP protocol selection: 'auto' (probe HTTP/3, fall back), 'h3', 'h2', or 'h1'"},
@@ -899,6 +915,7 @@ func bindGenConfigFlags(cmd *flag.FlagSet, s *genSpec) {
 	cmd.StringVar(&s.Host, "host", "", "HTTP Host disguise (client)")
 	cmd.StringVar(&s.ALPN, "alpn", "", "Protocol selection: auto, h3, h2 or h1 (client)")
 	cmd.StringVar(&s.StreamMode, "stream-mode", "", "Downlink transport: auto, poll or stream (client)")
+	cmd.IntVar(&s.ProtocolVersion, "protocol-version", 0, "Client wire protocol: 0 = legacy, 6 = Noise/AEAD (requires a 32-byte PSK)")
 	cmd.StringVar(&s.Fingerprint, "fingerprint", "", "SHA256 certificate pin (client)")
 	cmd.StringVar(&s.LogLevel, "log-level", "", "Log level: debug, info, warn, error")
 	cmd.BoolVar(&s.Dump, "dump", false, "Hex-dump tunnelled traffic (debugging only)")

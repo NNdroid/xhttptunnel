@@ -482,6 +482,28 @@ func TestClientSelfSignCNSpreadsToSNIAndHost(t *testing.T) {
 	}
 }
 
+func TestGenConfigV6ProtocolVersionRequiresCanonicalPSK(t *testing.T) {
+	validPSK := strings.Repeat("ab", 32)
+	s := mustSpec(t, "-mode", "client", "-protocol-version", "6", "-psk", validPSK)
+	cfg := mustBuild(t, s)
+	if cfg.ProtocolVersion != 6 {
+		t.Fatalf("protocol_version = %d, want 6", cfg.ProtocolVersion)
+	}
+	if err := checkConfig(cfg, s.PSKExplicit).err(); err != nil {
+		t.Fatalf("valid v6 client config rejected: %v", err)
+	}
+
+	bad := mustBuild(t, mustSpec(t, "-mode", "client", "-protocol-version", "6", "-psk", "legacy-passphrase"))
+	if err := checkConfig(bad, true).err(); err == nil || !strings.Contains(err.Error(), "canonical 32-byte PSK") {
+		t.Fatalf("non-canonical v6 PSK error = %v, want strict PSK validation", err)
+	}
+
+	server := mustBuild(t, mustSpec(t, "-mode", "server", "-protocol-version", "6"))
+	if err := checkConfig(server, false).err(); err == nil || !strings.Contains(err.Error(), "client-only") {
+		t.Fatalf("server protocol_version error = %v, want client-only rejection", err)
+	}
+}
+
 func TestRenderedConfigRoundTrips(t *testing.T) {
 	for _, mode := range []string{"server", "client"} {
 		cfg := mustBuild(t, mustSpec(t, "-mode", mode))
@@ -492,7 +514,7 @@ func TestRenderedConfigRoundTrips(t *testing.T) {
 		if err := json.Unmarshal(data, &got); err != nil {
 			t.Fatalf("%s: the engine cannot parse the generated file: %v", mode, err)
 		}
-		if got.Mode != cfg.Mode || got.Listen != cfg.Listen || got.Target != cfg.Target || got.PSK != cfg.PSK {
+		if got.Mode != cfg.Mode || got.Listen != cfg.Listen || got.Target != cfg.Target || got.PSK != cfg.PSK || got.ProtocolVersion != cfg.ProtocolVersion {
 			t.Errorf("%s: the round trip lost values: %+v", mode, got)
 		}
 	}

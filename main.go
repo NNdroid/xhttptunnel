@@ -78,6 +78,7 @@ type FileConfig struct {
 	DefaultTarget string `json:"default_target"` // Server default target (alias)
 	Forward       string `json:"forward"`        // Client forward target (alias)
 	PSK           string `json:"psk"`            // Pre-shared key / token
+	ProtocolVersion int `json:"protocol_version"` // Client wire protocol: 0 = legacy, 6 = Noise/AEAD
 	Cert          string `json:"cert"`           // TLS certificate file
 	Key           string `json:"key"`            // TLS private key file
 	SelfSign      bool   `json:"selfsign"`       // Auto self-signed cert
@@ -627,6 +628,7 @@ func startClient(ctx context.Context, cfg *FileConfig) {
 	c, err := tunnel.NewClient(tunnel.ClientConfig{
 		ServerURL:                 cfg.ServerURL,
 		PSK:                       cfg.PSK,
+		ProtocolVersion:           cfg.ProtocolVersion,
 		SNI:                       cfg.SNI,
 		Host:                      cfg.Host,
 		ALPN:                      cfg.ALPN,
