@@ -53,8 +53,10 @@ curl -fsSL https://raw.githubusercontent.com/NNdroid/xhttptunnel/main/scripts/in
   passed to `gen-uri` as `-host`, and `GEN_URI_HOST` / `GEN_URI_PIN` still take
   precedence over it.
 - **PSK**: without `--psk` a server generates a fresh 256-bit token and prints
-  it once; a client installs *no* PSK and will not invent one, because a
-  freshly generated secret could never authenticate. `--psk ""` writes an empty
+  it once; a client must be provisioned with the server's PSK; it never invents one,
+  because a freshly generated secret could never authenticate. Generated client
+  configs default to protocol v6 (Noise/AEAD); `-protocol-version 0` remains an
+  explicit legacy compatibility option during migration. `--psk ""` writes an empty
   value the binary refuses to start with — there is no open mode. Published
   placeholder tokens are rejected.
 - **Target policy**: `--no-public-targets` (the default) writes an
@@ -127,7 +129,7 @@ xhttptunnel gen-config -mode server > config.server.json
 
 # Client: keeps the placeholder on purpose. A client must not invent a secret,
 # or the file would fail every handshake; the binary refuses to start instead.
-xhttptunnel gen-config -mode client > config.client.json
+xhttptunnel gen-config -mode client > config.client.json  # protocol_version 6; replace the placeholder PSK
 
 xhttptunnel gen-config -mode server -o /etc/xhttptunnel/config.server.json   # mode 0600
 xhttptunnel gen-config -mode server -docs=false                              # drop _description/_fields
