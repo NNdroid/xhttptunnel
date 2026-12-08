@@ -49,7 +49,10 @@ func (t *v6DirectionalCancelTransport) cancelMethod(method string) bool {
 	return true
 }
 
-func TestV6StreamClientSingleDirectionRequestCancellationRetiresPair(t *testing.T) {
+// TestV6StreamClientSingleDirectionRequestCancellationRetiresPairH1 isolates
+// GET and POST cancellation on the HTTP/1.1 transport. H2/H3 coverage belongs
+// in the real-server transport matrix, not this httptest.Server fixture.
+func TestV6StreamClientSingleDirectionRequestCancellationRetiresPairH1(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		t.Run(method, func(t *testing.T) {
 			ctx, stop := context.WithTimeout(context.Background(), 12*time.Second)
@@ -59,6 +62,7 @@ func TestV6StreamClientSingleDirectionRequestCancellationRetiresPair(t *testing.
 			psk := [pskSize]byte{0x51, 0x62, 0x73, 0x84}
 			encodedPSK := encodePSK(psk)
 			state := newServerState(8)
+			defer state.stop()
 			listener := &XHTTPListener{
 				connCh:        make(chan *XHTTPConn, 1),
 				expectedToken: encodedPSK,
