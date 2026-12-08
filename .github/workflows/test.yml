@@ -49,7 +49,7 @@ jobs:
         run: go test ./... -count=1 -timeout=5m
 
   crossarch-32bit:
-    name: 32-bit targets: compile and test
+    name: "32-bit targets: compile and test"
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
