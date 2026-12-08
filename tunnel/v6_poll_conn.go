@@ -22,9 +22,9 @@ type v6PollSession interface {
 }
 
 // newV6PollXHTTPConn connects the authenticated Poll record layer to the
-// existing bounded byte-stream buffers. A single in-flight Poll is deliberate:
-// it keeps uplink dispatch and downlink ACK advancement totally ordered while
-// HTTP response-loss retries replay the exact same stream range.
+// existing bounded byte-stream buffers. Negotiated Poll concurrency selects
+// either the single-flight compatibility pump or the bounded concurrent
+// scheduler; both preserve sequence-based delivery and exact-range retries.
 func newV6PollXHTTPConn(ctx context.Context, session v6PollSession, local, remote net.Addr, lg *zap.Logger) *XHTTPConn {
 	if ctx == nil {
 		ctx = context.Background()
