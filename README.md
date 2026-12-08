@@ -453,19 +453,28 @@ if err != nil {
 defer conn.Close()
 ```
 
-Set `ServerConfig.MaxConcurrentPollRequests` to the server's admission ceiling
-as well. A value of 1 on either side limits the negotiated session to serial
+Set `ServerConfig.MaxPollRequestsPerSession` to the server's admission
+ceiling. A value of 1 on either side limits the negotiated session to serial
 Poll requests.
 
+Chunk size and window size now follow the same request/ceiling model. The
+client's `ChunkSizeKB` and `WindowSizeMB` are desired values; the server's
+`MaxChunkSizeKB` and `MaxWindowSizeMB` are upper bounds. The authenticated
+handshake negotiates the lower value independently for each parameter. For
+example, a client may request `chunk_size_kb: 512` and
+`window_size_mb: 16`, while the server allows up to
+`max_chunk_size_kb: 900` and `max_window_size_mb: 32`. The client does not
+need to duplicate the server's values.
+
 Size the send window from the bandwidth-delay product, with headroom for ACK
-delivery: a 1 Gbit/s path at 100 ms RTT has about 12 MB in flight, so 16 MiB is
-a reasonable starting point for measurement. Increasing the window reserves
-more memory per active session; it does not increase the bounded receive or
-out-of-order queues. For example, use `window_size_mb: 16` and a server
-`buffer_budget_mb: 512`, then measure sustained uploads, downloads and
-concurrent sessions on the actual path. The admission budget uses conservative
-reservations even for idle sessions, and is released when the session closes.
-`gen-config` exposes these as `-window-size-mb` and `-buffer-budget-mb`.
+delivery: a 1 Gbit/s path at 100 ms RTT has about 12 MB in flight, so a 16 MiB
+client request is a reasonable starting point for measurement. The server's
+`buffer_budget_mb` is validated against `max_window_size_mb`; increasing the
+ceiling can increase reserved memory per active session. The admission budget
+uses conservative reservations even for idle sessions, and is released when
+the session closes. `gen-config` exposes the client request as
+`-window-size-mb` and the server ceiling as `-max-window-size-mb`, with
+corresponding `-chunk-size-kb` / `-max-chunk-size-kb` flags.
 `Server.Stats()` and the health snapshot expose `buffer_reserved_bytes` and
 `buffer_budget_bytes` when a budget is configured.
 

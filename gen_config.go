@@ -536,7 +536,7 @@ func checkConfig(cfg *FileConfig, explicitPSK bool) *configCheck {
 		chunkKB = cfg.MaxChunkSizeKB
 	}
 	if chunkKB != 0 && (chunkKB < 16 || chunkKB > 900) {
-		c.fail("chunk size %d KB must be 0 or 16-900", chunkKB)
+		c.fail("chunk_size_kb/max_chunk_size_kb value %d must be 16-900", chunkKB)
 	}
 	if cfg.Mode == "client" && (cfg.MaxChunkSizeKB != 0 || cfg.MaxWindowSizeMB != 0) {
 		c.fail("max_chunk_size_kb and max_window_size_mb are server-only")

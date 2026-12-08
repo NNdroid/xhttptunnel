@@ -144,6 +144,36 @@ func TestGenConfigServerDefaults(t *testing.T) {
 	}
 }
 
+func TestGenConfigServerClientSizingContract(t *testing.T) {
+	serverSpec := mustSpec(t, "-mode", "server", "-max-chunk-size-kb", "700", "-max-window-size-mb", "24")
+	server := mustBuild(t, serverSpec)
+	if server.MaxChunkSizeKB != 700 || server.MaxWindowSizeMB != 24 || server.ChunkSizeKB != 0 || server.WindowSizeMB != 0 {
+		t.Fatalf("server ceilings not resolved independently: %+v", server)
+	}
+	serverJSON := jsonKeys(t, mustRender(t, server, true))
+	if _, ok := serverJSON["max_chunk_size_kb"]; !ok {
+		t.Fatal("server config missing max_chunk_size_kb")
+	}
+	if _, ok := serverJSON["chunk_size_kb"]; ok {
+		t.Fatal("server config must not emit client chunk_size_kb")
+	}
+	if _, ok := serverJSON["max_window_size_mb"]; !ok {
+		t.Fatal("server config missing max_window_size_mb")
+	}
+	if _, ok := serverJSON["window_size_mb"]; ok {
+		t.Fatal("server config must not emit client window_size_mb")
+	}
+
+	legacy := mustBuild(t, mustSpec(t, "-mode", "server", "-chunk-size-kb", "512", "-window-size-mb", "16"))
+	if legacy.MaxChunkSizeKB != 512 || legacy.MaxWindowSizeMB != 16 {
+		t.Fatalf("legacy server sizing flags were not migrated: %+v", legacy)
+	}
+	client := mustBuild(t, mustSpec(t, "-mode", "client", "-chunk-size-kb", "384", "-window-size-mb", "12"))
+	if client.ChunkSizeKB != 384 || client.WindowSizeMB != 12 || client.MaxChunkSizeKB != 0 || client.MaxWindowSizeMB != 0 {
+		t.Fatalf("client sizing requests were misclassified: %+v", client)
+	}
+}
+
 func TestGenConfigWindowAndBufferBudget(t *testing.T) {
 	s := mustSpec(t, "-mode", "server", "-window-size-mb", "16", "-buffer-budget-mb", "512")
 	cfg := mustBuild(t, s)
