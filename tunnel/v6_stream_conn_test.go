@@ -68,7 +68,7 @@ func TestV6StreamClientAdapterBridgesOneAuthenticatedGetPostPair(t *testing.T) {
 		layer, negotiated, sessionID, "example.test:443", "tcp",
 		server.Client(), server.URL, basePath, "", nil,
 	)
-	psk, err := decodePSK(encodedPSK)
+	psk, err = decodePSK(encodedPSK)
 	if err != nil {
 		t.Fatal(err)
 	}
