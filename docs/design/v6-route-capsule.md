@@ -1,6 +1,6 @@
 # v6 per-request encrypted routing capsule
 
-> Status: route-capsule codec and focused unit tests are implemented on the v6 branch; endpoint integration and full transport verification remain pending. This is a v6-only wire-format change. It does not change the legacy meaning of the existing `s` parameter on non-v6 endpoints.
+> Status: route-capsule codec, server-side parsing on all v6 endpoints, and client-side per-request URL generation are implemented on the v6 branch. Full CI and H1/H2/H3 verification remain pending. This is a v6-only wire-format change. It does not change the legacy meaning of the existing `s` parameter on non-v6 endpoints.
 
 ## 1. Problem statement
 
@@ -94,10 +94,10 @@ The `s` value is in the URL, not an HTTP header. Encrypting it is a separate con
 
 - This is a v6 hard wire-format change; no plaintext-`s` fallback is permitted on v6 endpoints.
 - Legacy endpoints keep their existing `s` semantics.
-- Update all v6 endpoint parsers and URL builders together: handshake, confirm, Poll, Stream, Close.
-- Reject raw 32-character hex session IDs on v6 endpoints.
-- Keep the query parameter canonical and singular; reject extra or duplicate query parameters.
-- Document the PSK-retention requirement for rolling key rotation.
+- Implemented: all v6 endpoint parsers (handshake, confirm, Poll, Stream, Close) decrypt and authenticate the route capsule before session lookup.
+- Implemented: client URL generation creates a fresh capsule for each request; Stream GET and POST use distinct capsules, and Poll retries regenerate the capsule while preserving the exact encrypted record.
+- Implemented: v6 endpoint parsing rejects raw 32-character hex session IDs, duplicate/extra query parameters, and non-canonical query encodings.
+- Remaining: verify the complete H1/H2/H3 request matrix, access-log redaction, keyring rotation behavior, and race/32-bit CI before considering the wire-format change complete.
 
 ## 7. Required tests
 
