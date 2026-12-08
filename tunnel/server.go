@@ -567,26 +567,26 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 		if r.URL.Path == v6StreamPath {
 			xl.RequestCount.Add(1)
 			st.stats.requests.Add(1)
-			st.handleV6StreamHTTP(w, r, v6StreamPath, xl)
+			st.handleV6StreamHTTP(w, r, v6StreamPath, token, xl)
 			return
 		}
 		if r.URL.Path == v6PollPath {
 			xl.RequestCount.Add(1)
 			st.stats.requests.Add(1)
-			st.handleV6PollHTTP(w, r, v6PollPath, xl)
+			st.handleV6PollHTTP(w, r, v6PollPath, token, xl)
 			return
 		}
 		clientIP := st.getClientIP(r)
 		if r.URL.Path == v6ClosePath {
 			xl.RequestCount.Add(1)
 			st.stats.requests.Add(1)
-			st.handleV6CloseHTTP(w, r, v6ClosePath)
+			st.handleV6CloseHTTP(w, r, v6ClosePath, token)
 			return
 		}
 		if r.URL.Path == v6ConfirmPath {
 			xl.RequestCount.Add(1)
 			st.stats.requests.Add(1)
-			st.handleV6ConfirmHTTP(w, r, v6ConfirmPath)
+			st.handleV6ConfirmHTTP(w, r, v6ConfirmPath, token)
 			return
 		}
 		if r.URL.Path == v6HandshakePath {
