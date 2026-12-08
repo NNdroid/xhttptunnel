@@ -438,7 +438,6 @@ func TestV6StreamHTTPRejectsRouteCapsuleReplayAcrossMethods(t *testing.T) {
 	}
 }
 
-
 func TestV6StreamHTTPUnexpectedUplinkEOFAbortsPairAndRetiresSession(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	sessionID := [16]byte{0xA1, 0xA2, 0xA3}
@@ -623,7 +622,6 @@ func TestV6StreamHTTPUnexpectedUplinkEOFAbortsPairAndRetiresSession(t *testing.T
 		t.Fatal("retired stream left its virtual bridge readable")
 	}
 }
-
 
 func TestV6StreamHTTPUnexpectedDownlinkDisconnectAbortsPairAndRetiresSession(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)

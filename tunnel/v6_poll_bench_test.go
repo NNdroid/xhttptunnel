@@ -145,7 +145,6 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 
 }
 
-
 func startTCPBatchEchoServer(b *testing.B, batchSize int) (string, func()) {
 	b.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

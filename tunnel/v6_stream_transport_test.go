@@ -160,7 +160,7 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 						_ = established.conn.Close()
 					}
 					t.Fatalf("dial %s cancellation session %d: %v", tc.name, i, dialErr)
-					}
+				}
 				cases = append(cases, cancelCase{cancel: cancelSession, conn: cancelConn})
 			}
 			// Prove every pair is established and carrying bidirectional data
