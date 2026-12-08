@@ -619,7 +619,7 @@ func resolveConfig(args []string) (*FileConfig, string) {
 		}
 	})
 	if protocolVersionSet && *protocolVersion != 0 && *protocolVersion != 6 {
-		fmt.Fprintf(os.Stderr, "invalid -protocol-version %d: expected 0 or 6\\n", *protocolVersion)
+		fmt.Fprintf(os.Stderr, "invalid -protocol-version %d: expected 0 or 6\n", *protocolVersion)
 		os.Exit(2)
 	}
 
