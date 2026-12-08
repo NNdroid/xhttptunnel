@@ -163,6 +163,7 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 					session.CloseLocal()
 					t.Fatalf("open Stream adapter: %v", err)
 				}
+				defer conn.Close()
 				seen := make(map[string]bool, 2)
 				for len(seen) != 2 {
 					select {
