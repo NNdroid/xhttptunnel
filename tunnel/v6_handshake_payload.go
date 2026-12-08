@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	v6HandshakePayloadVersion byte = 1
+	v6HandshakePayloadVersion byte = 2
 	v6HandshakeRoleClient     byte = 1
 	v6HandshakeRoleServer     byte = 2
 	v6HandshakeMaxTargetBytes      = 1024
