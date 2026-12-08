@@ -17,7 +17,7 @@ import (
 // not Poll workers (Stream has no Poll worker pool).
 func benchV6Stream(b *testing.B, alpn string, concurrency int, impairment time.Duration) {
 	b.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), v6BenchCaseTimeout)
 	defer cancel()
 
 	certDir := b.TempDir()

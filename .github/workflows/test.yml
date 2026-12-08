@@ -177,7 +177,7 @@ jobs:
     # Pull requests run the full gate; manual dispatch remains available for diagnostics.
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     env:
       BENCH_REGEX: '^BenchmarkV6(Poll|Stream)_H[123](_Concurrency(2|4|8))?$'
       BENCH_THRESHOLD: '1.25'
@@ -230,7 +230,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=5 -timeout=90m | tee v6-current.txt
+          go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=5 -timeout=55m | tee v6-current.txt
 
       - name: Benchmark baseline
         if: steps.base.outputs.ref != ''
@@ -238,7 +238,7 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach ../v6-bench-base "${{ steps.base.outputs.ref }}"
-          ( cd ../v6-bench-base && go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=5 -timeout=90m ) > v6-baseline.txt
+          ( cd ../v6-bench-base && go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=5 -timeout=55m ) > v6-baseline.txt
 
       - name: Compare with benchstat
         if: steps.base.outputs.ref != ''

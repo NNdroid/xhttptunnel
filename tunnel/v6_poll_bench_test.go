@@ -12,11 +12,16 @@ import (
 	"time"
 )
 
+// Each benchmark case gets a hard context deadline. A stalled HTTP/3 stream or
+// a lost Poll response must fail this case rather than occupying the CI worker
+// until the package-wide go test timeout.
+const v6BenchCaseTimeout = 45 * time.Second
+
 // benchV6Poll creates a real v6 Noise/AEAD Poll session. The benchmark keeps
 // the tunnel alive across iterations so handshake cost is excluded.
 func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Duration) {
 	b.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), v6BenchCaseTimeout)
 	defer cancel()
 
 	certDir := b.TempDir()
