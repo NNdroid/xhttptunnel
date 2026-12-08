@@ -417,12 +417,7 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 || query.Encode() != r.URL.RawQuery {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	sessionID, err := decodeV6SessionID(query.Get(saltParam))
+	sessionID, err := v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
