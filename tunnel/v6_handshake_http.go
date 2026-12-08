@@ -265,18 +265,11 @@ func (st *serverState) rememberPendingV6Session(sessionID string, pending pendin
 	if len(st.sessions)+len(st.activeV6Sessions)+len(st.pendingV6Sessions) >= limit {
 		return false
 	}
-	perIPLimit := st.maxPerIP
-	if perIPLimit <= 0 || perIPLimit > v6HandshakePendingPerIPCap {
-		perIPLimit = v6HandshakePendingPerIPCap
-	}
 	if pending.remoteIP != "" {
-		// A confirmed v6 session can also have a meekVirtualConn bridge in
-		// st.sessions. That bridge is already represented in activeV6Sessions,
-		// so counting st.perIP plus activeV6Sessions double-counts every v6
-		// Stream session after its first HTTP pair attaches. Count logical
-		// sessions instead: legacy bridge entries, active v6 sessions, and
-		// pending handshakes, each exactly once.
-		count := 0
+		// Count logical sessions, not registry entries: an active v6 session
+		// may also own a meekVirtualConn in st.sessions. That bridge is the
+		// same session and must not consume a second per-IP slot.
+		legacyCount := 0
 		for id, session := range st.sessions {
 			if session == nil || session.remote == nil ||
 				ipOnly(session.remote.String()) != pending.remoteIP {
@@ -285,19 +278,30 @@ func (st *serverState) rememberPendingV6Session(sessionID string, pending pendin
 			if _, isV6 := st.activeV6Sessions[id]; isV6 {
 				continue
 			}
-			count++
+			legacyCount++
 		}
+		activeV6Count := 0
 		for _, existing := range st.activeV6Sessions {
 			if existing.remoteIP == pending.remoteIP {
-				count++
+				activeV6Count++
 			}
 		}
+		pendingCount := 0
 		for _, existing := range st.pendingV6Sessions {
 			if existing.remoteIP == pending.remoteIP {
-				count++
+				pendingCount++
 			}
 		}
-		if count >= perIPLimit {
+
+		// MaxSessionsPerIP is an operator policy for all logical sessions.
+		// A zero value disables that policy, as documented by ServerConfig.
+		if st.maxPerIP > 0 && legacyCount+activeV6Count+pendingCount >= st.maxPerIP {
+			return false
+		}
+		// Independently bound unauthenticated-in-progress Noise handshakes.
+		// This cap applies only to pending reservations; confirmed sessions
+		// are governed by MaxSessionsPerIP and the global MaxSessions limit.
+		if pendingCount >= v6HandshakePendingPerIPCap {
 			return false
 		}
 	}
