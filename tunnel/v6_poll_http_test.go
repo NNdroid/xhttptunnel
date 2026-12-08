@@ -14,6 +14,16 @@ import (
 	"time"
 )
 
+
+func v6TestRouteQuery(t *testing.T, psk [pskSize]byte, method, endpoint string, sessionID [16]byte) string {
+	t.Helper()
+	capsule, err := sealV6RouteCapsule(sessionID, method, endpoint, deriveV6RouteKey(psk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saltParam + "=" + capsule
+}
+
 func TestV6ReceiveRejectsConflictingRetransmissionsInRetainedWindow(t *testing.T) {
 	conn := newMeekVirtualConn("v6-conflicting-retry", stringAddr("local"), stringAddr("remote"), nil)
 	conn.maxReadBytes = 4
@@ -46,6 +56,7 @@ func TestV6ReceiveRejectsConflictingRetransmissionsInRetainedWindow(t *testing.T
 func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	sessionID := [16]byte{0x41, 0x42, 0x43}
+	psk := [pskSize]byte{0x91, 0x92, 0x93}
 	id := hex.EncodeToString(sessionID[:])
 	state := newServerState(8)
 	state.longPollTimeout = 25 * time.Millisecond
@@ -73,9 +84,9 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case pollPath:
-			state.handleV6PollHTTP(w, r, pollPath, listener)
+			state.handleV6PollHTTP(w, r, pollPath, encodePSK(psk), listener)
 		case closePath:
-			state.handleV6CloseHTTP(w, r, closePath)
+			state.handleV6CloseHTTP(w, r, closePath, encodePSK(psk))
 		default:
 			http.NotFound(w, r)
 		}
@@ -117,6 +128,7 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 		"",
 		nil,
 	)
+	clientSession.routeKey = deriveV6RouteKey(psk)
 	pollCtx, cancelPoll := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelPoll()
 	_, err := clientSession.Poll(pollCtx, 0, 0, []byte("client bytes"))
@@ -180,6 +192,7 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 func TestV6PollHTTPRejectsUnauthenticatedBodyBeforeBridgeCreation(t *testing.T) {
 	state := newServerState(8)
 	sessionID := [16]byte{0x51, 0x52, 0x53}
+	psk := [pskSize]byte{0xA1, 0xA2, 0xA3}
 	id := hex.EncodeToString(sessionID[:])
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	state.activeV6Sessions[id] = &activeV6Session{
@@ -190,10 +203,10 @@ func TestV6PollHTTPRejectsUnauthenticatedBodyBeforeBridgeCreation(t *testing.T) 
 		pollSlots:   make(chan struct{}, 1),
 	}
 	const endpoint = "/tunnel/.well-known/v6/poll"
-	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+saltParam+"="+id, bytes.NewReader(make([]byte, v6RecordHeaderSize+v6RecordTagSize)))
+	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+v6TestRouteQuery(t, psk, http.MethodPost, endpoint, sessionID), bytes.NewReader(make([]byte, v6RecordHeaderSize+v6RecordTagSize)))
 	request.Header.Set("Content-Type", "application/octet-stream")
 	response := httptest.NewRecorder()
-	state.handleV6PollHTTP(response, request, endpoint, &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
+	state.handleV6PollHTTP(response, request, endpoint, encodePSK(psk), &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusUnauthorized)
 	}
@@ -219,11 +232,13 @@ func TestV6PollHTTPDoesNotReadBodyForUnknownSession(t *testing.T) {
 	state := newServerState(8)
 	probe := &v6PollBodyProbe{}
 	const endpoint = "/tunnel/.well-known/v6/poll"
-	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+saltParam+"=51525300000000000000000000000000", nil)
+	psk := [pskSize]byte{0xB1, 0xB2, 0xB3}
+	sessionID := [16]byte{0x51, 0x52, 0x53}
+	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+v6TestRouteQuery(t, psk, http.MethodPost, endpoint, sessionID), nil)
 	request.Body = io.NopCloser(probe)
 	request.Header.Set("Content-Type", "application/octet-stream")
 	response := httptest.NewRecorder()
-	state.handleV6PollHTTP(response, request, endpoint, &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
+	state.handleV6PollHTTP(response, request, endpoint, encodePSK(psk), &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusNotFound)
 	}
@@ -235,6 +250,7 @@ func TestV6PollHTTPDoesNotReadBodyForUnknownSession(t *testing.T) {
 func TestV6PollHTTPReturnsAuthenticatedCloseForClosedBridge(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	sessionID := [16]byte{0x61, 0x62, 0x63}
+	psk := [pskSize]byte{0xC1, 0xC2, 0xC3}
 	id := hex.EncodeToString(sessionID[:])
 	state := newServerState(8)
 	config := negotiatedSessionConfig{
@@ -266,11 +282,12 @@ func TestV6PollHTTPReturnsAuthenticatedCloseForClosedBridge(t *testing.T) {
 	const endpoint = "/tunnel/.well-known/v6/poll"
 	mux := http.NewServeMux()
 	mux.HandleFunc(endpoint, func(w http.ResponseWriter, r *http.Request) {
-		state.handleV6PollHTTP(w, r, endpoint, &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
+		state.handleV6PollHTTP(w, r, endpoint, encodePSK(psk), &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	client := newV6ClientSession(clientLayer, config, sessionID, "example.test:443", "tcp", server.Client(), server.URL, "/tunnel", "", nil)
+	client.routeKey = deriveV6RouteKey(psk)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	result, err := client.Poll(ctx, 0, 0, nil)
@@ -312,6 +329,7 @@ func (rt *v6DropPollResponseTransport) RoundTrip(req *http.Request) (*http.Respo
 func TestV6PollHTTPRetryAfterLostHTTPResponseDoesNotDuplicateUplink(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	sessionID := [16]byte{0x71, 0x72, 0x73}
+	psk := [pskSize]byte{0xD1, 0xD2, 0xD3}
 	id := hex.EncodeToString(sessionID[:])
 	state := newServerState(8)
 	config := negotiatedSessionConfig{
@@ -335,7 +353,7 @@ func TestV6PollHTTPRetryAfterLostHTTPResponseDoesNotDuplicateUplink(t *testing.T
 	pollPath := v6PollEndpointPath(basePath)
 	mux := http.NewServeMux()
 	mux.HandleFunc(pollPath, func(w http.ResponseWriter, r *http.Request) {
-		state.handleV6PollHTTP(w, r, pollPath, &XHTTPListener{connCh: targetConnCh})
+		state.handleV6PollHTTP(w, r, pollPath, encodePSK(psk), &XHTTPListener{connCh: targetConnCh})
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
@@ -371,6 +389,7 @@ func TestV6PollHTTPRetryAfterLostHTTPResponseDoesNotDuplicateUplink(t *testing.T
 		clientLayer, config, sessionID, "example.test:443", "tcp",
 		&http.Client{Transport: dropTransport}, server.URL, basePath, "", nil,
 	)
+	client.routeKey = deriveV6RouteKey(psk)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if _, err := client.Poll(ctx, 0, 0, []byte("exactly-once")); err == nil {
@@ -410,17 +429,18 @@ func TestV6PollHTTPRetryAfterLostHTTPResponseDoesNotDuplicateUplink(t *testing.T
 func TestV6PollHTTPRejectsPollOnStreamNegotiatedSessionBeforeReadingBody(t *testing.T) {
 	state := newServerState(8)
 	sessionID := [16]byte{0x81, 0x82, 0x83}
+	psk := [pskSize]byte{0xE1, 0xE2, 0xE3}
 	id := hex.EncodeToString(sessionID[:])
 	state.activeV6Sessions[id] = &activeV6Session{
 		config: negotiatedSessionConfig{ProtocolVersion: 6, Mode: "stream"},
 	}
 	probe := &v6PollBodyProbe{}
 	endpoint := v6PollEndpointPath("/tunnel")
-	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+saltParam+"="+id, nil)
+	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+v6TestRouteQuery(t, psk, http.MethodPost, endpoint, sessionID), nil)
 	request.Body = io.NopCloser(probe)
 	request.Header.Set("Content-Type", "application/octet-stream")
 	response := httptest.NewRecorder()
-	state.handleV6PollHTTP(response, request, endpoint, &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
+	state.handleV6PollHTTP(response, request, endpoint, encodePSK(psk), &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
 	if response.Code != http.StatusUpgradeRequired {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusUpgradeRequired)
 	}
