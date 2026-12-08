@@ -1718,7 +1718,7 @@ type Server struct {
 // certificate generation (ServerConfig.SelfSign) happens here.
 func NewServer(cfg ServerConfig) (*Server, error) {
 	windowSizeMB := cfg.MaxWindowSizeMB
-	if cfg.WindowSizeMB > 0 {
+	if cfg.WindowSizeMB != 0 {
 		if windowSizeMB > 0 {
 			return nil, fmt.Errorf("tunnel: set only MaxWindowSizeMB; WindowSizeMB is a deprecated alias")
 		}

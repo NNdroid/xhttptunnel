@@ -543,10 +543,10 @@ func loadConfigFile(path string) (*FileConfig, error) {
 		return nil, fmt.Errorf("max_chunk_size_kb: %w", err)
 	}
 	if cfg.Mode == "server" {
-		if cfg.MaxChunkSizeKB > 0 && cfg.ChunkSizeKB > 0 {
+		if cfg.MaxChunkSizeKB != 0 && cfg.ChunkSizeKB != 0 {
 			return nil, fmt.Errorf("set only max_chunk_size_kb; chunk_size_kb is a deprecated server alias")
 		}
-		if cfg.MaxWindowSizeMB > 0 && cfg.WindowSizeMB > 0 {
+		if cfg.MaxWindowSizeMB != 0 && cfg.WindowSizeMB != 0 {
 			return nil, fmt.Errorf("set only max_window_size_mb; window_size_mb is a deprecated server alias")
 		}
 	}
@@ -557,7 +557,7 @@ func loadConfigFile(path string) (*FileConfig, error) {
 		return nil, err
 	}
 	windowMB := cfg.WindowSizeMB
-	if cfg.Mode == "server" && cfg.MaxWindowSizeMB > 0 {
+	if cfg.Mode == "server" && cfg.MaxWindowSizeMB != 0 {
 		windowMB = cfg.MaxWindowSizeMB
 	}
 	if err := tunnel.ValidateBufferLimits(windowMB, cfg.BufferBudgetMB); err != nil {

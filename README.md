@@ -398,8 +398,9 @@ unacknowledged byte window by the negotiated receive window and the receiver's
 out-of-order budget. This byte window is independent of the request-count
 limit, so a completed HTTP request can free a worker and trigger another Poll
 even before the cumulative ACK advances. A failed request retries its original
-range rather than allocating a new stream offset. Increase `WindowSizeMB` to
-allow a larger unacknowledged byte window.
+range rather than allocating a new stream offset. Increase the client's
+`WindowSizeMB` request and ensure the server's `MaxWindowSizeMB` ceiling is
+high enough to allow a larger unacknowledged byte window.
 
 The client exposes `MaxConcurrentPollRequests` on `ClientConfig` and
 `DialConfig`. It is the requested ceiling (0 = default 8), not a promise that

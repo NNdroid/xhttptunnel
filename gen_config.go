@@ -278,15 +278,15 @@ func (s *genSpec) build() (*FileConfig, error) {
 	switch mode {
 	case "server":
 		// Migrate the old shared client/server flags to server-side ceilings.
-		if cfg.ChunkSizeKB > 0 {
-			if cfg.MaxChunkSizeKB > 0 {
+		if cfg.ChunkSizeKB != 0 {
+			if cfg.MaxChunkSizeKB != 0 {
 				return nil, fmt.Errorf("set only -max-chunk-size-kb; -chunk-size-kb is a deprecated server alias")
 			}
 			cfg.MaxChunkSizeKB = cfg.ChunkSizeKB
 			cfg.ChunkSizeKB = 0
 		}
-		if cfg.WindowSizeMB > 0 {
-			if cfg.MaxWindowSizeMB > 0 {
+		if cfg.WindowSizeMB != 0 {
+			if cfg.MaxWindowSizeMB != 0 {
 				return nil, fmt.Errorf("set only -max-window-size-mb; -window-size-mb is a deprecated server alias")
 			}
 			cfg.MaxWindowSizeMB = cfg.WindowSizeMB
