@@ -313,3 +313,35 @@ func TestRememberPendingV6SessionHonorsMaxSessionsAcrossActiveProtocols(t *testi
 		t.Fatalf("pending session count = %d, want 1", got)
 	}
 }
+
+func TestRememberPendingV6SessionCountsLogicalSessionsPerIP(t *testing.T) {
+	const ip = "192.0.2.20"
+	st := newServerState(32)
+	st.maxPerIP = 3
+
+	// The v6 session and its Stream bridge are two registry entries but one
+	// logical session for admission purposes.
+	st.activeV6Sessions["v6-active"] = &activeV6Session{remoteIP: ip}
+	st.sessions["v6-active"] = &meekVirtualConn{remote: stringAddr(ip + ":1234")}
+
+	if !st.rememberPendingV6Session("v6-pending-1", pendingV6Session{remoteIP: ip}) {
+		t.Fatal("second logical session should fit under MaxSessionsPerIP=3")
+	}
+	if st.rememberPendingV6Session("v6-pending-2", pendingV6Session{remoteIP: ip}) {
+		t.Fatal("third logical reservation should be rejected when one active plus one pending already fill the limit")
+	}
+}
+
+func TestRememberPendingV6SessionPendingPerIPCapIsIndependent(t *testing.T) {
+	const ip = "192.0.2.21"
+	st := newServerState(32)
+	for i := 0; i < v6HandshakePendingPerIPCap; i++ {
+		id := fmt.Sprintf("pending-%d", i)
+		if !st.rememberPendingV6Session(id, pendingV6Session{remoteIP: ip}) {
+			t.Fatalf("pending reservation %d was rejected before the pending-only cap", i+1)
+		}
+	}
+	if st.rememberPendingV6Session("pending-over-cap", pendingV6Session{remoteIP: ip}) {
+		t.Fatal("pending reservation exceeded the per-IP in-progress handshake cap")
+	}
+}
