@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestV6StreamE2E_H1H2H3(t *testing.T) {
@@ -32,6 +35,8 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 			}
 
 			echoAddr, closeEcho := startTCPEchoServer(t)
+			logCore, observedLogs := observer.New(zap.DebugLevel)
+			serverLogger := zap.New(logCore)
 			defer closeEcho()
 
 			var psk [pskSize]byte
@@ -48,6 +53,7 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 				KeyFile:        keyFile,
 				AllowedTargets: []string{"tcp://" + echoAddr},
 				MaxSessions:    16,
+				Logger:         serverLogger,
 			})
 			if err != nil {
 				t.Fatalf("create %s origin: %v", tc.name, err)
@@ -110,8 +116,11 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 			}
 			got, err := readFullBefore(conn, len(payload), 25*time.Second)
 			if err != nil {
-				_ = conn.Close()
-				t.Fatalf("read %s echo: %v", tc.name, err)
+				var connErr error
+				if xconn, ok := conn.(*XHTTPConn); ok {
+					connErr = xconn.Err()
+				}
+				t.Fatalf("read %s echo: %v; client conn error: %v; server stats: %+v; server logs: %+v", tc.name, err, connErr, server.Stats(), observedLogs.All())
 			}
 			if !bytes.Equal(got, payload) {
 				_ = conn.Close()
