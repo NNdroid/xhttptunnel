@@ -17,11 +17,11 @@ import (
 // during session setup. Values are normalized before they are serialized;
 // zero values are not valid on the wire.
 type sessionConfigOffer struct {
-	ProtocolVersion        int
-	ChunkSizeBytes         int
-	WindowSizeBytes        int64
-	MaxPollWorkers         int
-	LongPollTimeout        time.Duration
+	ProtocolVersion int
+	ChunkSizeBytes  int
+	WindowSizeBytes int64
+	MaxPollWorkers  int
+	LongPollTimeout time.Duration
 	Modes           []string
 	PadBody         bool
 	// EncryptRequestMetadata requires every v6 protocol control field to be
@@ -32,11 +32,11 @@ type sessionConfigOffer struct {
 // negotiatedSessionConfig is immutable for the lifetime of one session.
 // Both peers derive the same values from the two authenticated offers.
 type negotiatedSessionConfig struct {
-	ProtocolVersion int
-	ChunkSizeBytes  int
-	WindowSizeBytes int64
-	MaxPollWorkers  int
-	LongPollTimeout time.Duration
+	ProtocolVersion        int
+	ChunkSizeBytes         int
+	WindowSizeBytes        int64
+	MaxPollWorkers         int
+	LongPollTimeout        time.Duration
 	Mode                   string
 	PadBody                bool
 	EncryptRequestMetadata bool
