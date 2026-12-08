@@ -9,12 +9,12 @@ import (
 
 func testV6ClientOffer() sessionConfigOffer {
 	return sessionConfigOffer{
-		ProtocolVersion: 6,
-		ChunkSizeBytes:  128000,
-		WindowSizeBytes: 8 << 20,
-		MaxPollWorkers:  8,
-		LongPollTimeout: 15 * time.Second,
-		Modes:           []string{"stream", "poll"},
+		ProtocolVersion:        6,
+		ChunkSizeBytes:         128000,
+		WindowSizeBytes:        8 << 20,
+		MaxPollWorkers:         8,
+		LongPollTimeout:        15 * time.Second,
+		Modes:                  []string{"stream", "poll"},
 		PadBody:                true,
 		EncryptRequestMetadata: true,
 	}
@@ -22,12 +22,12 @@ func testV6ClientOffer() sessionConfigOffer {
 
 func testV6ServerOffer() sessionConfigOffer {
 	return sessionConfigOffer{
-		ProtocolVersion: 6,
-		ChunkSizeBytes:  256000,
-		WindowSizeBytes: 16 << 20,
-		MaxPollWorkers:  12,
-		LongPollTimeout: 20 * time.Second,
-		Modes:           []string{"poll", "stream"},
+		ProtocolVersion:        6,
+		ChunkSizeBytes:         256000,
+		WindowSizeBytes:        16 << 20,
+		MaxPollWorkers:         12,
+		LongPollTimeout:        20 * time.Second,
+		Modes:                  []string{"poll", "stream"},
 		PadBody:                true,
 		EncryptRequestMetadata: true,
 	}
