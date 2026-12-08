@@ -83,7 +83,9 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	}
 	defer conn.Close()
 
-	payload := bytes.Repeat([]byte("x"), 4<<20)
+	// Two full 64 KiB chunks per configured worker are enough to fill
+	// the Poll flight window while keeping weak-network runs bounded.
+	payload := bytes.Repeat([]byte("x"), concurrency*2*(64<<10))
 	received := make([]byte, len(payload))
 	writeDone := make(chan error, 1)
 	b.SetBytes(int64(len(payload)))
