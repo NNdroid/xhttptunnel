@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
 )
 
 // benchV6Stream measures independent persistent v6 Stream tunnels. The
