@@ -867,7 +867,7 @@ func (c *meekVirtualConn) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	for c.readBuf.Len() == 0 && !c.isClosed() && !c.readClosed.Load() && !deadlineExpired(c.readDeadline) {
+	for c.readBuf.Len() == 0 && !c.isClosed() && !c.readClosed.Load() && !c.closeRequested.Load() && !deadlineExpired(c.readDeadline) {
 		// About to park with nothing to hand over: give back a peak-sized
 		// reassembly array if the session has been quiet for a while. The
 		// grace period keeps a bursty-but-active session from trading its
@@ -877,7 +877,7 @@ func (c *meekVirtualConn) Read(p []byte) (int, error) {
 		}
 		c.readCond.Wait()
 	}
-	if (c.isClosed() || c.readClosed.Load()) && c.readBuf.Len() == 0 {
+	if (c.isClosed() || c.readClosed.Load() || c.closeRequested.Load()) && c.readBuf.Len() == 0 {
 		return 0, io.EOF
 	}
 	if deadlineExpired(c.readDeadline) {
@@ -925,6 +925,9 @@ func (c *meekVirtualConn) requestClose() {
 				close(c.closedCh)
 			}
 		})
+		c.readCond.L.Lock()
+		c.readCond.Broadcast()
+		c.readCond.L.Unlock()
 		c.writeBuf.broadcast()
 	}
 }
