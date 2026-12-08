@@ -1,6 +1,6 @@
 # v6 per-request encrypted routing capsule
 
-> Status: design reviewed; implementation not yet merged. This is a v6-only wire-format change. It does not change the legacy meaning of the existing `s` parameter on non-v6 endpoints.
+> Status: route-capsule codec and focused unit tests are implemented on the v6 branch; endpoint integration and full transport verification remain pending. This is a v6-only wire-format change. It does not change the legacy meaning of the existing `s` parameter on non-v6 endpoints.
 
 ## 1. Problem statement
 
