@@ -282,11 +282,11 @@ func runGenURI(args []string) {
 	if *cfgPath != "" {
 		if fileCfg, err := loadConfigFile(*cfgPath); err == nil {
 			if err := validateGenURIProtocolCompatibility(fileCfg); err != nil {
-				fmt.Fprintf(os.Stderr, "Error: %v\\n", err)
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(2)
 			}
 			if warning := genURIProtocolCompatibilityWarning(fileCfg); warning != "" {
-				fmt.Fprintf(os.Stderr, "Warning: %s\\n\\n", warning)
+				fmt.Fprintf(os.Stderr, "Warning: %s\n\n", warning)
 			}
 			// Prefer deriving the public host/port from the client config's server URL
 			if *host == "" && fileCfg.ServerURL != "" {
