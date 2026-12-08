@@ -283,6 +283,12 @@ func (st *serverState) serveV6StreamDownlink(
 			continue
 		}
 		if vConn.isClosed() {
+			// Retirement can race the loop's first cancellation check. Recheck
+			// immediately before emitting the authenticated graceful-close marker.
+			if vConn.kicked.Load() || ctx.Err() != nil || r.Context().Err() != nil {
+				abort()
+				return
+			}
 			refreshStreamDeadline(&writeDeadlineRefreshed, rc.SetWriteDeadline)
 			err := writeV6StreamRecord(w, active.recordLayer, v6RecordTypeClose, nil)
 			if err == nil {
