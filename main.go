@@ -106,9 +106,15 @@ type FileConfig struct {
 	// default (256) leaves headroom under the 1MB body limit that nginx and
 	// many CDN/WAF tiers enforce. Must be raised on BOTH ends together.
 	ChunkSizeKB int `json:"chunk_size_kb"`
-	// MaxConcurrentPollRequests caps the v6 Poll HTTP requests in flight per
-	// session. 0 selects 8; explicit values are 1-32. Set to 1 for serial Poll.
+	// MaxConcurrentPollRequests is the client's desired v6 Poll request
+	// concurrency (0 = default 8, explicit 1-32). The server may cap it.
+	// On old server configs this key remains a compatibility alias for the
+	// server-side limit; new server configs use max_poll_requests_per_session.
 	MaxConcurrentPollRequests int `json:"max_concurrent_poll_requests"`
+	// MaxPollRequestsPerSession is the server's v6 Poll concurrency ceiling.
+	// 0 = default 32; the authenticated handshake negotiates the lower of
+	// this ceiling and the client's requested concurrency.
+	MaxPollRequestsPerSession int `json:"max_poll_requests_per_session"`
 	// MaxPollWorkers is the deprecated JSON compatibility alias.
 	MaxPollWorkers int `json:"max_poll_workers"`
 	// MaxIdleConnsPerHost (client) overrides the shared HTTP/1.1 transport's
@@ -752,7 +758,8 @@ func startServer(ctx context.Context, cfg *FileConfig) {
 		MaxSessionsPerIP:          cfg.MaxSessionsPerIP,
 		HealthPath:                cfg.HealthPath,
 		MinProtoVersion:           cfg.MinProtoVersion,
-		MaxConcurrentPollRequests: cfg.MaxConcurrentPollRequests,
+		MaxPollRequestsPerSession: cfg.MaxPollRequestsPerSession,
+		MaxConcurrentPollRequests: cfg.MaxConcurrentPollRequests, // legacy server-config alias
 		MaxUploadsPerSession:      cfg.MaxPollWorkers,
 		LongPollTimeout:           time.Duration(cfg.LongPollTimeout) * time.Second,
 		Dump:                      cfg.Dump,

@@ -401,10 +401,19 @@ even before the cumulative ACK advances. A failed request retries its original
 range rather than allocating a new stream offset. Increase `WindowSizeMB` to
 allow a larger unacknowledged byte window.
 
-The Go library exposes `MaxConcurrentPollRequests` on both `ClientConfig` and
-`DialConfig`, and `ServerConfig` uses the same name. The JSON key and CLI
-flag are `max_concurrent_poll_requests` and
-`--max-concurrent-poll-requests`:
+The client exposes `MaxConcurrentPollRequests` on `ClientConfig` and
+`DialConfig`. It is the requested ceiling (0 = default 8), not a promise that
+all slots are always active. The client starts with up to two active requests,
+increases by one after successful low-latency responses, and halves the active
+limit on request failures or a significant RTT spike (AIMD). It never exceeds
+the authenticated negotiated limit.
+
+The server exposes `MaxPollRequestsPerSession` on `ServerConfig`. This is a
+server-side admission ceiling (0 = protocol maximum 32), not a second desired
+concurrency setting. The server also applies a global active-Poll admission
+limit (128 requests) alongside its session, per-IP and buffer-budget limits.
+Older server API/config `MaxConcurrentPollRequests` remains accepted as a
+deprecated alias for `MaxPollRequestsPerSession`.
 
 | Value | Behavior |
 | ---: | --- |
@@ -412,16 +421,17 @@ flag are `max_concurrent_poll_requests` and
 | `1` | Serial single-flight Poll |
 | `2–32` | Maximum concurrent in-flight Poll requests |
 
-The negotiated limit is the lower of the client and server settings. It is
-independent of HTTP version: H1 uses concurrent connections, while H2 and H3
-can multiplex the requests over their respective connections. The transport
-may impose a lower peer stream limit. The setting affects Poll mode only; the
-persistent v6 GET/POST Stream pair is unchanged. `MaxPollWorkers` remains the legacy client Poll limit and supplies the v6
-fallback only when `MaxConcurrentPollRequests` is zero. If both are set, the
-new field controls v6 while the old field continues to control legacy mode.
-On the server, `MaxUploadsPerSession` continues to limit legacy Poll handlers
-and supplies the v6 fallback when `MaxConcurrentPollRequests` is zero. The
-two server limits can also be configured independently.
+The negotiated ceiling is the lower of the client's requested value and the
+server's per-session cap. It is independent of HTTP version: H1 uses concurrent
+connections, while H2 and H3 can multiplex requests. The setting affects Poll
+mode only. Stream mode uses independent authenticated sessions for concurrent
+local application connections, bounded by the client's `MaxConns` and the
+server's session limits.
+
+`MaxPollWorkers` remains the legacy client Poll limit and supplies the v6
+client-request fallback only when `MaxConcurrentPollRequests` is zero.
+`MaxUploadsPerSession` remains the legacy server Poll handler limit and no
+longer controls v6.
 
 Example:
 

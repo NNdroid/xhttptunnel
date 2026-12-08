@@ -47,7 +47,7 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		Listen: scheme, Path: "/v6bench", PSK: secret,
 		CertFile: certFile, KeyFile: keyFile,
 		AllowedTargets: []string{"tcp://" + echoAddr}, MaxSessions: 16,
-		MaxConcurrentPollRequests: concurrency,
+		MaxPollRequestsPerSession: maxPollWorkersLimit,
 	})
 	if err != nil {
 		b.Fatal(err)

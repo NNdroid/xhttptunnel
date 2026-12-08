@@ -99,6 +99,99 @@ func TestNewServerSeparatesV6AndLegacyPollLimits(t *testing.T) {
 	}
 }
 
+func TestV6PollConcurrencyIsClientRequestedAndServerCapped(t *testing.T) {
+	client := offer(256, 8, 24, 5*time.Second, "poll")
+	client.ProtocolVersion = 6
+	client.EncryptRequestMetadata = true
+	server := offer(256, 8, 8, 5*time.Second, "stream", "poll")
+	server.ProtocolVersion = 6
+	server.EncryptRequestMetadata = true
+
+	got, err := negotiateV6SessionConfig(client, server)
+	if err != nil {
+		t.Fatalf("negotiateV6SessionConfig: %v", err)
+	}
+	if got.MaxPollWorkers != 8 {
+		t.Fatalf("negotiated Poll concurrency = %d, want server ceiling 8", got.MaxPollWorkers)
+	}
+	client.MaxPollWorkers = 1
+	got, err = negotiateV6SessionConfig(client, server)
+	if err != nil {
+		t.Fatalf("negotiateV6SessionConfig with serial client: %v", err)
+	}
+	if got.MaxPollWorkers != 1 {
+		t.Fatalf("negotiated Poll concurrency = %d, want client request 1", got.MaxPollWorkers)
+	}
+}
+
+func TestNewServerV6PollCeilingDefaultsIndependentlyOfLegacyLimit(t *testing.T) {
+	var psk [pskSize]byte
+	for i := range psk {
+		psk[i] = byte(i + 1)
+	}
+	server, err := NewServer(ServerConfig{
+		Listen: "tcp://127.0.0.1:0", PSK: encodePSK(psk),
+		MaxUploadsPerSession: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer server.Close()
+	if got := server.state.maxUploadsPerSession; got != 2 {
+		t.Fatalf("legacy Poll limit = %d, want 2", got)
+	}
+	if got := server.state.maxV6PollRequestsPerSession; got != maxPollWorkersLimit {
+		t.Fatalf("v6 Poll ceiling = %d, want protocol maximum %d", got, maxPollWorkersLimit)
+	}
+	if got := server.state.serverSessionOffer().MaxPollWorkers; got != maxPollWorkersLimit {
+		t.Fatalf("server v6 offer = %d, want %d", got, maxPollWorkersLimit)
+	}
+}
+
+func TestNewServerUsesExplicitV6PollCeiling(t *testing.T) {
+	var psk [pskSize]byte
+	for i := range psk {
+		psk[i] = byte(i + 1)
+	}
+	server, err := NewServer(ServerConfig{
+		Listen: "tcp://127.0.0.1:0", PSK: encodePSK(psk),
+		MaxPollRequestsPerSession: 4,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer server.Close()
+	if got := server.state.maxV6PollRequestsPerSession; got != 4 {
+		t.Fatalf("v6 Poll ceiling = %d, want 4", got)
+	}
+}
+
+func TestV6PollConcurrencyControllerAIMDAndRTT(t *testing.T) {
+	controller := newV6PollConcurrencyController(8)
+	if controller.current != 2 {
+		t.Fatalf("initial concurrency = %d, want 2", controller.current)
+	}
+	controller.observeSuccess(20 * time.Millisecond)
+	controller.observeSuccess(20 * time.Millisecond)
+	if controller.current != 4 {
+		t.Fatalf("additive increase = %d, want 4", controller.current)
+	}
+	controller.observeSuccess(100 * time.Millisecond)
+	if controller.current != 2 {
+		t.Fatalf("RTT spike did not halve concurrency: got %d, want 2", controller.current)
+	}
+	controller.observeFailure()
+	if controller.current != 1 {
+		t.Fatalf("failure did not halve concurrency to 1: got %d", controller.current)
+	}
+	for i := 0; i < 20; i++ {
+		controller.observeSuccess(20 * time.Millisecond)
+	}
+	if controller.current != 8 {
+		t.Fatalf("concurrency = %d, want negotiated ceiling 8", controller.current)
+	}
+}
+
 func TestNegotiateSessionConfigRejectsInvalidOffers(t *testing.T) {
 	valid := offer(256, 8, 8, 5*time.Second, "stream", "poll")
 	tests := []struct {

@@ -1613,17 +1613,15 @@ type ServerConfig struct {
 	// generation. 0 (default) accepts every client, including legacy ones that
 	// send no header.
 	MinProtoVersion int
-	// MaxUploadsPerSession caps the concurrent poll requests one session may
-	// keep in flight (each is an admitted request handler with a bounded
-	// body). 0 selects the default (8); explicit values are clamped to 2-32.
-	// Raise it together with the client's max_poll_workers, which produces
-	// them — workers × chunk_size_kb is the per-session uplink's
-	// bandwidth-delay product in poll mode.
+	// MaxUploadsPerSession is the legacy Poll handler concurrency limit.
+	// It does not control v6 Poll scheduling. 0 selects the legacy default (8).
 	MaxUploadsPerSession int
-	// MaxConcurrentPollRequests is the public per-session limit for concurrent
-	// v6 Poll HTTP requests. 0 uses MaxUploadsPerSession or the default (8);
-	// explicit values are 1-32. Do not set both fields to different values.
-	MaxConcurrentPollRequests int
+	// MaxPollRequestsPerSession is the v6 server-side per-session ceiling.
+	// 0 allows the protocol maximum (32); the client's requested value is
+	// negotiated against this ceiling during the authenticated Noise handshake.
+	MaxPollRequestsPerSession int
+	// MaxConcurrentPollRequests is a deprecated compatibility alias for
+	// MaxPollRequestsPerSession. Do not set both fields.
 	// Padding sets the frame padding rule for traffic this process emits, in
 	// the syntax documented on SetPadding ("400-600", "23:120-200,400:400-600",
 	// "off"). Empty leaves the process policy alone, and restating the rule in
@@ -1745,10 +1743,24 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, err
 	}
 	legacyPollLimit := pollWorkerLimit(cfg.MaxUploadsPerSession)
-	v6PollLimit := cfg.MaxConcurrentPollRequests
+	if cfg.MaxConcurrentPollRequests != 0 {
+		if err := ValidateConcurrentPollRequests(cfg.MaxConcurrentPollRequests); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.MaxPollRequestsPerSession > 0 && cfg.MaxConcurrentPollRequests > 0 {
+		return nil, fmt.Errorf("tunnel: set only MaxPollRequestsPerSession; MaxConcurrentPollRequests is a deprecated alias")
+	}
+	v6PollLimit := cfg.MaxPollRequestsPerSession
 	if v6PollLimit == 0 {
-		v6PollLimit = legacyPollLimit
-	} else if err := ValidateConcurrentPollRequests(v6PollLimit); err != nil {
+		v6PollLimit = cfg.MaxConcurrentPollRequests
+	}
+	if v6PollLimit == 0 {
+		// Do not inherit the legacy 8-worker setting: the v6 server field is
+		// an admission ceiling, while the client chooses its own target.
+		v6PollLimit = maxPollWorkersLimit
+	}
+	if err := ValidateConcurrentPollRequests(v6PollLimit); err != nil {
 		return nil, err
 	}
 

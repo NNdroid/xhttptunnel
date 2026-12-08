@@ -56,6 +56,77 @@ func pollConcurrencyLimit(n int) int {
 	return n
 }
 
+// v6PollConcurrencyController adapts the active Poll request count between
+// up to two and the authenticated negotiated ceiling. Successful low-latency
+// requests add one slot; a request failure or an RTT spike halves the active
+// limit. A 20ms floor avoids treating small scheduling jitter as congestion.
+type v6PollConcurrencyController struct {
+	current int
+	ceiling int
+	srtt    time.Duration
+}
+
+func newV6PollConcurrencyController(ceiling int) *v6PollConcurrencyController {
+	if ceiling < 1 {
+		ceiling = 1
+	}
+	if ceiling > maxPollWorkersLimit {
+		ceiling = maxPollWorkersLimit
+	}
+	initial := 2
+	if ceiling < initial {
+		initial = ceiling
+	}
+	return &v6PollConcurrencyController{current: initial, ceiling: ceiling}
+}
+
+func (c *v6PollConcurrencyController) observeSuccess(rtt time.Duration) {
+	if c == nil {
+		return
+	}
+	congested := rtt > 0 && c.srtt > 0 && rtt > c.srtt*2 && rtt-c.srtt > 20*time.Millisecond
+	if rtt > 0 && c.srtt == 0 {
+		c.srtt = rtt
+	} else if rtt > 0 {
+		c.srtt = (7*c.srtt + rtt) / 8
+	}
+	if congested {
+		c.current = decreaseV6PollConcurrency(c.current)
+		return
+	}
+	c.current = increaseV6PollConcurrency(c.current, c.ceiling)
+}
+
+func (c *v6PollConcurrencyController) observeFailure() {
+	if c != nil {
+		c.current = decreaseV6PollConcurrency(c.current)
+	}
+}
+
+func increaseV6PollConcurrency(current, ceiling int) int {
+	if ceiling < 1 {
+		return 1
+	}
+	if current < 1 {
+		current = 1
+	}
+	if current >= ceiling {
+		return ceiling
+	}
+	return current + 1
+}
+
+func decreaseV6PollConcurrency(current int) int {
+	if current <= 1 {
+		return 1
+	}
+	next := current / 2
+	if next < 1 {
+		return 1
+	}
+	return next
+}
+
 type v6ConcurrentPollJob struct {
 	seq          uint64
 	end          uint64
@@ -113,6 +184,8 @@ func runV6ConcurrentPollPump(
 	if workers < 1 {
 		workers = 1
 	}
+	concurrency := newV6PollConcurrencyController(workers)
+	activeWorkers := concurrency.current
 
 	vc.readCond.L.Lock()
 	oooBudget := vc.maxOOOBytes
@@ -138,8 +211,9 @@ func runV6ConcurrentPollPump(
 	downlinkPending := 0
 	downlinkPendingBytes := 0
 	if lg != nil {
-		lg.Debug("v6 concurrent Poll scheduler started",
-			zap.Int("max_concurrent_requests", workers),
+		lg.Debug("v6 adaptive Poll scheduler started",
+			zap.Int("negotiated_request_ceiling", workers),
+			zap.Int("initial_active_requests", activeWorkers),
 			zap.Int("max_in_flight_bytes", maxInFlightBytes))
 	}
 	inFlight := make(map[*v6ConcurrentPollJob]struct{}, workers)
@@ -196,7 +270,7 @@ func runV6ConcurrentPollPump(
 	}
 
 	for ctx.Err() == nil && !vc.isClosed() {
-		downlinkBackpressured := downlinkPending >= workers*4 ||
+		downlinkBackpressured := downlinkPending >= activeWorkers*4 ||
 			(oooBudget > 0 && downlinkPendingBytes >= oooBudget)
 		if idle != nil && (vc.writeBuf.Len() > 0 || vc.closePending()) {
 			idle.cancel()
@@ -205,7 +279,7 @@ func runV6ConcurrentPollPump(
 		// Fill every available slot with a retry or a fresh, non-overlapping
 		// range. The outstanding byte span is bounded independently of the
 		// ring's total capacity, so delayed ACKs cannot grow the flight window.
-		for len(inFlight) < workers {
+		for len(inFlight) < activeWorkers {
 			now := time.Now()
 			if len(retries) > 0 && (retryAt.IsZero() || !now.Before(retryAt)) {
 				job := retries[0]
@@ -311,6 +385,10 @@ func runV6ConcurrentPollPump(
 					idleRetryAt = time.Time{}
 					continue
 				}
+				if !job.idle {
+					concurrency.observeFailure()
+					activeWorkers = concurrency.current
+				}
 				failures++
 				delay := pollFailureRetryInterval
 				if failures > 1 {
@@ -326,6 +404,10 @@ func runV6ConcurrentPollPump(
 				continue
 			}
 
+			if !job.idle {
+				concurrency.observeSuccess(time.Since(job.dispatchedAt))
+				activeWorkers = concurrency.current
+			}
 			failures = 0
 			retryAt = time.Time{}
 			idleRetryAt = time.Time{}
