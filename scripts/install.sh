@@ -446,6 +446,7 @@ validate_psk_set() {
   local rest="${CFG_PSK}" entry normalized count=0 prior
   local -a seen=()
   [ -n "${rest}" ] || die "PSK is required; v6 has no open/empty-secret mode"
+  [[ "${rest}" != *, ]] || die "PSK keyring contains a trailing empty entry"
   while :; do
     if [[ "${rest}" == *,* ]]; then
       entry="${rest%%,*}"
