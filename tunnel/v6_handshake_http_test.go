@@ -36,7 +36,11 @@ func makeV6HandshakeRequest(t *testing.T, psk [pskSize]byte, basePath string, se
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+saltParam+"="+hex.EncodeToString(sessionID[:]), bytes.NewReader(message))
+	capsule, err := sealV6RouteCapsule(sessionID, http.MethodPost, endpoint, deriveV6RouteKey(psk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, endpoint+"?"+saltParam+"="+capsule, bytes.NewReader(message))
 	request.Header.Set("Content-Type", "application/octet-stream")
 	return request, clientState
 }
@@ -165,7 +169,7 @@ func TestV6NoiseHandshakeHTTPClientConfirmsAndProtectsRecords(t *testing.T) {
 		st.handleV6HandshakeHTTP(w, r, handshakePath, encodePSK(psk))
 	})
 	mux.HandleFunc(confirmPath, func(w http.ResponseWriter, r *http.Request) {
-		st.handleV6ConfirmHTTP(w, r, confirmPath)
+		st.handleV6ConfirmHTTP(w, r, confirmPath, encodePSK(psk))
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
@@ -229,7 +233,7 @@ func TestV6ConfirmRejectsAuthenticatedNonConfirmationRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	request, clientState := makeV6HandshakeRequest(t, psk, basePath, sessionID, "example.com:443", "tcp")
-	handshakeURL, err := v6HandshakeURL(server.URL, handshakePath, sessionID)
+	handshakeURL, err := v6HandshakeURL(server.URL, handshakePath, http.MethodPost, sessionID, deriveV6RouteKey(psk))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +262,7 @@ func TestV6ConfirmRejectsAuthenticatedNonConfirmationRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	confirmURL, err := v6HandshakeURL(server.URL, confirmPath, sessionID)
+	confirmURL, err := v6HandshakeURL(server.URL, confirmPath, http.MethodPost, sessionID, deriveV6RouteKey(psk))
 	if err != nil {
 		t.Fatal(err)
 	}
