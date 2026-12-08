@@ -70,27 +70,27 @@ func initLogger(levelStr string) {
 }
 
 type FileConfig struct {
-	Mode          string `json:"mode"`           // "server" or "client"
-	Listen        string `json:"listen"`         // Server or client listen address
-	Path          string `json:"path"`           // Custom XHTTP path
-	ServerURL     string `json:"server"`         // Client upstream server URL
-	Target        string `json:"target"`         // Forwarding target (server default or client target)
-	DefaultTarget string `json:"default_target"` // Server default target (alias)
-	Forward       string `json:"forward"`        // Client forward target (alias)
+	Mode            string `json:"mode"`             // "server" or "client"
+	Listen          string `json:"listen"`           // Server or client listen address
+	Path            string `json:"path"`             // Custom XHTTP path
+	ServerURL       string `json:"server"`           // Client upstream server URL
+	Target          string `json:"target"`           // Forwarding target (server default or client target)
+	DefaultTarget   string `json:"default_target"`   // Server default target (alias)
+	Forward         string `json:"forward"`          // Client forward target (alias)
 	PSK             string `json:"psk"`              // Pre-shared key / token
 	ProtocolVersion int    `json:"protocol_version"` // Client wire protocol: 0 = legacy, 6 = Noise/AEAD
-	Cert          string `json:"cert"`           // TLS certificate file
-	Key           string `json:"key"`            // TLS private key file
-	SelfSign      bool   `json:"selfsign"`       // Auto self-signed cert
-	SelfSignCN    string `json:"selfsign_cn"`    // Common name for self-signed cert
-	Fallback      string `json:"fallback"`       // Fallback URL for unauthorized requests
-	SNI           string `json:"sni"`            // TLS SNI disguise
-	Host          string `json:"host"`           // HTTP Host header disguise
-	ALPN          string `json:"alpn"`           // ALPN selection (h3, h2, h1, auto)
-	Fingerprint   string `json:"fingerprint"`    // Expected certificate SHA256 fingerprint
-	LogLevel      string `json:"log_level"`      // debug, info, warn, error
-	Dump          bool   `json:"dump"`           // Dump hex traffic
-	MaxSessions   int    `json:"max_sessions"`   // Server max concurrent sessions
+	Cert            string `json:"cert"`             // TLS certificate file
+	Key             string `json:"key"`              // TLS private key file
+	SelfSign        bool   `json:"selfsign"`         // Auto self-signed cert
+	SelfSignCN      string `json:"selfsign_cn"`      // Common name for self-signed cert
+	Fallback        string `json:"fallback"`         // Fallback URL for unauthorized requests
+	SNI             string `json:"sni"`              // TLS SNI disguise
+	Host            string `json:"host"`             // HTTP Host header disguise
+	ALPN            string `json:"alpn"`             // ALPN selection (h3, h2, h1, auto)
+	Fingerprint     string `json:"fingerprint"`      // Expected certificate SHA256 fingerprint
+	LogLevel        string `json:"log_level"`        // debug, info, warn, error
+	Dump            bool   `json:"dump"`             // Dump hex traffic
+	MaxSessions     int    `json:"max_sessions"`     // Server max concurrent sessions
 	// MaxSessionsPerIP bounds concurrent sessions from a single client address,
 	// limiting one PSK holder's blast radius. 0 (default) disables.
 	MaxSessionsPerIP int `json:"max_sessions_per_ip"`
