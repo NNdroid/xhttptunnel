@@ -474,7 +474,7 @@ jobs:
     # observation.
     continue-on-error: true
     env:
-      BENCH_REGEX: 'Benchmark(XHTTPTunnel_ThroughCDN_72KB_(Delay|Jitter|Loss).*$|V6Poll_(H[123].*|Weak.*)$)'
+      BENCH_REGEX: 'Benchmark(XHTTPTunnel_ThroughCDN_72KB_(Delay|Jitter|Loss).*$|V6(Poll|Stream)_(H[123].*|Weak.*)$)'
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -503,7 +503,7 @@ jobs:
             echo '> Not gated. Weak-network conditions are noisy; use these'
             echo '> results to observe trends, not to detect regressions.'
             echo '> V6Poll benchmarks compare 1/2/4/8 in-flight requests on H1/H2/H3;'
-            echo '> weak-delay variants exercise the v6 Poll path at 50/100 ms.'
+            echo '> weak-delay variants exercise both v6 Poll and Stream at 50/100 ms.\n            echo '> V6Stream concurrency is the number of simultaneous tunnel connections.''
             echo ''
             echo '```'
             cat weak-network.txt
