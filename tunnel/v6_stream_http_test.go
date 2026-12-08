@@ -614,9 +614,6 @@ func TestV6StreamHTTPUnexpectedUplinkEOFAbortsPairAndRetiresSession(t *testing.T
 	if virtualConn == nil {
 		t.Fatal("session bridge connection was not captured")
 	}
-	if err := virtualConn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatalf("set bridge read deadline: %v", err)
-	}
 	var probe [1]byte
 	if _, err := virtualConn.Read(probe[:]); err == nil {
 		t.Fatal("retired stream left its virtual bridge readable")
@@ -804,9 +801,6 @@ func TestV6StreamHTTPUnexpectedDownlinkDisconnectAbortsPairAndRetiresSession(t *
 	}
 	if virtualConn == nil {
 		t.Fatal("session bridge connection was not captured")
-	}
-	if err := virtualConn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatalf("set bridge read deadline: %v", err)
 	}
 	var probe [1]byte
 	if _, err := virtualConn.Read(probe[:]); err == nil {
