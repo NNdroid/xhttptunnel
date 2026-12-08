@@ -176,7 +176,8 @@ func (st *serverState) serveV6StreamDownlink(
 		// Mark the bridge as kicked before retiring it so the paired downlink
 		// cannot race retirement and emit a clean Close record to the peer.
 		vConn.kicked.Store(true)
-		abort()
+		lease.Abort()
+		st.retireV6StreamSession(vConn.sessionID, active)
 	}
 	rc := http.NewResponseController(w)
 	writeDeadlineDone := make(chan struct{})
