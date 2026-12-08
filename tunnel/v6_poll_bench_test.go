@@ -23,7 +23,14 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	if err := GenerateSelfSignedCert(certFile, keyFile, "localhost"); err != nil {
 		b.Fatal(err)
 	}
-	echoAddr, closeEcho := startTCPEchoServer(b)
+	// The backend waits for the complete per-iteration payload before echoing.
+	// This keeps early chunks from completing their Poll handlers before the
+	// scheduler has a chance to occupy every configured request slot.
+	// Two full 64 KiB chunks per configured worker are enough to fill
+	// the Poll flight window while keeping weak-network runs bounded.
+	payload := bytes.Repeat([]byte("x"), concurrency*2*(64<<10))
+
+	echoAddr, closeEcho := startTCPBatchEchoServer(b, len(payload))
 	defer closeEcho()
 
 	var psk [pskSize]byte
@@ -83,9 +90,6 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	}
 	defer conn.Close()
 
-	// Two full 64 KiB chunks per configured worker are enough to fill
-	// the Poll flight window while keeping weak-network runs bounded.
-	payload := bytes.Repeat([]byte("x"), concurrency*2*(64<<10))
 	received := make([]byte, len(payload))
 	writeDone := make(chan error, 1)
 	b.SetBytes(int64(len(payload)))
@@ -129,6 +133,47 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		b.Fatalf("observed peak in-flight Poll requests = %d, want at least %d", peak, concurrency)
 	}
 
+}
+
+
+func startTCPBatchEchoServer(b *testing.B, batchSize int) (string, func()) {
+	b.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatalf("listen batch echo backend: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				for {
+					payload := make([]byte, batchSize)
+					if _, err := io.ReadFull(conn, payload); err != nil {
+						return
+					}
+					for len(payload) > 0 {
+						n, err := conn.Write(payload)
+						if n > 0 {
+							payload = payload[n:]
+						}
+						if err != nil || n == 0 {
+							return
+						}
+					}
+				}
+			}(conn)
+		}
+	}()
+	return listener.Addr().String(), func() {
+		_ = listener.Close()
+		<-done
+	}
 }
 
 // v6BenchDelayConn injects deterministic per-I/O delay below TLS. It is a

@@ -86,15 +86,9 @@ func benchV6Stream(b *testing.B, alpn string, concurrency int, impairment time.D
 			}
 			b.Fatalf("open Stream tunnel %d/%d: %v", i+1, concurrency, err)
 		}
-		info, ok := conn.(interface{ V6SessionInfo() V6SessionInfo })
-		if !ok {
-			_ = conn.Close()
-			b.Fatal("Stream connection does not expose negotiated v6 session info")
-		}
-		if got := info.V6SessionInfo().Mode; got != "stream" {
-			_ = conn.Close()
-			b.Fatalf("negotiated mode = %q, want stream", got)
-		}
+		// DialV6Context exposes the established transport as *XHTTPConn, not
+		// the internal V6Session. The server-side active-session inspection
+		// below verifies the negotiated Stream mode for every connection.
 		conns[i] = conn
 		// Each v6 session consumes one handshake and one key-confirm request.
 		// Pace setup below the server's per-source Noise-work rate limit; the
