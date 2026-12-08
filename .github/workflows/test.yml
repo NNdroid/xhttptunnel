@@ -10,7 +10,9 @@ permissions:
 
 concurrency:
   group: tests-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
-  cancel-in-progress: true
+  # Push and pull_request events can target the same PR head. Let the active
+  # run finish instead of having the two event types cancel each other.
+  cancel-in-progress: false
 
 jobs:
   test:
