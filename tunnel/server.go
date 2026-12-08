@@ -1282,7 +1282,7 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 	// first and then trying to claim the same UDP port can therefore fail
 	// repeatedly even though usable UDP ports are available. Select UDP's
 	// ephemeral port first, then claim the matching TCP port.
-	const maxEphemeralPortRetries = 32
+	const maxEphemeralPortRetries = 256
 	ephemeralPair := false
 	if rNetwork == NetBoth {
 		_, port, splitErr := net.SplitHostPort(rListenAddr)
