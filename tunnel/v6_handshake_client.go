@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -80,7 +79,7 @@ func performV6NoiseHandshakeHTTPWithHost(
 	if err != nil {
 		return nil, negotiatedSessionConfig{}, [16]byte{}, err
 	}
-	handshakeURL, err := v6HandshakeURL(origin, handshakePath, sessionID)
+	handshakeURL, err := v6HandshakeURL(origin, handshakePath, http.MethodPost, sessionID, deriveV6RouteKey(psk))
 	if err != nil {
 		return nil, negotiatedSessionConfig{}, [16]byte{}, err
 	}
@@ -118,7 +117,7 @@ func performV6NoiseHandshakeHTTPWithHost(
 	if err != nil {
 		return nil, negotiatedSessionConfig{}, [16]byte{}, err
 	}
-	confirmURL, err := v6HandshakeURL(origin, v6ConfirmEndpointPath(basePath), sessionID)
+	confirmURL, err := v6HandshakeURL(origin, v6ConfirmEndpointPath(basePath), http.MethodPost, sessionID, deriveV6RouteKey(psk))
 	if err != nil {
 		return nil, negotiatedSessionConfig{}, [16]byte{}, err
 	}
@@ -132,17 +131,22 @@ func performV6NoiseHandshakeHTTPWithHost(
 	return recordLayer, negotiated, sessionID, nil
 }
 
-func v6HandshakeURL(origin, endpointPath string, sessionID [16]byte) (string, error) {
+func v6HandshakeURL(origin, endpointPath, method string, sessionID [16]byte, routeKey v6RouteKey) (string, error) {
 	u, err := url.Parse(origin)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
 		u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") ||
-		u.RawQuery != "" || u.Fragment != "" {
+		u.RawQuery != "" || u.Fragment != "" || endpointPath == "" ||
+		(method != http.MethodGet && method != http.MethodPost) {
 		return "", errV6HandshakeHTTP
+	}
+	capsule, err := sealV6RouteCapsule(sessionID, method, endpointPath, routeKey)
+	if err != nil {
+		return "", err
 	}
 	u.Path = endpointPath
 	u.RawPath = ""
 	query := url.Values{}
-	query.Set(saltParam, fmt.Sprintf("%x", sessionID[:]))
+	query.Set(saltParam, capsule)
 	u.RawQuery = query.Encode()
 	return u.String(), nil
 }
