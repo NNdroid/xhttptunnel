@@ -31,7 +31,7 @@
   "server": "https://example.com:8443/stream",
   "target": "127.0.0.1:22",
   "psk": "replace-with-a-random-secret",
-  "protocol_version": 0,
+  "protocol_version": 6,
   "sni": "",
   "host": "",
   "alpn": "auto",
