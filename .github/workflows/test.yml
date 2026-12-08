@@ -253,7 +253,7 @@ jobs:
 
       - name: Fail on sustained regression
         if: steps.base.outputs.ref != ''
-        run: python3 scripts/bench_gate.py v6-baseline.txt v6-current.txt --threshold "$BENCH_THRESHOLD" --stat median
+        run: python3 scripts/bench_gate.py v6-baseline.txt v6-current.txt --threshold "$BENCH_THRESHOLD" --stat median --expected-count 24 --expected-samples 5
 
       - name: Upload throughput and regression results
         if: always()
