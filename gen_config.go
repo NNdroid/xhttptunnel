@@ -944,7 +944,7 @@ func bindGenConfigFlags(cmd *flag.FlagSet, s *genSpec) {
 	cmd.StringVar(&s.Host, "host", "", "HTTP Host disguise (client)")
 	cmd.StringVar(&s.ALPN, "alpn", "", "Protocol selection: auto, h3, h2 or h1 (client)")
 	cmd.StringVar(&s.StreamMode, "stream-mode", "", "Downlink transport: auto, poll or stream (client)")
-	cmd.IntVar(&s.ProtocolVersion, "protocol-version", 0, "Client wire protocol: 0 = legacy, 6 = Noise/AEAD (requires a 32-byte PSK)")
+	cmd.IntVar(&s.ProtocolVersion, "protocol-version", 0, "Client wire protocol: 6 = Noise/AEAD (default for generated clients); 0 = legacy compatibility")
 	cmd.StringVar(&s.Fingerprint, "fingerprint", "", "SHA256 certificate pin (client)")
 	cmd.StringVar(&s.LogLevel, "log-level", "", "Log level: debug, info, warn, error")
 	cmd.BoolVar(&s.Dump, "dump", false, "Hex-dump tunnelled traffic (debugging only)")
