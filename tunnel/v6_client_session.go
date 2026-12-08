@@ -35,8 +35,9 @@ type V6SessionInfo struct {
 	// MaxPollWorkers is retained as a compatibility view of the negotiated limit.
 	MaxPollWorkers  int
 	LongPollTimeout time.Duration
-	Mode            string
-	PadBody         bool
+	Mode                   string
+	PadBody                bool
+	EncryptRequestMetadata bool
 }
 
 // V6Session is an authenticated Noise/AEAD record session. It exposes the
