@@ -270,7 +270,23 @@ func (st *serverState) rememberPendingV6Session(sessionID string, pending pendin
 		perIPLimit = v6HandshakePendingPerIPCap
 	}
 	if pending.remoteIP != "" {
-		count := st.perIP[pending.remoteIP]
+		// A confirmed v6 session can also have a meekVirtualConn bridge in
+		// st.sessions. That bridge is already represented in activeV6Sessions,
+		// so counting st.perIP plus activeV6Sessions double-counts every v6
+		// Stream session after its first HTTP pair attaches. Count logical
+		// sessions instead: legacy bridge entries, active v6 sessions, and
+		// pending handshakes, each exactly once.
+		count := 0
+		for id, session := range st.sessions {
+			if session == nil || session.remote == nil ||
+				ipOnly(session.remote.String()) != pending.remoteIP {
+				continue
+			}
+			if _, isV6 := st.activeV6Sessions[id]; isV6 {
+				continue
+			}
+			count++
+		}
 		for _, existing := range st.activeV6Sessions {
 			if existing.remoteIP == pending.remoteIP {
 				count++
