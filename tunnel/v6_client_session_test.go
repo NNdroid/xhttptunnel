@@ -133,9 +133,9 @@ func TestV6CloseHTTPRejectsUnauthenticatedRecordWithoutRemovingSession(t *testin
 		case handshakePath:
 			state.handleV6HandshakeHTTP(w, r, handshakePath, encodePSK(psk))
 		case confirmPath:
-			state.handleV6ConfirmHTTP(w, r, confirmPath)
+			state.handleV6ConfirmHTTP(w, r, confirmPath, encodePSK(psk))
 		case closePath:
-			state.handleV6CloseHTTP(w, r, closePath)
+			state.handleV6CloseHTTP(w, r, closePath, encodePSK(psk))
 		default:
 			http.NotFound(w, r)
 		}
