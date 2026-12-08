@@ -278,6 +278,25 @@ jobs:
             echo "installer accepted unsupported protocol version 7" >&2
             exit 1
           fi
+          # Exercise strict PSK normalization and keyring validation.
+          key_hex="$(printf '%064d' 0)"
+          key_b64="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(bytes(32)).decode().rstrip("="))')"
+          [[ "$(normalize_psk "$key_hex")" == "$key_hex" ]]
+          [[ "$(normalize_psk "$key_b64")" == "$key_hex" ]]
+          CFG_MODE=server; CFG_PSK="$key_hex"; validate_psk_set
+          CFG_PSK="$key_hex,$(printf '%064d' 1)"; validate_psk_set
+          CFG_PSK="$key_hex,$key_b64"
+          if ( validate_psk_set >/dev/null 2>&1 ); then echo "duplicate PSKs across encodings accepted" >&2; exit 1; fi
+          CFG_MODE=client; CFG_PSK="$key_hex"; validate_psk_set
+          CFG_PSK="$key_hex,$(printf '%064d' 1)"
+          if ( validate_psk_set >/dev/null 2>&1 ); then echo "multi-key client keyring accepted" >&2; exit 1; fi
+          CFG_MODE=server; CFG_PSK="$key_hex,"
+          if ( validate_psk_set >/dev/null 2>&1 ); then echo "trailing empty keyring entry accepted" >&2; exit 1; fi
+          CFG_PSK="$(printf '%064d' 0),$(printf '%064d' 1),$(printf '%064d' 2),$(printf '%064d' 3),$(printf '%064d' 4),$(printf '%064d' 5),$(printf '%064d' 6),$(printf '%064d' 7),$(printf '%064d' 8)"
+          if ( validate_psk_set >/dev/null 2>&1 ); then echo ">8 server PSKs accepted" >&2; exit 1; fi
+          for invalid in "" short "g$(printf '%063d' 0)" "$(printf '%064d' 0) "; do
+            if normalize_psk "$invalid" >/dev/null 2>&1; then echo "invalid PSK encoding accepted" >&2; exit 1; fi
+          done
 
   race-and-network-stress:
     name: Race and repeated delay tests
