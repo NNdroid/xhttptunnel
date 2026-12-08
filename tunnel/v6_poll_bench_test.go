@@ -62,7 +62,7 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		ServerURL: u.String(), PSK: secret, ProtocolVersion: 6,
 		SNI: "localhost", ALPN: alpn,
 		Fingerprint: testCertificateFingerprint(b, certFile),
-		StreamMode: "poll", ChunkSizeKB: 64,
+		StreamMode:  "poll", ChunkSizeKB: 64,
 		MaxConcurrentPollRequests: concurrency,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
@@ -116,24 +116,40 @@ func (c *v6BenchDelayConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-func BenchmarkV6Poll_H1(b *testing.B) { benchV6Poll(b, "h1", 1, 0) }
+func BenchmarkV6Poll_H1(b *testing.B)              { benchV6Poll(b, "h1", 1, 0) }
 func BenchmarkV6Poll_H1_Concurrency2(b *testing.B) { benchV6Poll(b, "h1", 2, 0) }
 func BenchmarkV6Poll_H1_Concurrency4(b *testing.B) { benchV6Poll(b, "h1", 4, 0) }
 func BenchmarkV6Poll_H1_Concurrency8(b *testing.B) { benchV6Poll(b, "h1", 8, 0) }
-func BenchmarkV6Poll_H2(b *testing.B) { benchV6Poll(b, "h2", 1, 0) }
+func BenchmarkV6Poll_H2(b *testing.B)              { benchV6Poll(b, "h2", 1, 0) }
 func BenchmarkV6Poll_H2_Concurrency2(b *testing.B) { benchV6Poll(b, "h2", 2, 0) }
 func BenchmarkV6Poll_H2_Concurrency4(b *testing.B) { benchV6Poll(b, "h2", 4, 0) }
 func BenchmarkV6Poll_H2_Concurrency8(b *testing.B) { benchV6Poll(b, "h2", 8, 0) }
-func BenchmarkV6Poll_H3(b *testing.B) { benchV6Poll(b, "h3", 1, 0) }
+func BenchmarkV6Poll_H3(b *testing.B)              { benchV6Poll(b, "h3", 1, 0) }
 func BenchmarkV6Poll_H3_Concurrency2(b *testing.B) { benchV6Poll(b, "h3", 2, 0) }
 func BenchmarkV6Poll_H3_Concurrency4(b *testing.B) { benchV6Poll(b, "h3", 4, 0) }
 func BenchmarkV6Poll_H3_Concurrency8(b *testing.B) { benchV6Poll(b, "h3", 8, 0) }
 
-func BenchmarkV6Poll_WeakDelay50ms_Concurrency1(b *testing.B) { benchV6Poll(b, "h1", 1, 50*time.Millisecond) }
-func BenchmarkV6Poll_WeakDelay50ms_Concurrency2(b *testing.B) { benchV6Poll(b, "h1", 2, 50*time.Millisecond) }
-func BenchmarkV6Poll_WeakDelay50ms_Concurrency4(b *testing.B) { benchV6Poll(b, "h1", 4, 50*time.Millisecond) }
-func BenchmarkV6Poll_WeakDelay50ms_Concurrency8(b *testing.B) { benchV6Poll(b, "h1", 8, 50*time.Millisecond) }
-func BenchmarkV6Poll_WeakDelay100ms_Concurrency1(b *testing.B) { benchV6Poll(b, "h1", 1, 100*time.Millisecond) }
-func BenchmarkV6Poll_WeakDelay100ms_Concurrency2(b *testing.B) { benchV6Poll(b, "h1", 2, 100*time.Millisecond) }
-func BenchmarkV6Poll_WeakDelay100ms_Concurrency4(b *testing.B) { benchV6Poll(b, "h1", 4, 100*time.Millisecond) }
-func BenchmarkV6Poll_WeakDelay100ms_Concurrency8(b *testing.B) { benchV6Poll(b, "h1", 8, 100*time.Millisecond) }
+func BenchmarkV6Poll_WeakDelay50ms_Concurrency1(b *testing.B) {
+	benchV6Poll(b, "h1", 1, 50*time.Millisecond)
+}
+func BenchmarkV6Poll_WeakDelay50ms_Concurrency2(b *testing.B) {
+	benchV6Poll(b, "h1", 2, 50*time.Millisecond)
+}
+func BenchmarkV6Poll_WeakDelay50ms_Concurrency4(b *testing.B) {
+	benchV6Poll(b, "h1", 4, 50*time.Millisecond)
+}
+func BenchmarkV6Poll_WeakDelay50ms_Concurrency8(b *testing.B) {
+	benchV6Poll(b, "h1", 8, 50*time.Millisecond)
+}
+func BenchmarkV6Poll_WeakDelay100ms_Concurrency1(b *testing.B) {
+	benchV6Poll(b, "h1", 1, 100*time.Millisecond)
+}
+func BenchmarkV6Poll_WeakDelay100ms_Concurrency2(b *testing.B) {
+	benchV6Poll(b, "h1", 2, 100*time.Millisecond)
+}
+func BenchmarkV6Poll_WeakDelay100ms_Concurrency4(b *testing.B) {
+	benchV6Poll(b, "h1", 4, 100*time.Millisecond)
+}
+func BenchmarkV6Poll_WeakDelay100ms_Concurrency8(b *testing.B) {
+	benchV6Poll(b, "h1", 8, 100*time.Millisecond)
+}
