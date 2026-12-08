@@ -3,6 +3,8 @@
 > Status: implementation in progress. The branch includes the Noise handshake, pending-session key confirmation, active-session registry, authenticated Poll transport, and replay-protected AEAD records. Continuous AEAD record framing for Stream HTTP bodies now has a bounded reader/writer primitive and focused tests; the Stream HTTP handlers and client adapter are not integrated yet.
 > Parent baseline: main at cc90fb9931cf5835503ab70fb4bec8da7acbca85.
 
+> Routing-token update: the direct 32-hex session ID in the v6 `s` query described in Sections 2 and 5B is the current implementation baseline only. The proposed replacement is documented in [v6-route-capsule.md](v6-route-capsule.md): a fresh PSK-encrypted routing capsule per HTTP request. Until that design is implemented and validated, do not describe `s` as encrypted or privacy-preserving.
+
 ## 1. Scope and invariants
 
 v6 replaces the v5 HMAC-only protocol. There is no v5 negotiation, HMAC-only fallback, plaintext data path, or downgrade retry after a v6 attempt. Both endpoints must be upgraded together.
