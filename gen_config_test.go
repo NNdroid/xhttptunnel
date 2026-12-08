@@ -93,8 +93,8 @@ func TestGenConfigServerDefaults(t *testing.T) {
 	want := []string{
 		"_description", "_fields", "mode", "listen", "path", "target", "psk", "selfsign",
 		"selfsign_cn", "cert", "key", "fallback", "allowed_targets", "max_sessions",
-		"max_sessions_per_ip", "health_path", "min_proto_version", "chunk_size_kb",
-		"max_poll_requests_per_session", "max_poll_workers", "padding", "window_size_mb", "buffer_budget_mb", "long_poll_timeout",
+		"max_sessions_per_ip", "health_path", "min_proto_version", "max_chunk_size_kb",
+		"max_poll_requests_per_session", "max_poll_workers", "padding", "max_window_size_mb", "buffer_budget_mb", "long_poll_timeout",
 		"trust_proxy_headers", "brutal", "dump", "log_level",
 	}
 	m := jsonKeys(t, data)
@@ -116,8 +116,8 @@ func TestGenConfigServerDefaults(t *testing.T) {
 	if len(cfg.AllowedTargets) != 2 || cfg.AllowedTargets[0] != "127.0.0.1:" || cfg.AllowedTargets[1] != "localhost:" {
 		t.Errorf("allowed_targets = %v, want the loopback policy", cfg.AllowedTargets)
 	}
-	if cfg.MaxSessions != 2000 || cfg.MaxSessionsPerIP != 50 || cfg.ChunkSizeKB != 256 {
-		t.Errorf("limits = sessions %d per-ip %d chunk %d", cfg.MaxSessions, cfg.MaxSessionsPerIP, cfg.ChunkSizeKB)
+	if cfg.MaxSessions != 2000 || cfg.MaxSessionsPerIP != 50 || cfg.MaxChunkSizeKB != 256 || cfg.MaxWindowSizeMB != 8 {
+		t.Errorf("limits = sessions %d per-ip %d chunk %d window %d", cfg.MaxSessions, cfg.MaxSessionsPerIP, cfg.MaxChunkSizeKB, cfg.MaxWindowSizeMB)
 	}
 	if cfg.MaxPollRequestsPerSession != 32 {
 		t.Errorf("server Poll ceiling = %d, want 32", cfg.MaxPollRequestsPerSession)
@@ -154,11 +154,11 @@ func TestGenConfigWindowAndBufferBudget(t *testing.T) {
 	if err := json.Unmarshal(mustRender(t, cfg, true), &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.WindowSizeMB != 16 || decoded.BufferBudgetMB != 512 {
-		t.Fatalf("buffer settings lost during rendering: %d / %d", decoded.WindowSizeMB, decoded.BufferBudgetMB)
+	if decoded.MaxWindowSizeMB != 16 || decoded.BufferBudgetMB != 512 {
+		t.Fatalf("buffer settings lost during rendering: %d / %d", decoded.MaxWindowSizeMB, decoded.BufferBudgetMB)
 	}
 	for _, values := range [][2]int{{-1, 0}, {65, 0}, {16, 1}, {16, 16}, {16, 65537}} {
-		cfg.WindowSizeMB, cfg.BufferBudgetMB = values[0], values[1]
+		cfg.MaxWindowSizeMB, cfg.BufferBudgetMB = values[0], values[1]
 		if err := checkConfig(cfg, s.PSKExplicit).err(); err == nil {
 			t.Fatalf("generator accepted invalid limits %v", values)
 		}

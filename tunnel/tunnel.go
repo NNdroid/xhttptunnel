@@ -338,8 +338,9 @@ func (st *serverState) snapshot() TunnelStats {
 // the low-level ListenXHTTP keeps using defaultServerState (its historical
 // process-global behaviour), while Server gives every instance its own state.
 type serverState struct {
-	windowSize      int
-	longPollTimeout time.Duration
+	windowSize         int
+	maxChunkSizeBytes  int
+	longPollTimeout    time.Duration
 	bufferBudget    *bufferBudget
 	sessionsMu      sync.RWMutex
 	sessions        map[string]*meekVirtualConn

@@ -1530,9 +1530,15 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 // least Listen and a PSK — NewServer rejects an empty PSK rather than
 // running an unauthenticated open mode, and there is no way to opt into one.
 type ServerConfig struct {
-	// WindowSizeMB sets the per-session reliable send window in MiB.
-	// 0 preserves the 8 MiB default; valid explicit sizes are 1-64.
+	// MaxWindowSizeMB is the server-side per-session reliable send-window
+	// ceiling in MiB. 0 selects the 8 MiB default; valid explicit sizes are 1-64.
+	MaxWindowSizeMB int
+	// WindowSizeMB is deprecated; it remains an alias for MaxWindowSizeMB.
+	// Do not set both fields.
 	WindowSizeMB int
+	// MaxChunkSizeKB is the server-side maximum payload in one Poll request.
+	// 0 uses the process default (normally 256 KB); valid explicit sizes are 16-900.
+	MaxChunkSizeKB int
 	// BufferBudgetMB caps reserved active tunnel buffer capacity per server.
 	// 0 preserves admission by MaxSessions alone. Excludes HTTP/TLS/QUIC,
 	// goroutine stacks and buffers retained by callers after session close.
@@ -1711,8 +1717,18 @@ type Server struct {
 // socket; call [Server.ListenAndServe] to start serving. Self-signed
 // certificate generation (ServerConfig.SelfSign) happens here.
 func NewServer(cfg ServerConfig) (*Server, error) {
-	if err := ValidateBufferLimits(cfg.WindowSizeMB, cfg.BufferBudgetMB); err != nil {
+	windowSizeMB := cfg.MaxWindowSizeMB
+	if cfg.WindowSizeMB > 0 {
+		if windowSizeMB > 0 {
+			return nil, fmt.Errorf("tunnel: set only MaxWindowSizeMB; WindowSizeMB is a deprecated alias")
+		}
+		windowSizeMB = cfg.WindowSizeMB
+	}
+	if err := ValidateBufferLimits(windowSizeMB, cfg.BufferBudgetMB); err != nil {
 		return nil, err
+	}
+	if err := ValidateChunkSizeKB(cfg.MaxChunkSizeKB); err != nil {
+		return nil, fmt.Errorf("tunnel: MaxChunkSizeKB: %w", err)
 	}
 	if cfg.LongPollTimeout < 0 || cfg.LongPollTimeout > 60*time.Second {
 		return nil, fmt.Errorf("tunnel: LongPollTimeout must be between 0 and 60 seconds")
@@ -1723,7 +1739,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.PSK == "" {
 		return nil, fmt.Errorf("tunnel: a PSK is required (open/unauthenticated mode is not allowed)")
 	}
-	window, _ := windowBytes(cfg.WindowSizeMB)
+	window, _ := windowBytes(windowSizeMB)
 	if cfg.Path == "" {
 		cfg.Path = "/stream"
 	}
@@ -1787,6 +1803,10 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 
 	state := newServerState(cfg.MaxSessions)
 	state.windowSize = window
+	state.maxChunkSizeBytes = currentMaxSendBufSize()
+	if cfg.MaxChunkSizeKB > 0 {
+		state.maxChunkSizeBytes = chunkSizeBytes(cfg.MaxChunkSizeKB)
+	}
 	if cfg.LongPollTimeout > 0 {
 		state.longPollTimeout = cfg.LongPollTimeout
 	} else {

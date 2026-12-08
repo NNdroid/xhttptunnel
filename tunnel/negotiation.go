@@ -189,9 +189,13 @@ func (st *serverState) serverSessionOffer() sessionConfigOffer {
 	if remainder := timeout % time.Millisecond; remainder != 0 {
 		timeout += time.Millisecond - remainder
 	}
+	chunk := st.maxChunkSizeBytes
+	if chunk <= 0 {
+		chunk = currentMaxSendBufSize()
+	}
 	return sessionConfigOffer{
 		ProtocolVersion:        offeredProtoVersion,
-		ChunkSizeBytes:         currentMaxSendBufSize(),
+		ChunkSizeBytes:         chunk,
 		WindowSizeBytes:        int64(window),
 		MaxPollWorkers:         workers,
 		LongPollTimeout:        timeout,

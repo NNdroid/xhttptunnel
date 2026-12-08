@@ -40,8 +40,8 @@ func benchV6Stream(b *testing.B, alpn string, concurrency int, impairment time.D
 	server, err := NewServer(ServerConfig{
 		Listen: scheme, Path: "/v6streambench", PSK: secret,
 		CertFile: certFile, KeyFile: keyFile,
-		AllowedTargets: []string{"tcp://" + echoAddr}, MaxSessions: concurrency + 4,
-		MaxSessionsPerIP: concurrency + 4,
+		AllowedTargets: []string{"tcp://" + echoAddr}, MaxSessions: 16,
+		MaxSessionsPerIP: 16,
 	})
 	if err != nil {
 		b.Fatal(err)

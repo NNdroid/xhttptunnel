@@ -99,6 +99,35 @@ func TestNewServerSeparatesV6AndLegacyPollLimits(t *testing.T) {
 	}
 }
 
+func TestV6ClientChunkAndWindowRequestsAreCappedByServer(t *testing.T) {
+	client := offer(900, 16, 8, 5*time.Second, "poll")
+	client.ProtocolVersion = 6
+	client.EncryptRequestMetadata = true
+	server := offer(512, 8, 32, 5*time.Second, "stream", "poll")
+	server.ProtocolVersion = 6
+	server.EncryptRequestMetadata = true
+
+	got, err := negotiateV6SessionConfig(client, server)
+	if err != nil {
+		t.Fatalf("negotiateV6SessionConfig: %v", err)
+	}
+	if got.ChunkSizeBytes != 512*1000 || got.WindowSizeBytes != 8<<20 {
+		t.Fatalf("negotiated chunk/window = %d/%d, want %d/%d",
+			got.ChunkSizeBytes, got.WindowSizeBytes, 512*1000, 8<<20)
+	}
+
+	client.ChunkSizeBytes = 128 * 1000
+	client.WindowSizeBytes = 4 << 20
+	got, err = negotiateV6SessionConfig(client, server)
+	if err != nil {
+		t.Fatalf("negotiateV6SessionConfig with lower client requests: %v", err)
+	}
+	if got.ChunkSizeBytes != 128*1000 || got.WindowSizeBytes != 4<<20 {
+		t.Fatalf("negotiated lower client request = %d/%d, want %d/%d",
+			got.ChunkSizeBytes, got.WindowSizeBytes, 128*1000, 4<<20)
+	}
+}
+
 func TestV6PollConcurrencyIsClientRequestedAndServerCapped(t *testing.T) {
 	client := offer(256, 8, 24, 5*time.Second, "poll")
 	client.ProtocolVersion = 6
@@ -153,6 +182,26 @@ func TestDefaultServerStateV6PollCeiling(t *testing.T) {
 	defer st.stop()
 	if got := st.maxV6PollRequestsPerSession; got != maxPollWorkersLimit {
 		t.Fatalf("default server-state v6 Poll ceiling = %d, want %d", got, maxPollWorkersLimit)
+	}
+}
+
+func TestNewServerUsesExplicitChunkAndWindowCeilings(t *testing.T) {
+	var psk [pskSize]byte
+	for i := range psk {
+		psk[i] = byte(i + 1)
+	}
+	server, err := NewServer(ServerConfig{
+		Listen: "tcp://127.0.0.1:0", PSK: encodePSK(psk),
+		MaxChunkSizeKB: 512, MaxWindowSizeMB: 16,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer server.Close()
+	offer := server.state.serverSessionOffer()
+	if offer.ChunkSizeBytes != 512*1000 || offer.WindowSizeBytes != 16<<20 {
+		t.Fatalf("server ceilings = %d/%d, want %d/%d",
+			offer.ChunkSizeBytes, offer.WindowSizeBytes, 512*1000, 16<<20)
 	}
 }
 

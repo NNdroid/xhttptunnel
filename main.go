@@ -102,10 +102,12 @@ type FileConfig struct {
 	// (default) accepts all clients including header-less legacy ones.
 	MinProtoVersion int `json:"min_proto_version"`
 	MaxConns        int `json:"max_conns"` // Client max concurrent connections
-	// ChunkSizeKB caps the upstream payload carried by one poll request. The
-	// default (256) leaves headroom under the 1MB body limit that nginx and
-	// many CDN/WAF tiers enforce. Must be raised on BOTH ends together.
+	// ChunkSizeKB is the client's requested per-request payload size. On old
+	// server configs chunk_size_kb remains a compatibility alias for the cap.
 	ChunkSizeKB int `json:"chunk_size_kb"`
+	// MaxChunkSizeKB is the server's maximum accepted per-request payload.
+	// 0 uses the process default (256 KB); valid explicit values are 16-900.
+	MaxChunkSizeKB int `json:"max_chunk_size_kb"`
 	// MaxConcurrentPollRequests is the client's desired v6 Poll request
 	// concurrency (0 = default 8, explicit 1-32). The server may cap it.
 	// On old server configs this key remains a compatibility alias for the
@@ -127,9 +129,13 @@ type FileConfig struct {
 	// sent as they are), "off", or an ordered band list. Each side pads only
 	// what it sends, so the peer does not have to match; an invalid rule fails
 	// startup instead of silently falling back.
-	Padding        string `json:"padding"`
-	WindowSizeMB   int    `json:"window_size_mb"`
-	BufferBudgetMB int    `json:"buffer_budget_mb"`
+	Padding      string `json:"padding"`
+	// WindowSizeMB is the client's requested reliable send window. On old
+	// server configs window_size_mb remains a compatibility alias for the cap.
+	WindowSizeMB int `json:"window_size_mb"`
+	// MaxWindowSizeMB is the server's per-session window ceiling (0 = 8 MiB).
+	MaxWindowSizeMB int `json:"max_window_size_mb"`
+	BufferBudgetMB  int `json:"buffer_budget_mb"`
 	// LongPollTimeout is the server's empty-poll wait in seconds (0 = 5s default).
 	LongPollTimeout int `json:"long_poll_timeout"`
 	// IdleTimeout (client) drops a local connection after this many seconds
@@ -533,10 +539,28 @@ func loadConfigFile(path string) (*FileConfig, error) {
 	if err := tunnel.ValidateChunkSizeKB(cfg.ChunkSizeKB); err != nil {
 		return nil, err
 	}
+	if err := tunnel.ValidateChunkSizeKB(cfg.MaxChunkSizeKB); err != nil {
+		return nil, fmt.Errorf("max_chunk_size_kb: %w", err)
+	}
+	if cfg.Mode == "server" {
+		if cfg.MaxChunkSizeKB > 0 && cfg.ChunkSizeKB > 0 {
+			return nil, fmt.Errorf("set only max_chunk_size_kb; chunk_size_kb is a deprecated server alias")
+		}
+		if cfg.MaxWindowSizeMB > 0 && cfg.WindowSizeMB > 0 {
+			return nil, fmt.Errorf("set only max_window_size_mb; window_size_mb is a deprecated server alias")
+		}
+	}
 	if cfg.LongPollTimeout < 0 || cfg.LongPollTimeout > 60 {
 		return nil, fmt.Errorf("long_poll_timeout must be 0-60 seconds")
 	}
 	if err := tunnel.ValidatePadding(cfg.Padding); err != nil {
+		return nil, err
+	}
+	windowMB := cfg.WindowSizeMB
+	if cfg.Mode == "server" && cfg.MaxWindowSizeMB > 0 {
+		windowMB = cfg.MaxWindowSizeMB
+	}
+	if err := tunnel.ValidateBufferLimits(windowMB, cfg.BufferBudgetMB); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
@@ -741,6 +765,26 @@ func startClient(ctx context.Context, cfg *FileConfig) {
 
 // startServer builds a tunnel.Server from the resolved configuration and runs
 // the blocking accept/bridge loop. It exits the process on startup failure.
+func effectiveServerWindowMB(cfg *FileConfig) int {
+	if cfg == nil {
+		return 0
+	}
+	if cfg.MaxWindowSizeMB > 0 {
+		return cfg.MaxWindowSizeMB
+	}
+	return cfg.WindowSizeMB
+}
+
+func effectiveServerChunkKB(cfg *FileConfig) int {
+	if cfg == nil {
+		return 0
+	}
+	if cfg.MaxChunkSizeKB > 0 {
+		return cfg.MaxChunkSizeKB
+	}
+	return cfg.ChunkSizeKB
+}
+
 func startServer(ctx context.Context, cfg *FileConfig) {
 	s, err := tunnel.NewServer(tunnel.ServerConfig{
 		Listen:                    cfg.Listen,
@@ -753,7 +797,8 @@ func startServer(ctx context.Context, cfg *FileConfig) {
 		AllowedTargets:            cfg.AllowedTargets,
 		TrustProxyHeaders:         cfg.TrustProxyHeaders,
 		MaxSessions:               cfg.MaxSessions,
-		WindowSizeMB:              cfg.WindowSizeMB,
+		MaxWindowSizeMB:           effectiveServerWindowMB(cfg),
+		MaxChunkSizeKB:            effectiveServerChunkKB(cfg),
 		BufferBudgetMB:            cfg.BufferBudgetMB,
 		MaxSessionsPerIP:          cfg.MaxSessionsPerIP,
 		HealthPath:                cfg.HealthPath,
