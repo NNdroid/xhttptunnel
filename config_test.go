@@ -536,3 +536,20 @@ func TestStripAddrScheme(t *testing.T) {
 		}
 	}
 }
+
+
+func TestResolveConfigProtocolVersionFlag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client.json")
+	data := []byte(`{"mode":"client","psk":"` + strings.Repeat("ab", 32) + `"}`)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, gotPath := resolveConfig([]string{"-c", path, "-protocol-version", "6"})
+	if gotPath != path || cfg.ProtocolVersion != 6 {
+		t.Fatalf("resolveConfig path=%q protocol_version=%d, want path %q and v6", gotPath, cfg.ProtocolVersion, path)
+	}
+	legacy, _ := resolveConfig([]string{"-c", path, "-protocol-version", "0"})
+	if legacy.ProtocolVersion != 0 {
+		t.Fatalf("explicit legacy protocol_version=%d, want 0", legacy.ProtocolVersion)
+	}
+}
