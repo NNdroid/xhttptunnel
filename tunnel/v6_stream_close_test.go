@@ -32,10 +32,8 @@ func TestMeekVirtualConnRequestCloseUnblocksRead(t *testing.T) {
 	conn.requestClose()
 	select {
 	case err := <-readResult:
-		if err == nil || err == io.EOF {
-			if err != io.EOF {
-				t.Fatalf("Read error = %v, want EOF", err)
-			}
+		if err != io.EOF {
+			t.Fatalf("Read error = %v, want EOF", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("requestClose did not wake the blocked Read")
