@@ -110,38 +110,49 @@ func (st *serverState) attachOrCreateSessionWithConfig(xl *XHTTPListener, sessio
 		st.events.emit(TargetDenied{Target: target, Network: network, Remote: remoteAddr})
 		return nil, false, http.StatusForbidden
 	}
-	v6Reserved := 0
+	// A v6 Stream session reserves its slot during the Noise handshake. Its
+	// bridge entry in st.sessions is an implementation detail, not a second
+	// logical session. Use the same deduplicated count as handshake admission.
+	logicalSessions := st.countLogicalV6SessionsLocked("")
 	if forcedConfig != nil {
-		v6Reserved = 1 // this session already occupies one v6 registry slot
-	}
-	if len(st.sessions)+len(st.activeV6Sessions)-v6Reserved >= st.maxSessions {
+		// This v6 session is already included in the count; creating its bridge
+		// does not consume another slot.
+		if logicalSessions > st.maxSessions {
+			st.sessionsMu.Unlock()
+			lg.Warn("❌ [Server] refused connection: reached max concurrent sessions", zap.Int("limit", st.maxSessions), zap.String("remote", remoteAddr))
+			st.stats.sessionsReject.Add(1)
+			st.events.emit(SessionLimitRejected{SessionID: sessionID, Remote: remoteAddr})
+			return nil, false, http.StatusServiceUnavailable
+		}
+	} else if logicalSessions >= st.maxSessions {
 		st.sessionsMu.Unlock()
 		lg.Warn("❌ [Server] refused connection: reached max concurrent sessions", zap.Int("limit", st.maxSessions), zap.String("remote", remoteAddr))
 		st.stats.sessionsReject.Add(1)
 		st.events.emit(SessionLimitRejected{SessionID: sessionID, Remote: remoteAddr})
 		return nil, false, http.StatusServiceUnavailable
 	}
-	// Per-IP cap: a single PSK holder (or one compromised host) behind an
-	// otherwise-healthy client must not be able to occupy the whole registry
-	// and starve the rest. 0 disables. perIP is kept in sync with the registry
-	// (incremented on create, decremented by removeSessionLocked on every
-	// removal path: session close, kick, reaper, connCh-full rejection).
+	// MaxSessionsPerIP applies to logical sessions. The v6 session currently
+	// being bridged is already in the count, so only a legacy session needs a
+	// free additional slot here.
 	if st.maxPerIP > 0 {
 		ip := ipOnly(remoteAddr)
-		activeForIP := 0
-		if forcedConfig != nil && ip != "" {
-			for id, active := range st.activeV6Sessions {
-				if id != sessionID && ipOnly(active.remoteIP) == ip {
-					activeForIP++
+		if ip != "" {
+			perIPSessions := st.countLogicalV6SessionsLocked(ip)
+			if forcedConfig != nil {
+				if perIPSessions > st.maxPerIP {
+					st.sessionsMu.Unlock()
+					lg.Warn("❌ [Server] refused connection: reached per-IP session limit", zap.String("ip", ip), zap.Int("limit", st.maxPerIP))
+					st.stats.sessionsReject.Add(1)
+					st.events.emit(SessionLimitRejected{SessionID: sessionID, Remote: remoteAddr})
+					return nil, false, http.StatusServiceUnavailable
 				}
+			} else if perIPSessions >= st.maxPerIP {
+				st.sessionsMu.Unlock()
+				lg.Warn("❌ [Server] refused connection: reached per-IP session limit", zap.String("ip", ip), zap.Int("limit", st.maxPerIP))
+				st.stats.sessionsReject.Add(1)
+				st.events.emit(SessionLimitRejected{SessionID: sessionID, Remote: remoteAddr})
+				return nil, false, http.StatusServiceUnavailable
 			}
-		}
-		if ip != "" && st.perIP[ip]+activeForIP >= st.maxPerIP {
-			st.sessionsMu.Unlock()
-			lg.Warn("❌ [Server] refused connection: reached per-IP session limit", zap.String("ip", ip), zap.Int("limit", st.maxPerIP))
-			st.stats.sessionsReject.Add(1)
-			st.events.emit(SessionLimitRejected{SessionID: sessionID, Remote: remoteAddr})
-			return nil, false, http.StatusServiceUnavailable
 		}
 	}
 	config, hasConfig := st.pendingSessionConfigLocked(sessionID)
