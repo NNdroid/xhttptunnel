@@ -177,6 +177,9 @@ func TestGenConfigClientDefaults(t *testing.T) {
 	if cfg.ServerURL != "https://127.0.0.1:8443/stream" {
 		t.Errorf("server = %q", cfg.ServerURL)
 	}
+	if cfg.ProtocolVersion != 6 {
+		t.Errorf("default client protocol_version = %d, want v6", cfg.ProtocolVersion)
+	}
 	if cfg.ALPN != "auto" || cfg.StreamMode != "auto" || cfg.ChunkSizeKB != 256 {
 		t.Errorf("transport = alpn %q stream %q chunk %d", cfg.ALPN, cfg.StreamMode, cfg.ChunkSizeKB)
 	}
