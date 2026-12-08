@@ -760,6 +760,12 @@ func TestV6StreamHTTPUnexpectedDownlinkDisconnectAbortsPairAndRetiresSession(t *
 	if err := getResponse.Body.Close(); err != nil {
 		t.Fatalf("close downlink response body: %v", err)
 	}
+	// Force a downlink write immediately. Without this, the handler may not
+	// discover a peer close until its periodic keepalive deadline, making the
+	// cancellation assertion depend on the five-second idle interval.
+	if _, err := virtualConn.Write([]byte("disconnect probe")); err != nil {
+		t.Fatalf("queue downlink disconnect probe: %v", err)
+	}
 
 	select {
 	case result := <-postResult:
