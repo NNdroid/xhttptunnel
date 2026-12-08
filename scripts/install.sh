@@ -72,7 +72,8 @@ CFG_FINGERPRINT=""
 CFG_PSK=""
 CFG_PSK_GIVEN="false"              # --psk or XHTTPTUNNEL_PSK was supplied
 CFG_PSK_MODE="auto"                # auto | manual (open mode is not supported)
-CFG_PSK_SOURCE="default"           # auto | flag | env | manual | open
+CFG_PSK_SOURCE="default"           # auto | flag | env | manual
+CFG_PROTOCOL_VERSION=6              # client wire protocol: 6 = Noise/AEAD; 0 = legacy compatibility
 
 # Target policy
 CFG_ALLOW_PUBLIC_TARGETS="false"   # false = restrict to loopback only
@@ -630,6 +631,14 @@ validate_config() {
     *) die "--stream-mode must be auto|poll|stream, got '${CFG_STREAM_MODE}'" ;;
   esac
 
+  case "${CFG_PROTOCOL_VERSION}" in
+    0|6) ;;
+    *) die "--protocol-version must be 0 (legacy) or 6 (Noise/AEAD), got '${CFG_PROTOCOL_VERSION}'" ;;
+  esac
+  if [ "${CFG_MODE}" != "client" ] && [ "${CFG_PROTOCOL_VERSION}" != "6" ]; then
+    die "--protocol-version is a client-only option"
+  fi
+
   local spec name value
   for spec in \
     "max-sessions,${CFG_MAX_SESSIONS}" \
@@ -792,7 +801,7 @@ write_client_config() {
   "server": "$(json_escape "$(derive_server_url)")",
   "target": "$(json_escape "${CFG_CLIENT_TARGET}")",
   "psk": "$(json_escape "${CFG_PSK}")",
-  "protocol_version": 6,
+  "protocol_version": ${CFG_PROTOCOL_VERSION},
   "sni": "$(json_escape "${sni}")",
   "host": "$(json_escape "${sni}")",
   "alpn": "$(json_escape "${CFG_ALPN}")",
@@ -1039,6 +1048,7 @@ Environment:
   XHTTPTUNNEL_SELF_SIGN_CN            Common name for the self-signed certificate
   XHTTPTUNNEL_FALLBACK                Fallback URL for unauthorized requests
   XHTTPTUNNEL_PSK                     PSK token (skip the PSK prompt)
+  XHTTPTUNNEL_PROTOCOL_VERSION        Client wire protocol: 6 (Noise/AEAD) or 0 (legacy)
   XHTTPTUNNEL_ALLOW_PUBLIC_TARGETS    1/true = allow non-loopback targets
   XHTTPTUNNEL_ALLOWED_TARGETS         Exact allowed_targets list, comma separated
   GEN_URI_HOST / GEN_URI_PIN          Share-URI host override / fixed 6-digit PIN
@@ -1102,6 +1112,7 @@ Configuration flags (a value given here is used verbatim and never prompted):
   --idle-timeout <s>        Client idle timeout in seconds (default 900)
   --alpn <auto|h3|h2|h1>    Client transport selection (default auto)
   --stream-mode <mode>      Client downlink: auto|poll|stream (default auto)
+  --protocol-version <n>    Client wire protocol: 6 = Noise/AEAD (default), 0 = legacy
   --log-level <level>       debug|info|warn|error (default info)
   --dump                    Hex-dump tunnelled traffic (default off)
   --force                   Overwrite an existing configuration
@@ -1161,6 +1172,7 @@ parse_args() {
       --idle-timeout) [ "$#" -ge 2 ] || die "--idle-timeout needs a value"; CFG_IDLE_TIMEOUT="$2"; shift 2 ;;
       --alpn) [ "$#" -ge 2 ] || die "--alpn needs a value"; CFG_ALPN="$2"; shift 2 ;;
       --stream-mode) [ "$#" -ge 2 ] || die "--stream-mode needs a value"; CFG_STREAM_MODE="$2"; shift 2 ;;
+      --protocol-version) [ "$#" -ge 2 ] || die "--protocol-version needs a value"; CFG_PROTOCOL_VERSION="$2"; mark_flag protocol_version; shift 2 ;;
       --log-level) [ "$#" -ge 2 ] || die "--log-level needs a value"; CFG_LOG_LEVEL="$2"; shift 2 ;;
       --dump) if [ "$#" -ge 2 ] && bool_value "$2"; then CFG_DUMP="$(to_bool "$2")"; shift 2; else CFG_DUMP="true"; shift; fi ;;
       --no-dump) CFG_DUMP="false"; shift ;;
@@ -1213,6 +1225,10 @@ parse_args() {
   fi
   if [ -n "${XHTTPTUNNEL_FALLBACK:-}" ] && ! has_flag fallback; then
     CFG_FALLBACK="${XHTTPTUNNEL_FALLBACK}"
+  fi
+  if [ -n "${XHTTPTUNNEL_PROTOCOL_VERSION:-}" ] && ! has_flag protocol_version; then
+    CFG_PROTOCOL_VERSION="${XHTTPTUNNEL_PROTOCOL_VERSION}"
+    mark_flag protocol_version
   fi
   if [ -n "${XHTTPTUNNEL_PSK:-}" ] && [ "${CFG_PSK_GIVEN}" != "true" ]; then
     CFG_PSK="${XHTTPTUNNEL_PSK}"
