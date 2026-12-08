@@ -553,7 +553,6 @@ func TestResolveConfigProtocolVersionFlag(t *testing.T) {
 	}
 }
 
-
 func TestValidateProtocolVersionMode(t *testing.T) {
 	cases := []struct { name, mode string; explicit, wantErr bool }{
 		{name: "client override", mode: "client", explicit: true},
@@ -564,7 +563,9 @@ func TestValidateProtocolVersionMode(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validateProtocolVersionMode(tc.mode, tc.explicit)
-			if (err != nil) != tc.wantErr { t.Fatalf("validateProtocolVersionMode(%q, %t) error = %v, wantErr %t", tc.mode, tc.explicit, err, tc.wantErr) }
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validateProtocolVersionMode(%q, %t) error = %v, wantErr %t", tc.mode, tc.explicit, err, tc.wantErr)
+			}
 		})
 	}
 }
