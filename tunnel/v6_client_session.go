@@ -46,7 +46,7 @@ type V6SessionInfo struct {
 type V6Session struct {
 	mu           sync.Mutex
 	recordLayer  *v6RecordLayer
-	routeKey    v6RouteKey
+	routeKey     v6RouteKey
 	sessionID    [16]byte
 	info         V6SessionInfo
 	httpClient   *http.Client
