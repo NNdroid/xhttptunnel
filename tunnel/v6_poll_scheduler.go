@@ -78,11 +78,12 @@ type v6ConcurrentPollDownlinkResult struct {
 }
 
 type v6PollSchedulerTimingObserver interface {
+	pollSchedulerTimingEnabled() bool
 	observePollScheduler(stage string, elapsed time.Duration)
 }
 
 func observeV6PollScheduler(session v6PollSession, stage string, started time.Time) {
-	if observer, ok := session.(v6PollSchedulerTimingObserver); ok {
+	if observer, ok := session.(v6PollSchedulerTimingObserver); ok && observer.pollSchedulerTimingEnabled() {
 		observer.observePollScheduler(stage, time.Since(started))
 	}
 }
@@ -339,7 +340,7 @@ func runV6ConcurrentPollPump(
 				now := time.Now()
 				for end, dispatchedAt := range ackStarted {
 					if end <= acked {
-						if observer, ok := session.(v6PollSchedulerTimingObserver); ok {
+						if observer, ok := session.(v6PollSchedulerTimingObserver); ok && observer.pollSchedulerTimingEnabled() {
 							observer.observePollScheduler("dispatch_to_ack", now.Sub(dispatchedAt))
 						}
 						delete(ackStarted, end)
