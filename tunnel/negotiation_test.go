@@ -148,6 +148,14 @@ func TestNewServerV6PollCeilingDefaultsIndependentlyOfLegacyLimit(t *testing.T) 
 	}
 }
 
+func TestDefaultServerStateV6PollCeiling(t *testing.T) {
+	st := newServerState(8)
+	defer st.stop()
+	if got := st.maxV6PollRequestsPerSession; got != maxPollWorkersLimit {
+		t.Fatalf("default server-state v6 Poll ceiling = %d, want %d", got, maxPollWorkersLimit)
+	}
+}
+
 func TestNewServerUsesExplicitV6PollCeiling(t *testing.T) {
 	var psk [pskSize]byte
 	for i := range psk {

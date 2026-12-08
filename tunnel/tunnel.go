@@ -473,7 +473,7 @@ func newServerState(maxSessions int) *serverState {
 		perIP:                       make(map[string]int),
 		maxSessions:                 maxSessions,
 		maxUploadsPerSession:        maxPumpWorkers,
-		maxV6PollRequestsPerSession: maxPumpWorkers,
+		maxV6PollRequestsPerSession: maxPollWorkersLimit,
 		nonces:                      newNonceWindow(),
 		brutalRates:                 make(map[uint64]uint64),
 		brutalConns:                 make(map[uint64]net.Conn),
