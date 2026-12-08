@@ -15,7 +15,8 @@ func testV6ClientOffer() sessionConfigOffer {
 		MaxPollWorkers:  8,
 		LongPollTimeout: 15 * time.Second,
 		Modes:           []string{"stream", "poll"},
-		PadBody:         true,
+		PadBody:                true,
+		EncryptRequestMetadata: true,
 	}
 }
 
