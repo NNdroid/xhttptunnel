@@ -636,7 +636,7 @@ validate_config() {
     0|6) ;;
     *) die "--protocol-version must be 0 (legacy) or 6 (Noise/AEAD), got '${CFG_PROTOCOL_VERSION}'" ;;
   esac
-  if [ "${CFG_MODE}" != "client" ] && [ "${CFG_PROTOCOL_VERSION}" != "6" ]; then
+  if [ "${CFG_MODE}" != "client" ] && has_flag protocol_version; then
     die "--protocol-version is a client-only option"
   fi
 
