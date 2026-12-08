@@ -14,6 +14,7 @@ import (
 func TestV6StreamHTTPRequestCancellationWhileWaitingForPairRetiresSession(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	sessionID := [16]byte{0x81, 0x82, 0x83}
+	psk := [pskSize]byte{0xA8, 0xA9}
 	streamID := testV6StreamID(0x84)
 	id := hex.EncodeToString(sessionID[:])
 	state := newServerState(8)
@@ -47,7 +48,7 @@ func TestV6StreamHTTPRequestCancellationWhileWaitingForPairRetiresSession(t *tes
 	requestCtx, cancelRequest := context.WithCancel(context.Background())
 	request := httptest.NewRequest(
 		http.MethodPost,
-		"/tunnel/.well-known/v6/stream?"+saltParam+"="+id,
+		"/tunnel/.well-known/v6/stream?"+v6TestRouteQuery(t, psk, http.MethodPost, v6StreamEndpointPath("/tunnel"), sessionID),
 		bytes.NewReader(nil),
 	).WithContext(requestCtx)
 	request.Header.Set("Content-Type", "application/octet-stream")
@@ -55,7 +56,7 @@ func TestV6StreamHTTPRequestCancellationWhileWaitingForPairRetiresSession(t *tes
 	response := httptest.NewRecorder()
 	handlerDone := make(chan struct{})
 	go func() {
-		state.handleV6StreamHTTP(response, request, v6StreamEndpointPath("/tunnel"), listener)
+		state.handleV6StreamHTTP(response, request, v6StreamEndpointPath("/tunnel"), encodePSK(psk), listener)
 		close(handlerDone)
 	}()
 
@@ -104,6 +105,7 @@ func TestV6StreamHTTPRequestCancellationWhileWaitingForPairRetiresSession(t *tes
 func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	sessionID := [16]byte{0x71, 0x72, 0x73}
+	psk := [pskSize]byte{0xB8, 0xB9}
 	streamID := testV6StreamID(0x74)
 	id := hex.EncodeToString(sessionID[:])
 	state := newServerState(8)
@@ -133,7 +135,7 @@ func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	endpoint := v6StreamEndpointPath("/tunnel")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		state.handleV6StreamHTTP(w, r, endpoint, listener)
+		state.handleV6StreamHTTP(w, r, endpoint, encodePSK(psk), listener)
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
@@ -176,7 +178,7 @@ func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	}
 	coordinator := active.streamCoordinator()
 	pipeReader, pipeWriter := io.Pipe()
-	postRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+endpoint+"?"+saltParam+"="+id, pipeReader)
+	postRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+endpoint+"?"+v6TestRouteQuery(t, psk, http.MethodPost, endpoint, sessionID), pipeReader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +219,7 @@ func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 		}
 	}
 
-	getRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+endpoint+"?"+saltParam+"="+id, nil)
+	getRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+endpoint+"?"+v6TestRouteQuery(t, psk, http.MethodGet, endpoint, sessionID), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
