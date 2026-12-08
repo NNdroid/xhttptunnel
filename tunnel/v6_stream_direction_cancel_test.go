@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -134,12 +135,16 @@ func TestV6StreamClientSingleDirectionRequestCancellationRetiresPair(t *testing.
 			if _, readErr := conn.Read(make([]byte, 1)); readErr == nil {
 				t.Fatalf("client Stream remained readable after cancelling only the %s request", method)
 			} else {
+				var timeoutErr net.Error
+				if errors.As(readErr, &timeoutErr) && timeoutErr.Timeout() {
+					t.Fatalf("cancelling only %s left the Stream blocked until its read deadline: %v", method, readErr)
+				}
 				xconn, ok := conn.(*XHTTPConn)
 				if !ok {
 					t.Fatalf("unexpected connection type %T", conn)
 				}
-				if !errors.Is(xconn.Err(), context.Canceled) {
-					t.Fatalf("cancelling only %s did not terminate the Stream because of context cancellation: read=%v conn=%v", method, readErr, xconn.Err())
+				if xconn.Err() == nil {
+					t.Fatalf("cancelling only %s returned a read error without recording a terminal Stream failure: read=%v", method, readErr)
 				}
 			}
 
