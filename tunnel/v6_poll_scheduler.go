@@ -57,8 +57,9 @@ func pollConcurrencyLimit(n int) int {
 }
 
 // v6PollConcurrencyController adapts the active Poll request count between
-// up to two and the authenticated negotiated ceiling. Successful low-latency
-// requests add one slot; a request failure or an RTT spike halves the active
+// one and the authenticated negotiated ceiling. It starts at the client's
+// requested/server-negotiated ceiling; successful low-latency responses
+// recover slots additively after a failure or RTT spike halves the active
 // limit. A 20ms floor avoids treating small scheduling jitter as congestion.
 type v6PollConcurrencyController struct {
 	current int
@@ -73,11 +74,7 @@ func newV6PollConcurrencyController(ceiling int) *v6PollConcurrencyController {
 	if ceiling > maxPollWorkersLimit {
 		ceiling = maxPollWorkersLimit
 	}
-	initial := 2
-	if ceiling < initial {
-		initial = ceiling
-	}
-	return &v6PollConcurrencyController{current: initial, ceiling: ceiling}
+	return &v6PollConcurrencyController{current: ceiling, ceiling: ceiling}
 }
 
 func (c *v6PollConcurrencyController) observeSuccess(rtt time.Duration) {

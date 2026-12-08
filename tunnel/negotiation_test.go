@@ -168,21 +168,21 @@ func TestNewServerUsesExplicitV6PollCeiling(t *testing.T) {
 
 func TestV6PollConcurrencyControllerAIMDAndRTT(t *testing.T) {
 	controller := newV6PollConcurrencyController(8)
-	if controller.current != 2 {
-		t.Fatalf("initial concurrency = %d, want 2", controller.current)
+	if controller.current != 8 {
+		t.Fatalf("initial concurrency = %d, want negotiated ceiling 8", controller.current)
 	}
 	controller.observeSuccess(20 * time.Millisecond)
 	controller.observeSuccess(20 * time.Millisecond)
-	if controller.current != 4 {
-		t.Fatalf("additive increase = %d, want 4", controller.current)
+	if controller.current != 8 {
+		t.Fatalf("successful requests exceeded/changed the ceiling: got %d", controller.current)
 	}
 	controller.observeSuccess(100 * time.Millisecond)
-	if controller.current != 2 {
-		t.Fatalf("RTT spike did not halve concurrency: got %d, want 2", controller.current)
+	if controller.current != 4 {
+		t.Fatalf("RTT spike did not halve concurrency: got %d, want 4", controller.current)
 	}
 	controller.observeFailure()
-	if controller.current != 1 {
-		t.Fatalf("failure did not halve concurrency to 1: got %d", controller.current)
+	if controller.current != 2 {
+		t.Fatalf("failure did not halve concurrency to 2: got %d", controller.current)
 	}
 	for i := 0; i < 20; i++ {
 		controller.observeSuccess(20 * time.Millisecond)

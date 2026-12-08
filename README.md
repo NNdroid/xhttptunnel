@@ -403,9 +403,9 @@ allow a larger unacknowledged byte window.
 
 The client exposes `MaxConcurrentPollRequests` on `ClientConfig` and
 `DialConfig`. It is the requested ceiling (0 = default 8), not a promise that
-all slots are always active. The client starts with up to two active requests,
-increases by one after successful low-latency responses, and halves the active
-limit on request failures or a significant RTT spike (AIMD). It never exceeds
+all slots are always active. The client starts at the negotiated ceiling,
+recovers by one slot after successful low-latency responses, and halves the
+active limit on request failures or a significant RTT spike (AIMD). It never exceeds
 the authenticated negotiated limit.
 
 The server exposes `MaxPollRequestsPerSession` on `ServerConfig`. This is a
