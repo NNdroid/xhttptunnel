@@ -105,8 +105,8 @@ func TestV6HandshakeHTTPRejectsWrongPSKAndDuplicateSessionID(t *testing.T) {
 	request, _ := makeV6HandshakeRequest(t, clientPSK, basePath, sessionID, "example.com:443", "tcp")
 	first := httptest.NewRecorder()
 	st.handleV6HandshakeHTTP(first, request, endpoint, encodePSK(serverPSK))
-	if first.Code != http.StatusUnauthorized {
-		t.Fatalf("wrong PSK status = %d, want 401", first.Code)
+	if first.Code != http.StatusBadRequest {
+		t.Fatalf("wrong route-capsule PSK status = %d, want 400", first.Code)
 	}
 
 	request, _ = makeV6HandshakeRequest(t, clientPSK, basePath, sessionID, "example.com:443", "tcp")
