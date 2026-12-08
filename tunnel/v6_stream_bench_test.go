@@ -98,6 +98,18 @@ func benchV6Stream(b *testing.B, alpn string, concurrency int, impairment time.D
 		}
 	}()
 
+	server.state.sessionsMu.RLock()
+	activeStreams := 0
+	for _, active := range server.state.activeV6Sessions {
+		if active.config.Mode == "stream" {
+			activeStreams++
+		}
+	}
+	server.state.sessionsMu.RUnlock()
+	if activeStreams != concurrency {
+		b.Fatalf("active v6 Stream sessions = %d, want %d", activeStreams, concurrency)
+	}
+
 	payload := bytes.Repeat([]byte("v6-stream-throughput-"), 4096)
 	b.SetBytes(int64(len(payload)))
 	b.ReportAllocs()
