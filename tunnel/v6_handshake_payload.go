@@ -147,7 +147,10 @@ func appendV6SessionOffer(dst []byte, offer sessionConfigOffer) ([]byte, error) 
 	}
 	var flags uint16
 	if offer.PadBody {
-		flags = 1
+		flags |= 1
+	}
+	if offer.EncryptRequestMetadata {
+		flags |= 2
 	}
 	var flagBytes [2]byte
 	binary.BigEndian.PutUint16(flagBytes[:], flags)
