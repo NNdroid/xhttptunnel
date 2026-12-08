@@ -370,11 +370,11 @@ func TestDialXHTTPProtocolV6EndToEndTCP(t *testing.T) {
 		case handshakePath:
 			state.handleV6HandshakeHTTP(w, r, handshakePath, encodePSK(psk))
 		case confirmPath:
-			state.handleV6ConfirmHTTP(w, r, confirmPath)
+			state.handleV6ConfirmHTTP(w, r, confirmPath, encodePSK(psk))
 		case pollPath:
-			state.handleV6PollHTTP(w, r, pollPath, listener)
+			state.handleV6PollHTTP(w, r, pollPath, encodePSK(psk), listener)
 		case closePath:
-			state.handleV6CloseHTTP(w, r, closePath)
+			state.handleV6CloseHTTP(w, r, closePath, encodePSK(psk))
 		default:
 			http.NotFound(w, r)
 		}
@@ -520,11 +520,11 @@ func TestDialXHTTPProtocolV6EndToEndUDP(t *testing.T) {
 		case handshakePath:
 			state.handleV6HandshakeHTTP(w, r, handshakePath, encodePSK(psk))
 		case confirmPath:
-			state.handleV6ConfirmHTTP(w, r, confirmPath)
+			state.handleV6ConfirmHTTP(w, r, confirmPath, encodePSK(psk))
 		case pollPath:
-			state.handleV6PollHTTP(w, r, pollPath, listener)
+			state.handleV6PollHTTP(w, r, pollPath, encodePSK(psk), listener)
 		case closePath:
-			state.handleV6CloseHTTP(w, r, closePath)
+			state.handleV6CloseHTTP(w, r, closePath, encodePSK(psk))
 		default:
 			http.NotFound(w, r)
 		}
