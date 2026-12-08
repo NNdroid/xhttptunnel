@@ -56,8 +56,9 @@ curl -fsSL https://raw.githubusercontent.com/NNdroid/xhttptunnel/main/scripts/in
   it once; a client must be provisioned with the server's PSK; it never invents one,
   because a freshly generated secret could never authenticate. Generated client
   configs default to protocol v6 (Noise/AEAD); `-protocol-version 0` remains an
-  explicit legacy compatibility option during migration. `--psk ""` writes an empty
-  value the binary refuses to start with — there is no open mode. Published
+  explicit legacy compatibility option during migration. `--psk ""` is rejected by the installer before a config is written — there
+  is no open mode. Client installs require the server existing PSK and write
+  `protocol_version: 6`; server installs generate a 256-bit key by default. Published
   placeholder tokens are rejected.
 - **Target policy**: `--no-public-targets` (the default) writes an
   `allowed_targets` allowlist of `127.0.0.1:` and `localhost:`, so a leaked PSK
