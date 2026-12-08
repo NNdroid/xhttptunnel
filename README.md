@@ -332,7 +332,7 @@ journalctl -u xhttptunnel -f   # View live logs
 | `target` | `string` | server `"tcp://127.0.0.1:22"`, client `"127.0.0.1:22"` | Target service address. Server: the scheme is required — it is the dial address and it selects the protocol (`tcp://127.0.0.1:22`, `udp://127.0.0.1:51820`). Client: bare `host:port`, no scheme — it goes to the server verbatim as `X-Route` while the protocol travels separately in `X-Net`, and any scheme you add is stripped before the dial rather than honoured. |
 | `default_target` / `forward` | `string` | — | Aliases for `target` (server / client respectively); cross-filled when `target` is set. |
 | `path` | `string` | `"/stream"` | Custom Split-HTTP proxy path. |
-| `psk` | `string` | none | Pre-shared key / token (aliases `token`/`auth_token`). CLI subcommands require an explicit non-placeholder value; an empty value is refused at startup — there is no open mode. |
+| `psk` | `string` | none | Required pre-shared key or keyring (aliases `token`/`auth_token`). v6 requires 1–8 unique 32-byte random keys encoded as canonical 64-character hex or unpadded Base64URL, comma-separated without whitespace. Keep old keys until all sessions created with them drain; removing one immediately invalidates its route capsules. Legacy token parsing remains during migration. Empty is refused; there is no open mode. |
 | `cert` / `key` | `string` | `""` | TLS certificate / private key files. Both empty = cleartext origin (behind a TLS-terminating CDN). |
 | `selfsign` | `bool` | `false` | Auto-generate a self-signed TLS certificate if `cert`/`key` are omitted. The sample server config enables it. |
 | `selfsign_cn` | `string` | `"www.bing.com"` | Common Name (SNI) for generated certificate. |
@@ -341,6 +341,7 @@ journalctl -u xhttptunnel -f   # View live logs
 | `host` | `string` | server host | HTTP `Host` header disguise (client). |
 | `alpn` | `string` | `"auto"` | Transport selection: `h3`, `h2`, `h1`, or `auto` (probe HTTP/3, fall back). |
 | `stream_mode` | `string` | `"auto"` | Client downlink transport: `auto` (negotiate), `poll` (legacy long-poll), or `stream` (force streaming downlink). |
+| `protocol_version` | `int` | `0` | Client wire protocol: `0` keeps the legacy path; `6` selects the Noise/AEAD protocol and requires a canonical 32-byte PSK. The server exposes v6 endpoints automatically. |
 | `window_size_mb` | `int` | `0` | Reliable send window per session in MiB: `0` preserves 8 MiB; explicit sizes are 1–64. Available on client and server; the peers do not need matching windows. |
 | `buffer_budget_mb` | `int` | `0` | Server admission budget in MiB for active tunnel buffers. `0` preserves the existing session-count limit. A nonzero value reserves each send window, conservative receive capacity and frame scratch before admitting a session; insufficient capacity returns HTTP 503. Excludes HTTP/TLS/QUIC buffers, stacks and total process RSS. |
 | `fingerprint` | `string` | `""` | SHA-256 certificate pin, required for self-signed TLS. Empty uses the system CA roots plus SNI hostname verification, which is appropriate for ordinary CDN HTTPS. `gen-uri` reads this field when building a share URI, or derives it from `cert` when the field is empty. |

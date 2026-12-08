@@ -1551,8 +1551,10 @@ type ServerConfig struct {
 	// <token>" or "X-Auth-Token"; that path is still accepted so a fleet can
 	// be upgraded in place (servers first, clients after), and it is closed to
 	// any client that advertises protocol version 2. Comma-separated values
-	// accept multiple keys. Required: NewServer rejects an empty value —
-	// there is no open/unauthenticated mode to fall back to.
+	// accept multiple keys. The v6 route-capsule path additionally requires
+	// one to eight unique canonical 32-byte keys with no whitespace; legacy
+	// authentication retains its historical token parsing during migration.
+	// Required: NewServer rejects an empty value — there is no open mode.
 	PSK string
 	// CertFile/KeyFile enable TLS when both are set. Leave both empty for a
 	// cleartext origin (typically behind a TLS-terminating CDN).
