@@ -57,9 +57,9 @@ type genSpec struct {
 	Key        string
 	Fallback   string
 
-	SNI         string
-	Host        string
-	ALPN        string
+	SNI             string
+	Host            string
+	ALPN            string
 	StreamMode      string
 	ProtocolVersion int
 	Fingerprint     string

@@ -77,8 +77,8 @@ type FileConfig struct {
 	Target        string `json:"target"`         // Forwarding target (server default or client target)
 	DefaultTarget string `json:"default_target"` // Server default target (alias)
 	Forward       string `json:"forward"`        // Client forward target (alias)
-	PSK           string `json:"psk"`            // Pre-shared key / token
-	ProtocolVersion int `json:"protocol_version"` // Client wire protocol: 0 = legacy, 6 = Noise/AEAD
+	PSK             string `json:"psk"`              // Pre-shared key / token
+	ProtocolVersion int    `json:"protocol_version"` // Client wire protocol: 0 = legacy, 6 = Noise/AEAD
 	Cert          string `json:"cert"`           // TLS certificate file
 	Key           string `json:"key"`            // TLS private key file
 	SelfSign      bool   `json:"selfsign"`       // Auto self-signed cert
