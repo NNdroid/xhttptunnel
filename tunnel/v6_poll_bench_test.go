@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -92,6 +93,18 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		_ = session.CloseLocal()
 		b.Fatalf("negotiated Poll concurrency = %d, want %d", got, concurrency)
 	}
+	var pollInFlight, pollPeak atomic.Int32
+	session.pollObserver = func(delta int32) {
+		current := pollInFlight.Add(delta)
+		if delta < 0 {
+			return
+		}
+		for peak := pollPeak.Load(); current > peak; peak = pollPeak.Load() {
+			if pollPeak.CompareAndSwap(peak, current) {
+				break
+			}
+		}
+	}
 	conn := newV6PollXHTTPConn(ctx, session, stringAddr("v6-poll-bench-local"), stringAddr(server.Addr().String()), client.lg())
 	defer conn.Close()
 
@@ -125,7 +138,7 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	}
 	b.StopTimer()
 
-	peak := session.maxPollInFlight.Load()
+	peak := pollPeak.Load()
 	if peak < int32(concurrency) {
 		b.Fatalf("observed peak client-side in-flight Poll requests = %d, want at least %d", peak, concurrency)
 	}
