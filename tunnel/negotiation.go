@@ -292,7 +292,8 @@ func configAsOffer(c negotiatedSessionConfig) sessionConfigOffer {
 		MaxPollWorkers:  c.MaxPollWorkers,
 		LongPollTimeout: c.LongPollTimeout,
 		Modes:           []string{c.Mode},
-		PadBody:         c.PadBody,
+		PadBody:                c.PadBody,
+		EncryptRequestMetadata: c.EncryptRequestMetadata,
 	}
 }
 
