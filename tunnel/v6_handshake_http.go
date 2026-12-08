@@ -244,6 +244,42 @@ func (st *serverState) expirePendingV6SessionsLocked(now time.Time) {
 	}
 }
 
+// countLogicalV6SessionsLocked counts each legacy session, confirmed v6
+// session, and pending v6 reservation exactly once. A confirmed v6 session
+// may also have a bridge entry in st.sessions; that is not a second session.
+// The caller must hold st.sessionsMu.
+func (st *serverState) countLogicalV6SessionsLocked(remoteIP string) int {
+	count := 0
+	for _, session := range st.sessions {
+		if session == nil {
+			continue
+		}
+		if remoteIP != "" && (session.remote == nil ||
+			ipOnly(session.remote.String()) != remoteIP) {
+			continue
+		}
+		count++
+	}
+	for id, active := range st.activeV6Sessions {
+		if active == nil {
+			continue
+		}
+		if _, hasBridge := st.sessions[id]; hasBridge {
+			continue
+		}
+		if remoteIP != "" && active.remoteIP != remoteIP {
+			continue
+		}
+		count++
+	}
+	for _, pending := range st.pendingV6Sessions {
+		if remoteIP == "" || pending.remoteIP == remoteIP {
+			count++
+		}
+	}
+	return count
+}
+
 func (st *serverState) rememberPendingV6Session(sessionID string, pending pendingV6Session) bool {
 	st.sessionsMu.Lock()
 	defer st.sessionsMu.Unlock()
@@ -255,52 +291,30 @@ func (st *serverState) rememberPendingV6Session(sessionID string, pending pendin
 	if _, exists := st.pendingV6Sessions[sessionID]; exists {
 		return false
 	}
-	// Pending handshakes reserve a real session slot. Count legacy and
-	// confirmed v6 sessions together with pending v6 reservations so the
-	// handshake path cannot exceed the same MaxSessions policy as the data path.
+	// Pending handshakes reserve a real session slot. Registry bridge entries
+	// for confirmed v6 sessions are deduplicated by countLogicalV6SessionsLocked.
 	limit := st.maxSessions
 	if limit < 1 {
 		limit = 1
 	}
-	if len(st.sessions)+len(st.activeV6Sessions)+len(st.pendingV6Sessions) >= limit {
+	if st.countLogicalV6SessionsLocked("") >= limit {
 		return false
 	}
 	if pending.remoteIP != "" {
-		// Count logical sessions, not registry entries: an active v6 session
-		// may also own a meekVirtualConn in st.sessions. That bridge is the
-		// same session and must not consume a second per-IP slot.
-		legacyCount := 0
-		for id, session := range st.sessions {
-			if session == nil || session.remote == nil ||
-				ipOnly(session.remote.String()) != pending.remoteIP {
-				continue
-			}
-			if _, isV6 := st.activeV6Sessions[id]; isV6 {
-				continue
-			}
-			legacyCount++
+		// MaxSessionsPerIP is an operator policy for all logical sessions.
+		// A zero value disables that policy, as documented by ServerConfig.
+		if st.maxPerIP > 0 && st.countLogicalV6SessionsLocked(pending.remoteIP) >= st.maxPerIP {
+			return false
 		}
-		activeV6Count := 0
-		for _, existing := range st.activeV6Sessions {
-			if existing.remoteIP == pending.remoteIP {
-				activeV6Count++
-			}
-		}
+		// Independently bound unauthenticated-in-progress Noise handshakes.
+		// This cap applies only to pending reservations; confirmed sessions
+		// are governed by MaxSessionsPerIP and the global MaxSessions limit.
 		pendingCount := 0
 		for _, existing := range st.pendingV6Sessions {
 			if existing.remoteIP == pending.remoteIP {
 				pendingCount++
 			}
 		}
-
-		// MaxSessionsPerIP is an operator policy for all logical sessions.
-		// A zero value disables that policy, as documented by ServerConfig.
-		if st.maxPerIP > 0 && legacyCount+activeV6Count+pendingCount >= st.maxPerIP {
-			return false
-		}
-		// Independently bound unauthenticated-in-progress Noise handshakes.
-		// This cap applies only to pending reservations; confirmed sessions
-		// are governed by MaxSessionsPerIP and the global MaxSessions limit.
 		if pendingCount >= v6HandshakePendingPerIPCap {
 			return false
 		}
