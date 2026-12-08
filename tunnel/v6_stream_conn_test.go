@@ -46,12 +46,12 @@ func TestV6StreamClientAdapterBridgesOneAuthenticatedGetPostPair(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	offer := sessionConfigOffer{
-		ProtocolVersion: 6,
-		ChunkSizeBytes:  64 * 1024,
-		WindowSizeBytes: 8 << 20,
-		MaxPollWorkers:  2,
-		LongPollTimeout: 5 * time.Second,
-		Modes:           []string{"stream"},
+		ProtocolVersion:        6,
+		ChunkSizeBytes:         64 * 1024,
+		WindowSizeBytes:        8 << 20,
+		MaxPollWorkers:         2,
+		LongPollTimeout:        5 * time.Second,
+		Modes:                  []string{"stream"},
 		PadBody:                true,
 		EncryptRequestMetadata: true,
 	}
