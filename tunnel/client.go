@@ -2702,13 +2702,18 @@ func (c *Client) DialV6Context(ctx context.Context, network, addr string) (net.C
 	}
 	local := stringAddr("tunnel-local")
 	remote := stringAddr(c.serverURL.Host)
+	if session.Info().Mode == "stream" {
+		conn, err := newV6StreamXHTTPConn(ctx, session, local, remote, c.lg())
+		if err != nil {
+			// The Stream constructor normally closes the session itself. Keep
+			// this idempotent fallback for failures that happen before setup.
+			session.CloseLocal()
+			return nil, err
+		}
+		return conn, nil
+	}
 	return newV6PollXHTTPConn(ctx, session, local, remote, c.lg()), nil
-}
-
-// DialV6UDP opens a v6-only UDP tunnel. The returned conn carries the same
-// length-prefixed datagram contract as DialUDP; use WriteUDPFrame and
-// ReadUDPFrameInto rather than treating it as a datagram socket.
-func (c *Client) DialV6UDP(ctx context.Context, addr string) (net.Conn, error) {
+}string) (net.Conn, error) {
 	return c.DialV6Context(ctx, "udp", addr)
 }
 
