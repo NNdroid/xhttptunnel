@@ -106,7 +106,7 @@ func TestV6RouteCapsuleRejectsMalformedAndTamperedValues(t *testing.T) {
 		"wrong version":  base64.RawURLEncoding.EncodeToString(wrongVersion),
 		"trailing byte":  base64.RawURLEncoding.EncodeToString(trailing),
 		"truncated":      base64.RawURLEncoding.EncodeToString(wire[:len(wire)-1]),
-		"padding":        capsule + "="
+		"padding":        capsule + "=",
 		"invalid base64": "not a capsule!",
 	} {
 		t.Run(name, func(t *testing.T) {
