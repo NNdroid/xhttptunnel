@@ -303,10 +303,10 @@ func scrubTunnelRequest(req *http.Request, psk string) {
 			req.Header.Del(h)
 		}
 	}
-	// The session salt (?s=) goes too. It is not a secret — the session id is
-	// public by design — but it is a per-session correlation token, and the
-	// disguise site has no business seeing it on a request that missed the
-	// tunnel.
+	// The legacy session salt (?s=) goes too. On v6, s is an opaque,
+	// per-request AEAD route capsule rather than a plaintext session ID; on
+	// either protocol path it is a routing/correlation token that the disguise
+	// site has no business seeing on a request that missed the tunnel.
 	if req.URL.Query().Get(saltParam) != "" {
 		q := req.URL.Query()
 		q.Del(saltParam)
