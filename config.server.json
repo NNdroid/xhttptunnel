@@ -20,13 +20,13 @@
     "min_proto_version": "Reject (HTTP 426) clients advertising an X-Ver below this. 0 (default) accepts all clients, including legacy header-less ones. Set 2 to force the signed-nonce scheme: a client advertising v2 is admitted only by signature, which closes the bare-token fallback.",
     "window_size_mb": "Reliable send window per session in MiB (0 = 8; explicit 1-64). Also sets this endpoint's in-order and out-of-order receive budgets to max(4 MiB, window/2). Matching the peer is not required for correctness, but similar values avoid asymmetric BDP limits.",
     "chunk_size_kb": "Caps the upstream payload carried by one poll request (clamped 16-900, default 256). Must be raised on BOTH ends together.",
-    "max_poll_workers": "Legacy Poll handler concurrency limit per session (2-32). v6 uses max_concurrent_poll_requests; when that key is zero, v6 inherits this value.",
+    "max_poll_workers": "Legacy Poll handler concurrency limit per session (2-32). It applies only to the legacy Poll transport; v6 uses max_poll_requests_per_session.",
     "padding": "Frame padding rule for outgoing traffic. \"400-600\" (default) pads anything shorter than 400 bytes up into 400..600 and sends longer payloads bare, so a keystroke and a 500-byte record leave the same size on the wire; the two ranges meet exactly at 400, which is what makes them indistinguishable. \"MIN-MAX\" uses MIN as the threshold; \"BELOW:MIN-MAX\" sets it explicitly, and a comma-separated list defines ordered bands so control frames can share the distribution (for example \"1:120-200,400:400-600\"). \"off\" disables padding. Each side pads only what it sends and the receiver strips whatever arrives, so the two ends need not match: a mismatch changes the traffic shape, never the bytes delivered. An invalid rule fails startup.",
     "trust_proxy_headers": "Honour CF-Connecting-IP / X-Forwarded-For / X-Real-IP for client-address logging. Those headers are spoofable; enable only behind a trusted proxy that strips them.",
     "brutal": "TCP Brutal (Linux kernel module only; inert on other platforms). Caps the send rate of this server's TCP tunnel sockets in bytes/s. The HTTP/3 socket is never affected. Nested object: enabled (default false; off means setsockopt is never called), rate (bytes/s; 0 is illegal unless bw_exchange supplies one), cwnd_gain (tenths, so 20 = 2.0x; 0 = default 20, max 100), group_id (0 = per-connection only), group_from_remote (derive the group from the peer's address instead of group_id; a static group_id on a server pools every client into one aggregate ceiling), bw_exchange (accept the _BrutalBwExchange protocol), bw_advertise (bytes/s this server can ingest; the peer applies it as its own send rate), bw_interval (seconds between exchange attempts, default 60). Exchange requests are authenticated but do not count against max_sessions. A socket failure never breaks a tunnel: the connection continues uncapped and the failure is logged once.",
     "dump": "Dump raw packet hex data in logs for low-level debugging",
     "log_level": "Logging verbosity: debug, info, warn, error",
-    "max_concurrent_poll_requests": "Maximum concurrent v6 Poll HTTP requests per session (0 = default 8, 1 = serial, 1-32). Buffer-driven scheduling fills free slots while data is pending; configure both ends, negotiated limit is the lower value."
+    "max_poll_requests_per_session": "Server-side ceiling for concurrent v6 Poll HTTP requests per session (0 = default 32, 1-32). The client chooses its requested concurrency; the authenticated handshake caps it at this server limit."
   },
   "mode": "server",
   "listen": ":8443",
@@ -67,5 +67,5 @@
   },
   "dump": false,
   "log_level": "info",
-  "max_concurrent_poll_requests": 0
+  "max_poll_requests_per_session": 32
 }

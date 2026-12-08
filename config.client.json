@@ -24,7 +24,7 @@
     "brutal": "TCP Brutal (Linux kernel module only; inert on other platforms). Caps the send rate of this client's TCP tunnel sockets in bytes/s. HTTP/3 tunnels run over QUIC/UDP and are never capped. Nested object: enabled (default false; off means setsockopt is never called), rate (bytes/s ceiling; 0 is illegal unless bw_exchange supplies one), cwnd_gain (tenths, so 20 = 2.0x; 0 = default 20, max 100), group_id (0 = per-connection only), bw_exchange (enable the _BrutalBwExchange protocol), bw_advertise (bytes/s this client can ingest; the server applies it as its own send rate), bw_interval (seconds between exchange attempts, default 60). The rate is a ceiling: the exchange can only lower it. A socket failure never breaks a tunnel: the connection continues uncapped and the failure is logged once.",
     "dump": "Dump raw packet hex data in logs for low-level debugging",
     "log_level": "Logging verbosity: debug, info, warn, error",
-    "max_concurrent_poll_requests": "Maximum concurrent v6 Poll HTTP requests per session (0 = default 8, 1 = serial, 1-32). Buffer-driven scheduling fills free slots while data is pending; configure both ends, negotiated limit is the lower value."
+    "max_concurrent_poll_requests": "Client-requested maximum concurrent v6 Poll HTTP requests per session (0 = default 8, 1 = serial, 1-32). The client scheduler adapts actual concurrency up to this value; the server may impose a lower max_poll_requests_per_session ceiling."
   },
   "mode": "client",
   "listen": "tcp://127.0.0.1:1080",
