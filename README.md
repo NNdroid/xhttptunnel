@@ -517,6 +517,21 @@ must be 32 bytes from a cryptographically secure random generator, encoded as
 on the wire. v6 is fail-closed: it does not fall back to the legacy HMAC or
 plaintext data paths.
 
+**Encrypted request metadata is mandatory in v6 and is negotiated inside the
+Noise-authenticated handshake.** The client and server both advertise the
+capability; a missing or false capability rejects the handshake rather than
+falling back to cleartext metadata. Poll sequence numbers, acknowledgements,
+retry flags and payload metadata are carried inside AEAD-protected records.
+Stream direction and generation metadata are carried in the encrypted
+`X-Packet` control record; its HTTP header name is only a fixed opaque carrier,
+not a semantic field. No v6 protocol-specific request header may carry a
+cleartext control value. Ordinary HTTP framing headers (for example
+`Content-Type` and `Content-Length`) remain visible because intermediaries
+need them to transport the request. The per-session routing token in the URL
+is separate from request-header protection and remains visible to the HTTP
+front end; it is not claimed to be encrypted by this capability.
+
+
 `StreamMode: "auto"` and `"poll"` use the authenticated Poll transport.
 Explicit `StreamMode: "stream"` uses one persistent HTTP GET downlink and POST
 uplink, paired by AEAD-authenticated control records and protected by the same
