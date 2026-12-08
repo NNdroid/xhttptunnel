@@ -203,7 +203,7 @@ func readV6SessionOffer(r *v6PayloadReader) (sessionConfigOffer, error) {
 		}
 	}
 	flags, err := r.u16()
-	if err != nil || flags&^uint16(1) != 0 {
+	if err != nil || flags&^uint16(3) != 0 {
 		return offer, errV6HandshakePayload
 	}
 	offer.PadBody = flags&1 != 0
