@@ -114,6 +114,9 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
+      - name: Test benchmark regression gate
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
       - name: Check formatting
         shell: bash
         run: |
