@@ -96,6 +96,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	var pollInFlight, pollPeak atomic.Int32
 	var sealNS, httpNS, bodyNS, openNS atomic.Int64
 	var sealN, httpN, bodyN, openN atomic.Int64
+	var workerStartNS, ackNS, downAdmissionNS, upBufferWaitNS atomic.Int64
+	var workerStartN, ackN, downAdmissionN, upBufferWaitN atomic.Int64
 	session.pollStageObserver = func(stage string, elapsed time.Duration) {
 		switch stage {
 		case "seal_envelope_aead":
@@ -110,6 +112,22 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		case "response_aead_decode":
 			openNS.Add(int64(elapsed))
 			openN.Add(1)
+		}
+	}
+	session.pollSchedulerObserver = func(stage string, elapsed time.Duration) {
+		switch stage {
+		case "worker_start_delay":
+			workerStartNS.Add(int64(elapsed))
+			workerStartN.Add(1)
+		case "dispatch_to_ack":
+			ackNS.Add(int64(elapsed))
+			ackN.Add(1)
+		case "downlink_buffer_admission":
+			downAdmissionNS.Add(int64(elapsed))
+			downAdmissionN.Add(1)
+		case "uplink_buffer_wait":
+			upBufferWaitNS.Add(int64(elapsed))
+			upBufferWaitN.Add(1)
 		}
 	}
 	session.pollObserver = func(delta int32) {
@@ -172,6 +190,10 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	reportPollPhase(&httpNS, &httpN, "http_headers_us/req")
 	reportPollPhase(&bodyNS, &bodyN, "body_read_us/req")
 	reportPollPhase(&openNS, &openN, "open_us/req")
+	reportPollPhase(&workerStartNS, &workerStartN, "worker_start_us")
+	reportPollPhase(&ackNS, &ackN, "dispatch_ack_us")
+	reportPollPhase(&downAdmissionNS, &downAdmissionN, "downlink_admit_us")
+	reportPollPhase(&upBufferWaitNS, &upBufferWaitN, "uplink_buf_wait_us")
 	if peak < int32(concurrency) {
 		b.Fatalf("observed peak client-side in-flight Poll requests = %d, want at least %d; fixed 1 MiB streaming echo workload did not saturate the configured request slots", peak, concurrency)
 	}
