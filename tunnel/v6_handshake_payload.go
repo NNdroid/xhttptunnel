@@ -116,6 +116,9 @@ func validateV6SessionOffer(offer sessionConfigOffer) error {
 	if offer.ProtocolVersion != 6 {
 		return fmt.Errorf("%w: protocol version must be 6", errV6HandshakePayload)
 	}
+	if !offer.EncryptRequestMetadata {
+		return fmt.Errorf("%w: encrypted request metadata is mandatory in v6", errV6HandshakePayload)
+	}
 	legacy := offer
 	legacy.ProtocolVersion = offeredProtoVersion
 	if err := validateSessionOffer(legacy); err != nil {
