@@ -139,42 +139,71 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 				t.Fatalf("%s graceful close left %d active server sessions", tc.name, got)
 			}
 
-			// Cancellation of the caller-owned context must tear down both
-			// HTTP directions and retire the server-side session for every
-			// negotiated transport (H1, H2 and H3).
-			cancelCtx, cancelSession := context.WithCancel(ctx)
-			cancelConn, err := client.DialV6Context(cancelCtx, "tcp", echoAddr)
-			if err != nil {
-				cancelSession()
-				t.Fatalf("dial %s cancellation session: %v", tc.name, err)
+			// Cancel several independently paired sessions at once. This exercises
+			// concurrent GET/POST teardown on a shared H1/H2/H3 transport; H2/H3
+			// in particular must reset only the affected request streams without
+			// stranding sibling sessions on the same connection.
+			type cancelCase struct {
+				cancel context.CancelFunc
+				conn   net.Conn
 			}
-			// Prove that both HTTP directions are paired and carrying data before
-			// cancelling. Merely cancelling immediately after Dial could pass
-			// while only the GET hello had completed.
-			if n, writeErr := cancelConn.Write([]byte("x")); writeErr != nil || n != 1 {
-				cancelSession()
-				_ = cancelConn.Close()
-				t.Fatalf("%s cancellation setup write = %d, %v", tc.name, n, writeErr)
+			const cancelFanout = 4
+			cases := make([]cancelCase, 0, cancelFanout)
+			for i := 0; i < cancelFanout; i++ {
+				cancelCtx, cancelSession := context.WithCancel(ctx)
+				cancelConn, dialErr := client.DialV6Context(cancelCtx, "tcp", echoAddr)
+				if dialErr != nil {
+					cancelSession()
+					for _, established := range cases {
+						established.cancel()
+						_ = established.conn.Close()
+					}
+					t.Fatalf("dial %s cancellation session %d: %v", tc.name, i, dialErr)
+					}
+				cases = append(cases, cancelCase{cancel: cancelSession, conn: cancelConn})
 			}
-			echo, readErr := readFullBefore(cancelConn, 1, 3*time.Second)
-			if readErr != nil || len(echo) != 1 || echo[0] != 'x' {
-				cancelSession()
-				_ = cancelConn.Close()
-				t.Fatalf("%s cancellation setup echo = %q, %v", tc.name, echo, readErr)
+			// Prove every pair is established and carrying bidirectional data
+			// before cancellation; an immediate cancel could test only setup.
+			for i, established := range cases {
+				payload := []byte{byte(i + 1)}
+				if n, writeErr := established.conn.Write(payload); writeErr != nil || n != len(payload) {
+					for _, item := range cases {
+						item.cancel()
+						_ = item.conn.Close()
+					}
+					t.Fatalf("%s cancellation session %d setup write = %d, %v", tc.name, i, n, writeErr)
+				}
+				echo, readErr := readFullBefore(established.conn, len(payload), 3*time.Second)
+				if readErr != nil || !bytes.Equal(echo, payload) {
+					for _, item := range cases {
+						item.cancel()
+						_ = item.conn.Close()
+					}
+					t.Fatalf("%s cancellation session %d setup echo = %x, %v", tc.name, i, echo, readErr)
+				}
 			}
-			cancelSession()
-			_ = cancelConn.SetReadDeadline(time.Now().Add(3 * time.Second))
-			if _, err := cancelConn.Read(make([]byte, 1)); err == nil {
-				_ = cancelConn.Close()
-				t.Fatalf("%s Stream connection remained readable after context cancellation", tc.name)
+			// Release all four contexts together to expose teardown races.
+			for _, established := range cases {
+				established.cancel()
 			}
-			_ = cancelConn.Close()
-			deadline := time.Now().Add(3 * time.Second)
+			for i, established := range cases {
+				_ = established.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+				if _, readErr := established.conn.Read(make([]byte, 1)); readErr == nil {
+					for _, item := range cases {
+						_ = item.conn.Close()
+					}
+					t.Fatalf("%s cancellation session %d remained readable after context cancellation", tc.name, i)
+				}
+				if closeErr := established.conn.Close(); closeErr != nil {
+					t.Errorf("%s cancellation session %d close: %v", tc.name, i, closeErr)
+				}
+			}
+			deadline := time.Now().Add(5 * time.Second)
 			for server.Stats().ActiveSessions != 0 && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
 			}
 			if got := server.Stats().ActiveSessions; got != 0 {
-				t.Fatalf("%s cancellation leaked %d active server sessions; logs: %+v", tc.name, got, observedLogs.All())
+				t.Fatalf("%s concurrent cancellation leaked %d active server sessions; logs: %+v", tc.name, got, observedLogs.All())
 			}
 		})
 	}
