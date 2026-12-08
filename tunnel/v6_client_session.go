@@ -124,6 +124,7 @@ func newV6ClientSession(
 			LongPollTimeout:           negotiated.LongPollTimeout,
 			Mode:                      negotiated.Mode,
 			PadBody:                   negotiated.PadBody,
+			EncryptRequestMetadata:    negotiated.EncryptRequestMetadata,
 		},
 		httpClient:   client,
 		origin:       origin,
