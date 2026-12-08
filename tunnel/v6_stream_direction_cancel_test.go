@@ -143,11 +143,7 @@ func TestV6StreamClientSingleDirectionRequestCancellationRetiresPairH1(t *testin
 				if errors.As(readErr, &timeoutErr) && timeoutErr.Timeout() {
 					t.Fatalf("cancelling only %s left the Stream blocked until its read deadline: %v", method, readErr)
 				}
-				xconn, ok := conn.(*XHTTPConn)
-				if !ok {
-					t.Fatalf("unexpected connection type %T", conn)
-				}
-				if xconn.Err() == nil {
+				if conn.Err() == nil {
 					t.Fatalf("cancelling only %s returned a read error without recording a terminal Stream failure: read=%v", method, readErr)
 				}
 			}

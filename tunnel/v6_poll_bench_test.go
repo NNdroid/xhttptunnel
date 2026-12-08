@@ -90,7 +90,7 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		b.Fatal(err)
 	}
 	if got := session.Info().MaxConcurrentPollRequests; got != concurrency {
-		_ = session.CloseLocal()
+		session.CloseLocal()
 		b.Fatalf("negotiated Poll concurrency = %d, want %d", got, concurrency)
 	}
 	var pollInFlight, pollPeak atomic.Int32

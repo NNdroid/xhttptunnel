@@ -121,8 +121,7 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 					if errors.As(readErr, &timeoutErr) && timeoutErr.Timeout() {
 						t.Fatalf("cancelling %s only stopped at read deadline: %v", method, readErr)
 					}
-					xconn, ok := conn.(*XHTTPConn)
-					if !ok || xconn.Err() == nil {
+					if conn.Err() == nil {
 						t.Fatalf("cancelling %s did not record terminal failure (conn=%T, read=%v)", method, conn, readErr)
 					}
 				}

@@ -87,7 +87,7 @@ func benchV6Stream(b *testing.B, alpn string, concurrency int, impairment time.D
 			b.Fatalf("open Stream session %d/%d: %v", i+1, concurrency, err)
 		}
 		if got := session.Info().Mode; got != "stream" {
-			_ = session.CloseLocal()
+			session.CloseLocal()
 			b.Fatalf("negotiated mode = %q, want stream", got)
 		}
 		conn, err := newV6StreamXHTTPConn(ctx, session, stringAddr("v6-stream-bench-local"), stringAddr(server.Addr().String()), client.lg())
