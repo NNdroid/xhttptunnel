@@ -59,7 +59,8 @@ type V6Session struct {
 
 	// pollObserver is an optional internal observation hook. Production sessions
 	// leave it nil, keeping the hot Poll path free of measurement atomics.
-	pollObserver func(delta int32)
+	pollObserver      func(delta int32)
+	pollStageObserver func(stage string, elapsed time.Duration)
 }
 
 func v6ClientSessionOffer(cfg *DialConfig) (sessionConfigOffer, error) {
@@ -206,7 +207,12 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	observeStage := s.pollStageObserver
+	started := time.Now()
 	record, err := s.sealPoll(seq, ack, payload, retry)
+	if observeStage != nil {
+		observeStage("seal_envelope_aead", time.Since(started))
+	}
 	if err != nil {
 		return V6PollEnvelope{}, err
 	}
@@ -215,22 +221,38 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 		return V6PollEnvelope{}, err
 	}
 	// Observe only the actual HTTP request/response lifetime. Normal sessions
-	// leave the hook nil, so there is no measurement overhead in production.
+	// leave both hooks nil, keeping the production Poll hot path uninstrumented.
 	if observe := s.pollObserver; observe != nil {
 		observe(1)
 		defer observe(-1)
 	}
+	started = time.Now()
 	response, err := postV6HandshakeBodyWithHost(ctx, s.httpClient, endpoint, record, s.hostOverride)
+	if observeStage != nil {
+		observeStage("http_roundtrip_headers", time.Since(started))
+	}
 	if err != nil {
 		return V6PollEnvelope{}, err
 	}
+	started = time.Now()
 	responseRecord, err := readV6HandshakeResponse(
 		response, http.StatusOK, v6RecordHeaderSize+v6MaxRecordSize, true,
 	)
 	if err != nil {
+		if observeStage != nil {
+			observeStage("response_body_read", time.Since(started))
+		}
 		return V6PollEnvelope{}, fmt.Errorf("%w: Poll HTTP status %d", err, response.StatusCode)
 	}
-	return s.OpenPoll(responseRecord)
+	if observeStage != nil {
+		observeStage("response_body_read", time.Since(started))
+	}
+	started = time.Now()
+	result, err := s.OpenPoll(responseRecord)
+	if observeStage != nil {
+		observeStage("response_aead_decode", time.Since(started))
+	}
+	return result, err
 }
 
 // OpenPoll authenticates a v6 Data record before decoding its canonical
