@@ -125,7 +125,6 @@ func newV6ClientSession(
 			Mode:                      negotiated.Mode,
 			PadBody:                   negotiated.PadBody,
 			EncryptRequestMetadata:    negotiated.EncryptRequestMetadata,
-			EncryptRequestMetadata:    negotiated.EncryptRequestMetadata,
 		},
 		httpClient:   client,
 		origin:       origin,
