@@ -3,8 +3,6 @@ package tunnel
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -13,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	quic "github.com/quic-go/quic-go"
 )
 
 // benchV6Stream measures independent persistent v6 Stream tunnels. The
@@ -62,70 +59,26 @@ func benchV6Stream(b *testing.B, alpn string, concurrency int, impairment time.D
 	if err != nil {
 		b.Fatal(err)
 	}
-	clients := make([]*Client, concurrency)
-	var udpMu sync.Mutex
-	var udpSockets []*net.UDPConn
-	closeUDPSockets := func() {
-		udpMu.Lock()
-		defer udpMu.Unlock()
-		for _, socket := range udpSockets {
-			_ = socket.Close()
-		}
-	}
-	defer closeUDPSockets()
-
-	for i := range clients {
-		localIP := net.ParseIP(fmt.Sprintf("127.0.0.%d", i+1))
-		client, err := NewClient(ClientConfig{
-			ServerURL: u.String(), PSK: secret, ProtocolVersion: 6,
-			SNI: "localhost", ALPN: alpn,
-			Fingerprint: testCertificateFingerprint(b, certFile),
-			StreamMode: "stream", ChunkSizeKB: 64,
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: localIP}}
-				conn, err := dialer.DialContext(ctx, network, addr)
-				if err != nil || impairment <= 0 {
-					return conn, err
-				}
-				return &v6BenchDelayConn{Conn: conn, delay: impairment}, nil
-			},
-			QUICDial: func(ctx context.Context, addr string, tlsConfig *tls.Config, quicConfig *quic.Config) (*quic.Conn, error) {
-				socket, err := net.ListenUDP("udp", &net.UDPAddr{IP: localIP})
-				if err != nil {
-					return nil, err
-				}
-				udpMu.Lock()
-				udpSockets = append(udpSockets, socket)
-				udpMu.Unlock()
-				remote, err := net.ResolveUDPAddr("udp", addr)
-				if err != nil {
-					return nil, err
-				}
-				conn, err := quic.Dial(ctx, socket, remote, tlsConfig, quicConfig)
-				if err != nil {
-					_ = socket.Close()
-					return nil, err
-				}
-				return conn, nil
-			},
-			TransportKey: fmt.Sprintf("v6-stream-bench-%d-%d", concurrency, i),
-		})
-		if err != nil {
-			for _, opened := range clients[:i] {
-				_ = opened.Close()
+	client, err := NewClient(ClientConfig{
+		ServerURL: u.String(), PSK: secret, ProtocolVersion: 6,
+		SNI: "localhost", ALPN: alpn,
+		Fingerprint: testCertificateFingerprint(b, certFile),
+		StreamMode: "stream", ChunkSizeKB: 64,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil || impairment <= 0 {
+				return conn, err
 			}
-			b.Fatal(err)
-		}
-		clients[i] = client
+			return &v6BenchDelayConn{Conn: conn, delay: impairment}, nil
+		},
+	})
+	if err != nil {
+		b.Fatal(err)
 	}
-	defer func() {
-		for _, client := range clients {
-			_ = client.Close()
-		}
-	}()
+	defer client.Close()
 
 	conns := make([]net.Conn, concurrency)
-	for i, client := range clients {
+	for i := range conns {
 		conn, err := client.DialV6Context(ctx, "tcp", echoAddr)
 		if err != nil {
 			for _, opened := range conns[:i] {
