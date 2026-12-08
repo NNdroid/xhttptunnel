@@ -207,6 +207,7 @@ func readV6SessionOffer(r *v6PayloadReader) (sessionConfigOffer, error) {
 		return offer, errV6HandshakePayload
 	}
 	offer.PadBody = flags&1 != 0
+	offer.EncryptRequestMetadata = flags&2 != 0
 	if err := validateV6SessionOffer(offer); err != nil {
 		return sessionConfigOffer{}, err
 	}
