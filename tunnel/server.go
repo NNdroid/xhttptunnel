@@ -1622,6 +1622,7 @@ type ServerConfig struct {
 	MaxPollRequestsPerSession int
 	// MaxConcurrentPollRequests is a deprecated compatibility alias for
 	// MaxPollRequestsPerSession. Do not set both fields.
+	MaxConcurrentPollRequests int
 	// Padding sets the frame padding rule for traffic this process emits, in
 	// the syntax documented on SetPadding ("400-600", "23:120-200,400:400-600",
 	// "off"). Empty leaves the process policy alone, and restating the rule in
