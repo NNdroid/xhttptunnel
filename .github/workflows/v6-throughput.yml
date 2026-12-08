@@ -1,0 +1,231 @@
+name: v6 Throughput and Performance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v6-bench-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  v6-normal-throughput:
+    name: v6 sustained throughput (Poll/Stream x H1/H2/H3 x 1/2/4/8)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Benchmark v6 Poll throughput (H1/H2/H3 x concurrency 1/2/4/8)
+        shell: bash
+        run: |
+          set -euo pipefail
+          regex='^BenchmarkV6Poll_H[123](_Concurrency(2|4|8))?$'
+          go test ./tunnel/ -run '^$' -bench "$regex" -benchmem -benchtime=1s -count=5 -timeout=30m | tee v6-poll-throughput.txt
+          go run golang.org/x/perf/cmd/benchstat@latest v6-poll-throughput.txt | tee v6-poll-benchstat.txt
+
+      - name: Benchmark v6 Stream throughput (H1/H2/H3 x concurrency 1/2/4/8)
+        shell: bash
+        run: |
+          set -euo pipefail
+          regex='^BenchmarkV6Stream_H[123](_Concurrency(2|4|8))?$'
+          go test ./tunnel/ -run '^$' -bench "$regex" -benchmem -benchtime=1s -count=5 -timeout=30m | tee v6-stream-throughput.txt
+          go run golang.org/x/perf/cmd/benchstat@latest v6-stream-throughput.txt | tee v6-stream-benchstat.txt
+
+      - name: Write throughput summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '### v6 sustained throughput'
+            echo ''
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Go: $(go version 2>/dev/null || echo unavailable)"
+            echo "- Runner: $(uname -a); CPUs: $(nproc 2>/dev/null || echo unknown)"
+            echo '- Matrix: Poll and Stream x H1/H2/H3 x concurrency 1/2/4/8.'
+            echo '- Measurement: 1 second minimum per sample, 5 samples per benchmark.'
+            echo '- Poll: in-flight HTTP requests in one authenticated session; no synthetic I/O delay.'
+            echo '- Stream: independent persistent authenticated tunnel sessions; no synthetic I/O delay.'
+            echo '- go test output includes MB/s, ns/op, B/op and allocs/op; benchstat summaries are included below.'
+            echo ''
+            for f in v6-poll-benchstat.txt v6-stream-benchstat.txt; do
+              if [ -f "$f" ]; then
+                echo "#### $f"
+                echo ''
+                cat "$f"
+                echo ''
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload raw throughput and benchstat results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v6-throughput-${{ github.sha }}
+          path: |
+            v6-poll-throughput.txt
+            v6-poll-benchstat.txt
+            v6-stream-throughput.txt
+            v6-stream-benchstat.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  v6-regression-gate:
+    name: v6 throughput regression gate (24 cases)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BENCH_REGEX: '^BenchmarkV6(Poll|Stream)_H[123](_Concurrency(2|4|8))?$'
+      BENCH_THRESHOLD: '1.25'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve buildable baseline
+        id: base
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            ref="${{ github.event.pull_request.head.sha }}^"
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            ref="${{ github.event.before }}"
+          else
+            ref="HEAD~1"
+          fi
+          zero="0000000000000000000000000000000000000000"
+          if [ -z "$ref" ] || [ "$ref" = "$zero" ] || ! git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            ref="HEAD~1"
+          fi
+          if [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            probe="$RUNNER_TEMP/v6-bench-baseline-probe"
+            git worktree add --quiet --detach "$probe" "$ref"
+            if ! ( cd "$probe" && go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchtime=1x -count=1 >/dev/null 2>&1 ); then
+              git worktree remove --force "$probe"
+              ref="$(git rev-parse "${ref}^" 2>/dev/null || true)"
+            else
+              git worktree remove --force "$probe"
+            fi
+          fi
+          if [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "Baseline: $ref" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No buildable baseline with the v6 benchmark matrix; regression comparison cannot run.' >> "$GITHUB_STEP_SUMMARY"
+            echo "ref=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Benchmark current HEAD
+        if: steps.base.outputs.ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=250ms -count=5 -timeout=30m | tee v6-current.txt
+
+      - name: Benchmark baseline
+        if: steps.base.outputs.ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add --detach ../v6-bench-base "${{ steps.base.outputs.ref }}"
+          ( cd ../v6-bench-base && go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=250ms -count=5 -timeout=30m ) > v6-baseline.txt
+
+      - name: Compare with benchstat
+        if: steps.base.outputs.ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run golang.org/x/perf/cmd/benchstat@latest v6-baseline.txt v6-current.txt | tee v6-regression-benchstat.txt
+          { echo '### v6 throughput regression comparison'; echo '---'; cat v6-regression-benchstat.txt; echo '---'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on sustained regression
+        if: steps.base.outputs.ref != ''
+        run: python3 scripts/bench_gate.py v6-baseline.txt v6-current.txt --threshold "$BENCH_THRESHOLD" --stat median
+
+      - name: Upload regression comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v6-regression-${{ github.sha }}
+          path: |
+            v6-baseline.txt
+            v6-current.txt
+            v6-regression-benchstat.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  v6-profiles:
+    name: v6 Poll/Stream CPU, block and memory profiles
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Capture v6 profiles at concurrency 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p v6-profiles
+          declare -A BENCHES=(
+            [poll-h1]='^BenchmarkV6Poll_H1_Concurrency4$'
+            [poll-h2]='^BenchmarkV6Poll_H2_Concurrency4$'
+            [poll-h3]='^BenchmarkV6Poll_H3_Concurrency4$'
+            [stream-h1]='^BenchmarkV6Stream_H1_Concurrency4$'
+            [stream-h2]='^BenchmarkV6Stream_H2_Concurrency4$'
+            [stream-h3]='^BenchmarkV6Stream_H3_Concurrency4$'
+          )
+          for label in poll-h1 poll-h2 poll-h3 stream-h1 stream-h2 stream-h3; do
+            go test ./tunnel/ -run '^$' -bench "${BENCHES[$label]}" -benchmem -benchtime=3s -count=1 -cpuprofile "v6-profiles/cpu-$label.out" -blockprofile "v6-profiles/block-$label.out" -memprofile "v6-profiles/mem-$label.out"
+          done
+
+      - name: Summarize v6 profiles
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '### v6 profile top functions'
+            for label in poll-h1 poll-h2 poll-h3 stream-h1 stream-h2 stream-h3; do
+              echo "#### $label"
+              go tool pprof -top -nodecount=15 "v6-profiles/cpu-$label.out" 2>/dev/null || true
+              echo 'Block profile:'
+              go tool pprof -top -nodecount=15 "v6-profiles/block-$label.out" 2>/dev/null || true
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload v6 profiles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v6-profiles-${{ github.sha }}
+          path: v6-profiles/
+          if-no-files-found: warn
+          retention-days: 14
