@@ -105,7 +105,6 @@ func openV6RouteCapsule(encoded, method, endpointPath string, psks [][pskSize]by
 	return matched, nil
 }
 
-
 // v6RouteSessionIDFromRequest authenticates the per-request routing capsule.
 // It deliberately accepts no plaintext session-ID fallback on v6 endpoints.
 func v6RouteSessionIDFromRequest(r *http.Request, endpointPath, encodedPSKs string) ([16]byte, error) {
