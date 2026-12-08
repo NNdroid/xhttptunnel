@@ -24,6 +24,9 @@ type sessionConfigOffer struct {
 	LongPollTimeout time.Duration
 	Modes           []string
 	PadBody         bool
+	// EncryptRequestMetadata requires every v6 protocol control field to be
+	// carried inside an authenticated AEAD record, never as cleartext HTTP metadata.
+	EncryptRequestMetadata bool
 }
 
 // negotiatedSessionConfig is immutable for the lifetime of one session.
