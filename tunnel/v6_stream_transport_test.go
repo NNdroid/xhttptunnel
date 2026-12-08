@@ -129,6 +129,15 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 			if err := conn.Close(); err != nil {
 				t.Fatalf("close %s Stream connection: %v", tc.name, err)
 			}
+			// Do not overlap the graceful-close case with the cancellation case:
+			// the server registry is the externally observable ownership oracle.
+			retireDeadline := time.Now().Add(3 * time.Second)
+			for server.Stats().ActiveSessions != 0 && time.Now().Before(retireDeadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := server.Stats().ActiveSessions; got != 0 {
+				t.Fatalf("%s graceful close left %d active server sessions", tc.name, got)
+			}
 
 			// Cancellation of the caller-owned context must tear down both
 			// HTTP directions and retire the server-side session for every
@@ -138,6 +147,20 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 			if err != nil {
 				cancelSession()
 				t.Fatalf("dial %s cancellation session: %v", tc.name, err)
+			}
+			// Prove that both HTTP directions are paired and carrying data before
+			// cancelling. Merely cancelling immediately after Dial could pass
+			// while only the GET hello had completed.
+			if n, writeErr := cancelConn.Write([]byte("x")); writeErr != nil || n != 1 {
+				cancelSession()
+				_ = cancelConn.Close()
+				t.Fatalf("%s cancellation setup write = %d, %v", tc.name, n, writeErr)
+			}
+			echo, readErr := readFullBefore(cancelConn, 1, 3*time.Second)
+			if readErr != nil || len(echo) != 1 || echo[0] != 'x' {
+				cancelSession()
+				_ = cancelConn.Close()
+				t.Fatalf("%s cancellation setup echo = %q, %v", tc.name, echo, readErr)
 			}
 			cancelSession()
 			_ = cancelConn.SetReadDeadline(time.Now().Add(3 * time.Second))
