@@ -17,11 +17,11 @@ import (
 // during session setup. Values are normalized before they are serialized;
 // zero values are not valid on the wire.
 type sessionConfigOffer struct {
-	ProtocolVersion int
-	ChunkSizeBytes  int
-	WindowSizeBytes int64
-	MaxPollWorkers  int
-	LongPollTimeout time.Duration
+	ProtocolVersion        int
+	ChunkSizeBytes         int
+	WindowSizeBytes        int64
+	MaxPollWorkers         int
+	LongPollTimeout        time.Duration
 	Modes           []string
 	PadBody         bool
 	// EncryptRequestMetadata requires every v6 protocol control field to be
@@ -140,12 +140,12 @@ func negotiateSessionConfig(client, server sessionConfigOffer) (negotiatedSessio
 		return b
 	}
 	return negotiatedSessionConfig{
-		ProtocolVersion: client.ProtocolVersion,
-		ChunkSizeBytes:  minInt(client.ChunkSizeBytes, server.ChunkSizeBytes),
-		WindowSizeBytes: minInt64(client.WindowSizeBytes, server.WindowSizeBytes),
-		MaxPollWorkers:  minInt(client.MaxPollWorkers, server.MaxPollWorkers),
-		LongPollTimeout: server.LongPollTimeout,
-		Mode:            mode,
+		ProtocolVersion:        client.ProtocolVersion,
+		ChunkSizeBytes:         minInt(client.ChunkSizeBytes, server.ChunkSizeBytes),
+		WindowSizeBytes:        minInt64(client.WindowSizeBytes, server.WindowSizeBytes),
+		MaxPollWorkers:         minInt(client.MaxPollWorkers, server.MaxPollWorkers),
+		LongPollTimeout:        server.LongPollTimeout,
+		Mode:                   mode,
 		PadBody:                client.PadBody && server.PadBody,
 		EncryptRequestMetadata: client.EncryptRequestMetadata && server.EncryptRequestMetadata,
 	}, nil
@@ -190,12 +190,12 @@ func (st *serverState) serverSessionOffer() sessionConfigOffer {
 		timeout += time.Millisecond - remainder
 	}
 	return sessionConfigOffer{
-		ProtocolVersion: offeredProtoVersion,
-		ChunkSizeBytes:  currentMaxSendBufSize(),
-		WindowSizeBytes: int64(window),
-		MaxPollWorkers:  workers,
-		LongPollTimeout: timeout,
-		Modes:           []string{"stream", "poll"},
+		ProtocolVersion:        offeredProtoVersion,
+		ChunkSizeBytes:         currentMaxSendBufSize(),
+		WindowSizeBytes:        int64(window),
+		MaxPollWorkers:         workers,
+		LongPollTimeout:        timeout,
+		Modes:                  []string{"stream", "poll"},
 		PadBody:                true,
 		EncryptRequestMetadata: true,
 	}
@@ -286,12 +286,12 @@ func sessionPadCapability(cfg *DialConfig) string {
 
 func configAsOffer(c negotiatedSessionConfig) sessionConfigOffer {
 	return sessionConfigOffer{
-		ProtocolVersion: c.ProtocolVersion,
-		ChunkSizeBytes:  c.ChunkSizeBytes,
-		WindowSizeBytes: c.WindowSizeBytes,
-		MaxPollWorkers:  c.MaxPollWorkers,
-		LongPollTimeout: c.LongPollTimeout,
-		Modes:           []string{c.Mode},
+		ProtocolVersion:        c.ProtocolVersion,
+		ChunkSizeBytes:         c.ChunkSizeBytes,
+		WindowSizeBytes:        c.WindowSizeBytes,
+		MaxPollWorkers:         c.MaxPollWorkers,
+		LongPollTimeout:        c.LongPollTimeout,
+		Modes:                  []string{c.Mode},
 		PadBody:                c.PadBody,
 		EncryptRequestMetadata: c.EncryptRequestMetadata,
 	}
