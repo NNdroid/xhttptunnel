@@ -353,7 +353,7 @@ jobs:
     timeout-minutes: 45
     env:
       # Poll concurrency = in-flight requests in one session; Stream concurrency = independent persistent sessions.
-      BENCH_REGEX: 'Benchmark(V6(Poll|Stream)_H[123](_Concurrency(2|4|8))?|XHTTPTunnel_(ThroughCDN_72KB|TCP_h[123]|UDP_h[123])|ReliableBuffer_.*)
+      BENCH_REGEX: 'Benchmark(V6(Poll|Stream)_H[123](_Concurrency(2|4|8))?|XHTTPTunnel_(ThroughCDN_72KB|TCP_h[123]|UDP_h[123])|ReliableBuffer_.*)$'
       # Fail when a benchmark's MEDIAN ns/op grows beyond this ratio vs the
       # baseline. Median rejects isolated low/high samples without hiding a
       # sustained slowdown; 1.25 remains a 25% regression threshold.
@@ -410,9 +410,11 @@ jobs:
 
       - name: Benchmark current HEAD (including v6 Poll/Stream concurrency 1/2/4/8)
         if: steps.base.outputs.ref != ''
+        shell: bash
         run: |
           set -euo pipefail
-          go test ./... -run '^
+          go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 | tee new.txt
+          echo '- Regression-gate matrix: v6 Poll and Stream x H1/H2/H3 x concurrency 1/2/4/8, plus existing transport and ReliableBuffer benchmarks.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Benchmark baseline (same v6 concurrency matrix)
         if: steps.base.outputs.ref != ''
@@ -420,7 +422,7 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach ../bench-base "${{ steps.base.outputs.ref }}"
-          ( cd ../bench-base && go test ./... -run '^
+          ( cd ../bench-base && go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 ) > base.txt
 
       - name: Compare with benchstat
         if: steps.base.outputs.ref != ''
