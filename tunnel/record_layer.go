@@ -19,6 +19,7 @@ const (
 	v6MaxRecordSize     = 1 << 20
 	v6MaxRecordPayload  = v6MaxRecordSize - v6RecordTagSize
 	v6RecordSuiteID     = "25519_ChaChaPoly_SHA256"
+	v6RecordAADSize     = v6RecordHeaderSize + 16 + len(v6RecordSuiteID)
 )
 
 const (
@@ -109,29 +110,31 @@ func (r *v6RecordLayer) Seal(recordType byte, plaintext []byte) ([]byte, error) 
 		return nil, err
 	}
 
-	header := make([]byte, v6RecordHeaderSize)
-	copy(header[:4], "XTV6")
-	header[4] = 6
-	header[5] = r.sendDir
-	header[6] = recordType
-	header[7] = 0
-	binary.BigEndian.PutUint64(header[8:16], sequence)
-	binary.BigEndian.PutUint32(header[16:20], uint32(len(plaintext)+v6RecordTagSize))
+	// Allocate the final wire record once. Noise's Cipher.Encrypt appends
+	// ciphertext to its output slice, so using the header as that prefix avoids
+	// a temporary AEAD output buffer and the subsequent ciphertext copy.
+	record := make([]byte, v6RecordHeaderSize, v6RecordHeaderSize+len(plaintext)+v6RecordTagSize)
+	copy(record[:4], "XTV6")
+	record[4] = 6
+	record[5] = r.sendDir
+	record[6] = recordType
+	record[7] = 0
+	binary.BigEndian.PutUint64(record[8:16], sequence)
+	binary.BigEndian.PutUint32(record[16:20], uint32(len(plaintext)+v6RecordTagSize))
 
-	ad := make([]byte, 0, len(header)+len(r.sessionID)+len(v6RecordSuiteID))
-	ad = append(ad, header...)
-	ad = append(ad, r.sessionID[:]...)
-	ad = append(ad, v6RecordSuiteID...)
+	// The authenticated context has a fixed size. Keep it in a stack array
+	// rather than allocating and appending a new slice for every record.
+	var ad [v6RecordAADSize]byte
+	copy(ad[:v6RecordHeaderSize], record)
+	copy(ad[v6RecordHeaderSize:v6RecordHeaderSize+len(r.sessionID)], r.sessionID[:])
+	copy(ad[v6RecordHeaderSize+len(r.sessionID):], v6RecordSuiteID)
 
 	r.sendMu.Lock()
-	ciphertext := r.sendCipher.Encrypt(nil, sequence, ad, plaintext)
+	record = r.sendCipher.Encrypt(record, sequence, ad[:], plaintext)
 	r.sendMu.Unlock()
-	if len(ciphertext) != len(plaintext)+v6RecordTagSize {
+	if len(record) != v6RecordHeaderSize+len(plaintext)+v6RecordTagSize {
 		return nil, errV6RecordMalformed
 	}
-	record := make([]byte, 0, len(header)+len(ciphertext))
-	record = append(record, header...)
-	record = append(record, ciphertext...)
 	return record, nil
 }
 
@@ -162,10 +165,10 @@ func (r *v6RecordLayer) Open(record []byte) (byte, []byte, error) {
 		return 0, nil, errV6RecordMalformed
 	}
 
-	ad := make([]byte, 0, len(header)+len(r.sessionID)+len(v6RecordSuiteID))
-	ad = append(ad, header...)
-	ad = append(ad, r.sessionID[:]...)
-	ad = append(ad, v6RecordSuiteID...)
+	var ad [v6RecordAADSize]byte
+	copy(ad[:v6RecordHeaderSize], header)
+	copy(ad[v6RecordHeaderSize:v6RecordHeaderSize+len(r.sessionID)], r.sessionID[:])
+	copy(ad[v6RecordHeaderSize+len(r.sessionID):], v6RecordSuiteID)
 
 	r.replay.mu.Lock()
 	defer r.replay.mu.Unlock()
@@ -174,7 +177,7 @@ func (r *v6RecordLayer) Open(record []byte) (byte, []byte, error) {
 	}
 
 	r.recvMu.Lock()
-	plaintext, err := r.recvCipher.Decrypt(nil, sequence, ad, record[v6RecordHeaderSize:])
+	plaintext, err := r.recvCipher.Decrypt(nil, sequence, ad[:], record[v6RecordHeaderSize:])
 	r.recvMu.Unlock()
 	if err != nil {
 		return 0, nil, fmt.Errorf("%w: authentication failed", errV6RecordMalformed)
