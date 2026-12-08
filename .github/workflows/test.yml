@@ -493,6 +493,66 @@ jobs:
             -bench "$BENCH_REGEX" -benchmem \
             -benchtime=3s -count=1 | tee weak-network.txt
 
+      - name: Run packet-level jitter and loss matrix for v6 Poll and Stream
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v tc >/dev/null || { echo "::error::iproute2 tc is required for packet-level impairment"; exit 1; }
+          cleanup() { sudo tc qdisc del dev lo root 2>/dev/null || true; }
+          trap cleanup EXIT
+          regex='^BenchmarkV6(Poll|Stream)_H[123](_Concurrency(2|4|8))?        run: |
+          {
+            echo '### Weak-network and v6 Poll/Stream benchmarks (informational)'
+            echo ''
+            echo '> Not gated. Weak-network conditions are noisy; use these'
+            echo '> results to observe trends, not to detect regressions.'
+            echo '> V6Poll benchmarks compare 1/2/4/8 in-flight requests on H1/H2/H3;'
+            echo '> weak-delay variants exercise both v6 Poll and Stream at 50/100 ms.\n            echo '> V6Stream concurrency is the number of simultaneous tunnel connections.''
+            echo ''
+            echo '```'
+            cat weak-network.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weak-network-${{ github.sha }}
+          path: weak-network.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+          for profile in "50ms 10ms 1%" "100ms 20ms 5%" "150ms 30ms 10%"; do
+            read -r delay jitter loss <<< "$profile"
+            echo "### netem delay=$delay jitter=$jitter loss=$loss" | tee -a weak-network.txt
+            sudo tc qdisc replace dev lo root netem delay "$delay" "$jitter" distribution normal loss "$loss"
+            go test ./tunnel/ -run '^        run: |
+          {
+            echo '### Weak-network and v6 Poll concurrency benchmarks (informational)'
+            echo ''
+            echo '> Not gated. Weak-network conditions are noisy; use these'
+            echo '> results to observe trends, not to detect regressions.'
+            echo '> V6Poll benchmarks compare 1/2/4/8 in-flight requests on H1/H2/H3;'
+            echo '> weak-delay variants exercise both v6 Poll and Stream at 50/100 ms.\n            echo '> V6Stream concurrency is the number of simultaneous tunnel connections.''
+            echo ''
+            echo '```'
+            cat weak-network.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weak-network-${{ github.sha }}
+          path: weak-network.txt
+          if-no-files-found: warn
+          retention-days: 14
+ -bench "$regex" -benchmem -benchtime=1s -count=1 | tee -a weak-network.txt
+            cleanup
+          done
+
       - name: Write results to step summary
         shell: bash
         if: always()
