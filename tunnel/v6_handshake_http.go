@@ -62,6 +62,9 @@ type activeV6Session struct {
 	stream    *v6StreamCoordinator
 	vConn     *meekVirtualConn
 	pollSlots chan struct{}
+	// maxPollInFlight records the observed peak of admitted Poll handlers.
+	// It is useful for internal diagnostics and benchmark verification.
+	maxPollInFlight atomic.Int32
 }
 
 type v6HandshakeRateBucket struct {
