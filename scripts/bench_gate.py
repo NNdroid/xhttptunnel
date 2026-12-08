@@ -66,7 +66,23 @@ def main():
         default="median",
         help="per-benchmark statistic compared (default median: robust to CI outliers)",
     )
+    ap.add_argument(
+        "--expected-count",
+        type=int,
+        default=0,
+        help="require exactly this many common benchmark names; 0 disables the check",
+    )
+    ap.add_argument(
+        "--expected-samples",
+        type=int,
+        default=0,
+        help="require exactly this many samples per benchmark in both files; 0 disables the check",
+    )
     args = ap.parse_args()
+    if args.threshold <= 1:
+        ap.error("--threshold must be greater than 1.0")
+    if args.expected_count < 0 or args.expected_samples < 0:
+        ap.error("--expected-count and --expected-samples cannot be negative")
     agg = _stat(args.stat)
 
     base = parse(args.base)
@@ -74,15 +90,37 @@ def main():
 
     common = sorted(set(base) & set(new))
 
-    if not common:
-        # Nothing to compare (e.g. benchmark set changed wholesale). Do not
-        # fail the build on a gate that has no signal.
-        print("bench_gate: no common benchmarks between base and new; skipping gate")
+    if args.expected_count and len(common) != args.expected_count:
+        print(
+            f"bench_gate: expected {args.expected_count} common benchmarks, "
+            f"found {len(common)}; refusing to silently skip an incomplete matrix",
+            file=sys.stderr,
+        )
+        print(f"  baseline benchmarks: {len(base)}; current benchmarks: {len(new)}", file=sys.stderr)
         for name in sorted(set(base) - set(new)):
-            print(f"  removed: {name}")
+            print(f"  missing from current: {name}", file=sys.stderr)
         for name in sorted(set(new) - set(base)):
-            print(f"  added:   {name}")
-        return 0
+            print(f"  missing from baseline: {name}", file=sys.stderr)
+        return 2
+
+    if not common:
+        print("bench_gate: no common benchmarks; refusing to report a false pass", file=sys.stderr)
+        return 2
+
+    if args.expected_samples:
+        bad = []
+        for name in common:
+            if len(base[name]) != args.expected_samples or len(new[name]) != args.expected_samples:
+                bad.append((name, len(base[name]), len(new[name])))
+        if bad:
+            print(
+                f"bench_gate: expected {args.expected_samples} samples per benchmark; "
+                "incomplete benchmark output",
+                file=sys.stderr,
+            )
+            for name, base_count, new_count in bad:
+                print(f"  {name}: baseline={base_count}, current={new_count}", file=sys.stderr)
+            return 2
 
     regressions = []
     print(f"{'benchmark':<48} {'base ns/op':>14} {'new ns/op':>14} {'ratio':>8}   (mean base→new)")
