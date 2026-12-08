@@ -58,7 +58,12 @@ func newV6StreamXHTTPConn(
 	if err != nil {
 		return nil, err
 	}
-	endpoint, err := v6HandshakeURL(session.origin, v6StreamEndpointPath(session.basePath), session.sessionID)
+	streamPath := v6StreamEndpointPath(session.basePath)
+	getEndpoint, err := v6HandshakeURL(session.origin, streamPath, http.MethodGet, session.sessionID, session.routeKey)
+	if err != nil {
+		return nil, err
+	}
+	postEndpoint, err := v6HandshakeURL(session.origin, streamPath, http.MethodPost, session.sessionID, session.routeKey)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +84,7 @@ func newV6StreamXHTTPConn(
 	vc.writeBuf = newReliableBuffer(window)
 	vc.setReceiveWindow(window)
 
-	getRequest, err := http.NewRequestWithContext(pumpCtx, http.MethodGet, endpoint, nil)
+	getRequest, err := http.NewRequestWithContext(pumpCtx, http.MethodGet, getEndpoint, nil)
 	if err != nil {
 		cancelPump()
 		_ = pipeReader.Close()
@@ -95,7 +100,7 @@ func newV6StreamXHTTPConn(
 		getRequest.Host = session.hostOverride
 	}
 
-	postRequest, err := http.NewRequestWithContext(pumpCtx, http.MethodPost, endpoint, pipeReader)
+	postRequest, err := http.NewRequestWithContext(pumpCtx, http.MethodPost, postEndpoint, pipeReader)
 	if err != nil {
 		cancelPump()
 		_ = pipeReader.Close()
