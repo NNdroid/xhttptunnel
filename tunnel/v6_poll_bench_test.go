@@ -82,22 +82,50 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	}
 	defer conn.Close()
 
-	payload := bytes.Repeat([]byte("v6-poll-throughput-"), 4096)
+	payload := bytes.Repeat([]byte("x"), 4<<20)
 	received := make([]byte, len(payload))
+	writeDone := make(chan error, 1)
 	b.SetBytes(int64(len(payload)))
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if n, err := conn.Write(payload); err != nil || n != len(payload) {
-			b.Fatalf("write %d/%d: %v", n, len(payload), err)
-		}
+		// Keep the reader active while a large write is being queued. This
+		// fills multiple 64 KiB ranges at once, allowing the negotiated Poll
+		// scheduler to use all configured workers rather than benchmarking a
+		// single request/response at a time.
+		go func() {
+			n, err := io.Copy(conn, bytes.NewReader(payload))
+			if err == nil && n != int64(len(payload)) {
+				err = io.ErrShortWrite
+			}
+			writeDone <- err
+		}()
 		if _, err := io.ReadFull(conn, received); err != nil {
+			_ = conn.Close()
+			b.Fatal(err)
+		}
+		if err := <-writeDone; err != nil {
 			b.Fatal(err)
 		}
 		if !bytes.Equal(received, payload) {
 			b.Fatal("v6 echo mismatch")
 		}
 	}
+	b.StopTimer()
+
+	server.state.sessionsMu.RLock()
+	var peak int32
+	for _, active := range server.state.activeV6Sessions {
+		if active.config.Mode == "poll" {
+			peak = active.maxPollInFlight.Load()
+			break
+		}
+	}
+	server.state.sessionsMu.RUnlock()
+	if peak < int32(concurrency) {
+		b.Fatalf("observed peak in-flight Poll requests = %d, want at least %d", peak, concurrency)
+	}
+
 }
 
 // v6BenchDelayConn injects deterministic per-I/O delay below TLS. It is a
