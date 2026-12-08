@@ -57,12 +57,13 @@ func pollConcurrencyLimit(n int) int {
 }
 
 type v6ConcurrentPollJob struct {
-	seq     uint64
-	end     uint64
-	payload []byte
-	retry   bool
-	idle    bool
-	cancel  context.CancelFunc
+	seq          uint64
+	end          uint64
+	payload      []byte
+	retry        bool
+	idle         bool
+	cancel       context.CancelFunc
+	dispatchedAt time.Time
 }
 
 type v6ConcurrentPollResult struct {
@@ -74,6 +75,16 @@ type v6ConcurrentPollResult struct {
 type v6ConcurrentPollDownlinkResult struct {
 	bytes int
 	err   error
+}
+
+type v6PollSchedulerTimingObserver interface {
+	observePollScheduler(stage string, elapsed time.Duration)
+}
+
+func observeV6PollScheduler(session v6PollSession, stage string, started time.Time) {
+	if observer, ok := session.(v6PollSchedulerTimingObserver); ok {
+		observer.observePollScheduler(stage, time.Since(started))
+	}
 }
 
 // runV6ConcurrentPollPump keeps a bounded set of authenticated Poll requests
@@ -134,6 +145,7 @@ func runV6ConcurrentPollPump(
 	retries := make([]*v6ConcurrentPollJob, 0, workers)
 	var idle *v6ConcurrentPollJob
 	var acked, dispatchSeq uint64
+	ackStarted := make(map[uint64]time.Time, workers*2)
 	var retryAt, idleRetryAt time.Time
 	failures := 0
 
@@ -141,10 +153,16 @@ func runV6ConcurrentPollPump(
 		requestCtx, cancel := context.WithTimeout(ctx, pollRequestTimeout(info.LongPollTimeout))
 		job.cancel = cancel
 		inFlight[job] = struct{}{}
+		launchedAt := time.Now()
+		job.dispatchedAt = launchedAt
+		if job.end > job.seq {
+			ackStarted[job.end] = launchedAt
+		}
 		if job.idle {
 			idle = job
 		}
 		go func() {
+			observeV6PollScheduler(session, "worker_start_delay", launchedAt)
 			var result V6PollEnvelope
 			var err error
 			if job.retry {
@@ -267,6 +285,7 @@ func runV6ConcurrentPollPump(
 				timer.Stop()
 			}
 		}
+		waitStarted := time.Now()
 		select {
 		case completed := <-results:
 			stopTimer()
@@ -317,6 +336,15 @@ func runV6ConcurrentPollPump(
 			// response already processed. Such a response is stale, not fatal.
 			if completed.result.Ack > acked {
 				acked = completed.result.Ack
+				now := time.Now()
+				for end, dispatchedAt := range ackStarted {
+					if end <= acked {
+						if observer, ok := session.(v6PollSchedulerTimingObserver); ok {
+							observer.observePollScheduler("dispatch_to_ack", now.Sub(dispatchedAt))
+						}
+						delete(ackStarted, end)
+					}
+				}
 				vc.writeBuf.acknowledge(acked)
 				removeAckedRetries()
 			}
@@ -327,7 +355,9 @@ func runV6ConcurrentPollPump(
 				downlinkPendingBytes += len(payload)
 				payloadBytes := len(payload)
 				go func() {
+					started := time.Now()
 					_, err := vc.PutReadDataContext(ctx, seq, payload)
+					observeV6PollScheduler(session, "downlink_buffer_admission", started)
 					select {
 					case downlinkDone <- v6ConcurrentPollDownlinkResult{bytes: payloadBytes, err: err}:
 					case <-ctx.Done():
@@ -355,6 +385,7 @@ func runV6ConcurrentPollPump(
 			}
 		case <-vc.writeBuf.changed:
 			stopTimer()
+			observeV6PollScheduler(session, "uplink_buffer_wait", waitStarted)
 			if idle != nil {
 				idle.cancel()
 			}
