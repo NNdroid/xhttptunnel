@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-
 func v6TestRouteQuery(t *testing.T, psk [pskSize]byte, method, endpoint string, sessionID [16]byte) string {
 	t.Helper()
 	capsule, err := sealV6RouteCapsule(sessionID, method, endpoint, deriveV6RouteKey(psk))
