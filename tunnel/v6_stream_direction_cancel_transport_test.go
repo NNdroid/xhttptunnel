@@ -127,13 +127,19 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 					}
 				}
 
+				if ctx.Err() != nil {
+					t.Fatalf("cancelling only %s unexpectedly cancelled the parent session context: %v", method, ctx.Err())
+				}
 				id := session.Info().SessionID
 				retireBy := time.Now().Add(5 * time.Second)
-				for server.Stats().ActiveSessions != 0 && time.Now().Before(retireBy) {
+				for (server.Stats().ActiveSessions != 0 || client.ActiveDials() != 0) && time.Now().Before(retireBy) {
 					time.Sleep(10 * time.Millisecond)
 				}
 				if got := server.Stats().ActiveSessions; got != 0 {
 					t.Fatalf("cancelling %s on %s left %d active sessions (session %s)", method, tc.name, got, id)
+				}
+				if got := client.ActiveDials(); got != 0 {
+					t.Fatalf("cancelling %s on %s did not release the client session slot: ActiveDials=%d", method, tc.name, got)
 				}
 			})
 			}
