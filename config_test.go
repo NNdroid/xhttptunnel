@@ -552,3 +552,19 @@ func TestResolveConfigProtocolVersionFlag(t *testing.T) {
 		t.Fatalf("explicit legacy protocol_version=%d, want 0", legacy.ProtocolVersion)
 	}
 }
+
+
+func TestValidateProtocolVersionMode(t *testing.T) {
+	cases := []struct { name, mode string; explicit, wantErr bool }{
+		{name: "client override", mode: "client", explicit: true},
+		{name: "server override rejected", mode: "server", explicit: true, wantErr: true},
+		{name: "server without override", mode: "server"},
+		{name: "unknown mode is not classified as server", mode: "", explicit: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateProtocolVersionMode(tc.mode, tc.explicit)
+			if (err != nil) != tc.wantErr { t.Fatalf("validateProtocolVersionMode(%q, %t) error = %v, wantErr %t", tc.mode, tc.explicit, err, tc.wantErr) }
+		})
+	}
+}
