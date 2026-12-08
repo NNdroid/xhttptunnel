@@ -180,6 +180,8 @@ jobs:
 
   v6-regression-gate:
     name: v6 throughput + regression gate (24 cases)
+    # Run the expensive baseline comparison once per PR, not again on its branch push.
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     # The full current + baseline matrix takes about 80 minutes on hosted runners.
     timeout-minutes: 120
