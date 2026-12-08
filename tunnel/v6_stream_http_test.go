@@ -437,3 +437,182 @@ func TestV6StreamHTTPRejectsRouteCapsuleReplayAcrossMethods(t *testing.T) {
 		})
 	}
 }
+
+
+func TestV6StreamHTTPUnexpectedUplinkEOFAbortsPairAndRetiresSession(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	sessionID := [16]byte{0xA1, 0xA2, 0xA3}
+	psk := [pskSize]byte{0xC8, 0xC9}
+	streamID := testV6StreamID(0xA4)
+	id := hex.EncodeToString(sessionID[:])
+	state := newServerState(8)
+	listener := &XHTTPListener{connCh: make(chan *XHTTPConn, 1)}
+	lifetimeCtx, cancelLifetime := context.WithCancel(context.Background())
+	defer cancelLifetime()
+	active := &activeV6Session{
+		recordLayer: serverLayer,
+		target:      "example.test:443",
+		network:     "tcp",
+		remoteIP:    "198.51.100.79",
+		config: negotiatedSessionConfig{
+			ProtocolVersion: 6,
+			ChunkSizeBytes:  1024,
+			WindowSizeBytes: 1 << 20,
+			MaxPollWorkers:  1,
+			LongPollTimeout: 25 * time.Millisecond,
+			Mode:            "stream",
+		},
+		lifetimeCtx:    lifetimeCtx,
+		cancelLifetime: cancelLifetime,
+	}
+	active.lastActive.Store(time.Now().Unix())
+	state.activeV6Sessions[id] = active
+
+	endpoint := v6StreamEndpointPath("/tunnel")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		state.handleV6StreamHTTP(w, r, endpoint, encodePSK(psk), listener)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	postOpen, err := encodeV6StreamOpenHeader(clientLayer, streamID, v6StreamUplink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getOpen, err := encodeV6StreamOpenHeader(clientLayer, streamID, v6StreamDownlink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipeReader, pipeWriter := io.Pipe()
+	postRequest, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		server.URL+endpoint+"?"+v6TestRouteQuery(t, psk, http.MethodPost, endpoint, sessionID), pipeReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postRequest.Header.Set("Content-Type", "application/octet-stream")
+	postRequest.Header.Set(v6StreamOpenHeader, postOpen)
+
+	type httpResult struct {
+		response *http.Response
+		err      error
+	}
+	postResult := make(chan httpResult, 1)
+	go func() {
+		response, err := server.Client().Do(postRequest)
+		postResult <- httpResult{response: response, err: err}
+	}()
+
+	// Wait for the uplink to attach before pairing the downlink.
+	coordinator := active.streamCoordinator()
+	attachDeadline := time.NewTimer(2 * time.Second)
+	defer attachDeadline.Stop()
+	attachTicker := time.NewTicker(time.Millisecond)
+	defer attachTicker.Stop()
+	for {
+		coordinator.mu.Lock()
+		streamState := coordinator.state
+		coordinator.mu.Unlock()
+		attached := false
+		if streamState != nil {
+			streamState.mu.Lock()
+			attached = streamState.uplink
+			streamState.mu.Unlock()
+		}
+		if attached {
+			break
+		}
+		select {
+		case <-attachTicker.C:
+		case <-attachDeadline.C:
+			_ = pipeWriter.Close()
+			t.Fatal("POST did not attach before downlink started")
+		}
+	}
+
+	getRequest, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		server.URL+endpoint+"?"+v6TestRouteQuery(t, psk, http.MethodGet, endpoint, sessionID), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getRequest.Header.Set(v6StreamOpenHeader, getOpen)
+	getResult := make(chan httpResult, 1)
+	go func() {
+		response, err := server.Client().Do(getRequest)
+		getResult <- httpResult{response: response, err: err}
+	}()
+
+	var getResponse *http.Response
+	select {
+	case result := <-getResult:
+		if result.err != nil {
+			_ = pipeWriter.Close()
+			t.Fatalf("GET stream: %v", result.err)
+		}
+		getResponse = result.response
+	case <-ctx.Done():
+		_ = pipeWriter.Close()
+		t.Fatalf("GET stream did not pair: %v", ctx.Err())
+	}
+	if getResponse.StatusCode != http.StatusOK {
+		_ = getResponse.Body.Close()
+		_ = pipeWriter.Close()
+		t.Fatalf("GET status = %d, want %d", getResponse.StatusCode, http.StatusOK)
+	}
+	defer getResponse.Body.Close()
+
+	// The accepted virtual connection is the single bridge owned by this
+	// authenticated session. An unexpected HTTP body EOF must close it.
+	var virtualConn *XHTTPConn
+	select {
+	case virtualConn = <-listener.connCh:
+	case <-ctx.Done():
+		_ = pipeWriter.Close()
+		t.Fatalf("session bridge was not created: %v", ctx.Err())
+	}
+
+	if err := pipeWriter.Close(); err != nil {
+		t.Fatalf("close uplink without authenticated Close record: %v", err)
+	}
+	select {
+	case result := <-postResult:
+		if result.err != nil {
+			t.Fatalf("POST after unexpected EOF: %v", result.err)
+		}
+		if result.response == nil {
+			t.Fatal("POST returned no response")
+		}
+		_ = result.response.Body.Close()
+		if result.response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("POST status = %d, want %d", result.response.StatusCode, http.StatusBadRequest)
+		}
+	case <-ctx.Done():
+		t.Fatalf("POST handler did not terminate after EOF: %v", ctx.Err())
+	}
+
+	// The companion GET must be cancelled and the active session removed.
+	_ = getResponse.Body.Close()
+	retireDeadline := time.NewTimer(2 * time.Second)
+	defer retireDeadline.Stop()
+	retireTicker := time.NewTicker(time.Millisecond)
+	defer retireTicker.Stop()
+	for {
+		state.sessionsMu.RLock()
+		remaining := state.activeV6Sessions[id]
+		state.sessionsMu.RUnlock()
+		if remaining == nil {
+			break
+		}
+		select {
+		case <-retireTicker.C:
+		case <-retireDeadline.C:
+			t.Fatal("unexpected uplink EOF did not retire the active session")
+		}
+	}
+	if virtualConn == nil {
+		t.Fatal("session bridge connection was not captured")
+	}
+}
