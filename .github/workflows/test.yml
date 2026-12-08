@@ -252,6 +252,34 @@ jobs:
       - name: Check installer shell syntax
         run: bash -n scripts/install.sh
 
+      - name: Test installer v6 and legacy client config selection
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          XHTTPTUNNEL_CONFIG_DIR="$tmp" bash -c '
+            set -euo pipefail
+            source scripts/install.sh
+            CFG_MODE=client
+            CFG_PSK="$(printf "%064d" 0)"
+            CFG_PROTOCOL_VERSION=6
+            validate_config
+            write_client_config "$XHTTPTUNNEL_CONFIG_DIR/client-v6.json"
+            python3 -c "import json,sys; assert json.load(open(sys.argv[1]))[\"protocol_version\"] == 6" "$XHTTPTUNNEL_CONFIG_DIR/client-v6.json"
+
+            CFG_PROTOCOL_VERSION=0
+            validate_config
+            write_client_config "$XHTTPTUNNEL_CONFIG_DIR/client-legacy.json"
+            python3 -c "import json,sys; assert json.load(open(sys.argv[1]))[\"protocol_version\"] == 0" "$XHTTPTUNNEL_CONFIG_DIR/client-legacy.json"
+
+            CFG_PROTOCOL_VERSION=7
+            if validate_config >/dev/null 2>&1; then
+              echo "installer accepted unsupported protocol version 7" >&2
+              exit 1
+            fi
+          '
+
   race-and-network-stress:
     name: Race and repeated delay tests
     runs-on: ubuntu-latest
