@@ -502,6 +502,26 @@ func TestClientSelfSignCNSpreadsToSNIAndHost(t *testing.T) {
 	}
 }
 
+func TestGenConfigClientCanExplicitlySelectLegacyProtocol(t *testing.T) {
+	// Generated clients default to v6, but an explicit 0 preserves the
+	// compatibility path for servers that have not yet been upgraded.
+	s := mustSpec(t, "-mode", "client", "-protocol-version", "0", "-psk", "legacy-passphrase")
+	cfg := mustBuild(t, s)
+	if cfg.ProtocolVersion != 0 {
+		t.Fatalf("explicit protocol_version = %d, want legacy 0", cfg.ProtocolVersion)
+	}
+	if err := checkConfig(cfg, s.PSKExplicit).err(); err != nil {
+		t.Fatalf("explicit legacy client config rejected: %v", err)
+	}
+	var decoded FileConfig
+	if err := json.Unmarshal(mustRender(t, cfg, true), &decoded); err != nil {
+		t.Fatalf("decode rendered legacy config: %v", err)
+	}
+	if decoded.ProtocolVersion != 0 {
+		t.Fatalf("rendered protocol_version = %d, want 0", decoded.ProtocolVersion)
+	}
+}
+
 func TestGenConfigV6ProtocolVersionRequiresCanonicalPSK(t *testing.T) {
 	validPSK := strings.Repeat("ab", 32)
 	s := mustSpec(t, "-mode", "client", "-protocol-version", "6", "-psk", validPSK)
