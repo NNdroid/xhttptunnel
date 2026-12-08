@@ -468,10 +468,7 @@ jobs:
     name: Weak-network benchmarks (delay / jitter / loss)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Informational only: weak-network conditions are inherently noisy
-    # (random jitter and loss), so results are never used to gate CI. The
-    # benchmarks are visible in the step summary and artifact for trend
-    # observation.
+    # Informational only: impairment benchmarks are noisy and do not gate CI.
     continue-on-error: true
     env:
       BENCH_REGEX: 'Benchmark(XHTTPTunnel_ThroughCDN_72KB_(Delay|Jitter|Loss).*$|V6(Poll|Stream)_(H[123].*|Weak.*)$)'
@@ -485,71 +482,27 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run weak-network benchmarks
+      - name: Run v6 Poll and Stream latency benchmarks
         shell: bash
         run: |
           set -euo pipefail
           go test ./tunnel/ -run '^$' \
             -bench "$BENCH_REGEX" -benchmem \
-            -benchtime=3s -count=1 | tee weak-network.txt
+            -benchtime=1s -count=1 | tee weak-network.txt
 
       - name: Run packet-level jitter and loss matrix for v6 Poll and Stream
         shell: bash
         run: |
           set -euo pipefail
-          command -v tc >/dev/null || { echo "::error::iproute2 tc is required for packet-level impairment"; exit 1; }
+          command -v tc >/dev/null || { echo "::error::iproute2 tc is required"; exit 1; }
           cleanup() { sudo tc qdisc del dev lo root 2>/dev/null || true; }
           trap cleanup EXIT
-          regex='^BenchmarkV6(Poll|Stream)_H[123](_Concurrency(2|4|8))?        run: |
-          {
-            echo '### Weak-network and v6 Poll/Stream benchmarks (informational)'
-            echo ''
-            echo '> Not gated. Weak-network conditions are noisy; use these'
-            echo '> results to observe trends, not to detect regressions.'
-            echo '> V6Poll benchmarks compare 1/2/4/8 in-flight requests on H1/H2/H3;'
-            echo '> weak-delay variants exercise both v6 Poll and Stream at 50/100 ms.\n            echo '> V6Stream concurrency is the number of simultaneous tunnel connections.''
-            echo ''
-            echo '```'
-            cat weak-network.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload benchmark artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: weak-network-${{ github.sha }}
-          path: weak-network.txt
-          if-no-files-found: warn
-          retention-days: 14
-
+          regex='^BenchmarkV6(Poll|Stream)_H[123](_Concurrency(2|4|8))?$'
           for profile in "50ms 10ms 1%" "100ms 20ms 5%" "150ms 30ms 10%"; do
             read -r delay jitter loss <<< "$profile"
             echo "### netem delay=$delay jitter=$jitter loss=$loss" | tee -a weak-network.txt
             sudo tc qdisc replace dev lo root netem delay "$delay" "$jitter" distribution normal loss "$loss"
-            go test ./tunnel/ -run '^        run: |
-          {
-            echo '### Weak-network and v6 Poll concurrency benchmarks (informational)'
-            echo ''
-            echo '> Not gated. Weak-network conditions are noisy; use these'
-            echo '> results to observe trends, not to detect regressions.'
-            echo '> V6Poll benchmarks compare 1/2/4/8 in-flight requests on H1/H2/H3;'
-            echo '> weak-delay variants exercise both v6 Poll and Stream at 50/100 ms.\n            echo '> V6Stream concurrency is the number of simultaneous tunnel connections.''
-            echo ''
-            echo '```'
-            cat weak-network.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload benchmark artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: weak-network-${{ github.sha }}
-          path: weak-network.txt
-          if-no-files-found: warn
-          retention-days: 14
- -bench "$regex" -benchmem -benchtime=1s -count=1 | tee -a weak-network.txt
+            go test ./tunnel/ -run '^$' -bench "$regex" -benchmem -benchtime=1s -count=1 | tee -a weak-network.txt
             cleanup
           done
 
@@ -558,12 +511,12 @@ jobs:
         if: always()
         run: |
           {
-            echo '### Weak-network and v6 Poll concurrency benchmarks (informational)'
+            echo '### Weak-network and v6 Poll/Stream benchmarks (informational)'
             echo ''
-            echo '> Not gated. Weak-network conditions are noisy; use these'
-            echo '> results to observe trends, not to detect regressions.'
-            echo '> V6Poll benchmarks compare 1/2/4/8 in-flight requests on H1/H2/H3;'
-            echo '> weak-delay variants exercise both v6 Poll and Stream at 50/100 ms.\n            echo '> V6Stream concurrency is the number of simultaneous tunnel connections.''
+            echo '> Poll: 1/2/4/8 in-flight requests on H1/H2/H3.'
+            echo '> Stream: 1/2/4/8 independent tunnel connections on H1/H2/H3.'
+            echo '> Latency stress uses 50/100 ms; tc/netem adds packet-level jitter and loss.'
+            echo '> TCP retransmission and QUIC loss recovery remain enabled.'
             echo ''
             echo '```'
             cat weak-network.txt
