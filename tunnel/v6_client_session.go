@@ -90,7 +90,8 @@ func v6ClientSessionOffer(cfg *DialConfig) (sessionConfigOffer, error) {
 		MaxPollWorkers:  concurrency,
 		LongPollTimeout: longPollTimeout,
 		Modes:           modes,
-		PadBody:         true,
+		PadBody:                true,
+		EncryptRequestMetadata: true,
 	}
 	if err := validateV6SessionOffer(offer); err != nil {
 		return sessionConfigOffer{}, err
