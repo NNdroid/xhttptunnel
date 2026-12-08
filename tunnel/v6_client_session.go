@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"time"
@@ -240,6 +241,50 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	if observe := s.pollObserver; observe != nil {
 		observe(1)
 		defer observe(-1)
+	}
+	// httptrace is installed only for instrumented benchmarks/tests. It
+	// separates connection-pool acquisition, request transmission and server/
+	// network time-to-first-byte without adding callbacks to production Polls.
+	if observeStage != nil {
+		var traceMu sync.Mutex
+		var getConnAt, gotConnAt, wroteRequestAt time.Time
+		trace := &httptrace.ClientTrace{
+			GetConn: func(string) {
+				traceMu.Lock()
+				getConnAt = time.Now()
+				traceMu.Unlock()
+			},
+			GotConn: func(httptrace.GotConnInfo) {
+				now := time.Now()
+				traceMu.Lock()
+				started := getConnAt
+				gotConnAt = now
+				traceMu.Unlock()
+				if !started.IsZero() {
+					observeStage("http_connection_wait", now.Sub(started))
+				}
+			},
+			WroteRequest: func(httptrace.WroteRequestInfo) {
+				now := time.Now()
+				traceMu.Lock()
+				started := gotConnAt
+				wroteRequestAt = now
+				traceMu.Unlock()
+				if !started.IsZero() {
+					observeStage("http_request_write", now.Sub(started))
+				}
+			},
+			GotFirstResponseByte: func() {
+				now := time.Now()
+				traceMu.Lock()
+				started := wroteRequestAt
+				traceMu.Unlock()
+				if !started.IsZero() {
+					observeStage("http_first_byte_wait", now.Sub(started))
+				}
+			},
+		}
+		ctx = httptrace.WithClientTrace(ctx, trace)
 	}
 	started = time.Now()
 	response, err := postV6HandshakeBodyWithHost(ctx, s.httpClient, endpoint, record, s.hostOverride)
