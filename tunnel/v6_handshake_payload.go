@@ -405,7 +405,7 @@ func equalV6SessionOffers(a, b sessionConfigOffer) bool {
 		a.WindowSizeBytes != b.WindowSizeBytes ||
 		a.MaxPollWorkers != b.MaxPollWorkers ||
 		a.LongPollTimeout != b.LongPollTimeout ||
-		a.PadBody != b.PadBody || len(a.Modes) != len(b.Modes) {
+		a.PadBody != b.PadBody || a.EncryptRequestMetadata != b.EncryptRequestMetadata || len(a.Modes) != len(b.Modes) {
 		return false
 	}
 	for i := range a.Modes {
