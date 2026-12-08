@@ -92,6 +92,12 @@ func benchV6Stream(b *testing.B, alpn string, concurrency int, impairment time.D
 			}
 		}
 		conns[i] = conn
+		// Each v6 session consumes one handshake and one key-confirm request.
+		// Pace setup below the server's per-source Noise-work rate limit; the
+		// benchmark timer starts only after every Stream is established.
+		if i+1 < len(conns) {
+			time.Sleep(v6HandshakeRateWindow / 4)
+		}
 	}
 	defer func() {
 		for _, conn := range conns {
