@@ -197,7 +197,7 @@ func (st *serverState) serverSessionOffer() sessionConfigOffer {
 		LongPollTimeout:        timeout,
 		Modes:                  []string{"stream", "poll"},
 		PadBody:                true,
-		EncryptRequestMetadata: true,
+		EncryptRequestMetadata: offeredProtoVersion == 6,
 	}
 }
 

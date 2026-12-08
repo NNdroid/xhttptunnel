@@ -52,7 +52,8 @@ func TestV6StreamClientAdapterBridgesOneAuthenticatedGetPostPair(t *testing.T) {
 		MaxPollWorkers:  2,
 		LongPollTimeout: 5 * time.Second,
 		Modes:           []string{"stream"},
-		PadBody:         true,
+		PadBody:                true,
+		EncryptRequestMetadata: true,
 	}
 	layer, negotiated, sessionID, err := performV6NoiseHandshakeHTTP(
 		ctx, server.Client(), server.URL, basePath, encodedPSK,

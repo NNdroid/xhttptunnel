@@ -150,7 +150,7 @@ func TestV6CloseHTTPRejectsUnauthenticatedRecordWithoutRemovingSession(t *testin
 		t.Fatal(err)
 	}
 	id := hex.EncodeToString(sessionID[:])
-	request, err := http.NewRequest(http.MethodPost, server.URL+closePath+"?"+saltParam+"="+id, bytes.NewReader(make([]byte, v6CloseRecordBytes)))
+	request, err := http.NewRequest(http.MethodPost, server.URL+closePath+"?"+v6TestRouteQuery(t, psk, http.MethodPost, closePath, sessionID), bytes.NewReader(make([]byte, v6CloseRecordBytes)))
 	if err != nil {
 		t.Fatal(err)
 	}

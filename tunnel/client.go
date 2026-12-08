@@ -2681,6 +2681,12 @@ func (c *Client) OpenV6Session(ctx context.Context, network, target string) (*V6
 		return nil, err
 	}
 	session := newV6ClientSession(recordLayer, negotiated, sessionID, target, network, httpClient, origin, cfg.Path, cfg.Host, release)
+	psk, err := decodePSK(cfg.Password)
+	if err != nil {
+		session.CloseLocal()
+		return nil, err
+	}
+	session.routeKey = deriveV6RouteKey(psk)
 	if c.isClosed() {
 		failed = false
 		_ = session.Close()

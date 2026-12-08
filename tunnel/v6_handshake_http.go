@@ -351,6 +351,7 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 
 	serverOffer := st.serverSessionOffer()
 	serverOffer.ProtocolVersion = 6
+	serverOffer.EncryptRequestMetadata = true
 	negotiated, err := negotiateV6SessionConfig(clientPayload.Offer, serverOffer)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
