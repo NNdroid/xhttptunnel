@@ -374,3 +374,66 @@ func TestV6StreamHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 		t.Fatalf("POST response did not finish: %v", ctx.Err())
 	}
 }
+
+func TestV6StreamHTTPRejectsRouteCapsuleReplayAcrossMethods(t *testing.T) {
+	psk := [pskSize]byte{0xD8, 0xD9}
+	sessionID := [16]byte{0x91, 0x92, 0x93}
+	id := hex.EncodeToString(sessionID[:])
+	endpoint := v6StreamEndpointPath("/tunnel")
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	lifetimeCtx, cancelLifetime := context.WithCancel(context.Background())
+	defer cancelLifetime()
+	state := newServerState(8)
+	state.activeV6Sessions[id] = &activeV6Session{
+		recordLayer: serverLayer,
+		target:      "example.test:443",
+		network:     "tcp",
+		config: negotiatedSessionConfig{
+			ProtocolVersion: 6,
+			ChunkSizeBytes:  1024,
+			WindowSizeBytes: 1 << 20,
+			Mode:            "stream",
+		},
+		lifetimeCtx:    lifetimeCtx,
+		cancelLifetime: cancelLifetime,
+	}
+	listener := &XHTTPListener{connCh: make(chan *XHTTPConn, 1)}
+
+	for _, tc := range []struct {
+		name         string
+		sealMethod   string
+		replayMethod string
+	}{
+		{name: "GET capsule replayed as POST", sealMethod: http.MethodGet, replayMethod: http.MethodPost},
+		{name: "POST capsule replayed as GET", sealMethod: http.MethodPost, replayMethod: http.MethodGet},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := v6TestRouteQuery(t, psk, tc.sealMethod, endpoint, sessionID)
+			request := httptest.NewRequest(tc.replayMethod, endpoint+"?"+query, bytes.NewReader(nil))
+			if tc.replayMethod == http.MethodPost {
+				request.Header.Set("Content-Type", "application/octet-stream")
+			}
+			role := v6StreamDownlink
+			if tc.replayMethod == http.MethodPost {
+				role = v6StreamUplink
+			}
+			open, err := encodeV6StreamOpenHeader(clientLayer, testV6StreamID(byte(len(tc.name))), role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set(v6StreamOpenHeader, open)
+			response := httptest.NewRecorder()
+			state.handleV6StreamHTTP(response, request, endpoint, encodePSK(psk), listener)
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("replayed route capsule status = %d, want %d", response.Code, http.StatusBadRequest)
+			}
+			coordinator := state.activeV6Sessions[id].streamCoordinator()
+			coordinator.mu.Lock()
+			attached := coordinator.state != nil
+			coordinator.mu.Unlock()
+			if attached {
+				t.Fatal("cross-method route capsule replay attached a stream")
+			}
+		})
+	}
+}
