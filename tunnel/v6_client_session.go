@@ -206,13 +206,6 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	if s == nil {
 		return V6PollEnvelope{}, errV6RecordMalformed
 	}
-	inFlight := s.pollInFlight.Add(1)
-	for peak := s.maxPollInFlight.Load(); inFlight > peak; peak = s.maxPollInFlight.Load() {
-		if s.maxPollInFlight.CompareAndSwap(peak, inFlight) {
-			break
-		}
-	}
-	defer s.pollInFlight.Add(-1)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -224,6 +217,15 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	if err != nil {
 		return V6PollEnvelope{}, err
 	}
+	// Measure only the actual HTTP request/response lifetime, excluding local
+	// record sealing and route-capsule construction.
+	inFlight := s.pollInFlight.Add(1)
+	for peak := s.maxPollInFlight.Load(); inFlight > peak; peak = s.maxPollInFlight.Load() {
+		if s.maxPollInFlight.CompareAndSwap(peak, inFlight) {
+			break
+		}
+	}
+	defer s.pollInFlight.Add(-1)
 	response, err := postV6HandshakeBodyWithHost(ctx, s.httpClient, endpoint, record, s.hostOverride)
 	if err != nil {
 		return V6PollEnvelope{}, err
