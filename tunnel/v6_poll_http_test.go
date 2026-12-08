@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -308,11 +309,18 @@ func TestV6PollHTTPReturnsAuthenticatedCloseForClosedBridge(t *testing.T) {
 // v6DropPollResponseTransport lets the real server process a Poll, then
 // simulates the network losing its HTTP response before the client receives it.
 type v6DropPollResponseTransport struct {
-	base http.RoundTripper
-	drop atomic.Bool
+	base     http.RoundTripper
+	drop     atomic.Bool
+	mu       sync.Mutex
+	capsules []string
 }
 
 func (rt *v6DropPollResponseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/.well-known/v6/poll") {
+		rt.mu.Lock()
+		rt.capsules = append(rt.capsules, req.URL.Query().Get(saltParam))
+		rt.mu.Unlock()
+	}
 	resp, err := rt.base.RoundTrip(req)
 	if err != nil {
 		return nil, err
@@ -421,6 +429,24 @@ func TestV6PollHTTPRetryAfterLostHTTPResponseDoesNotDuplicateUplink(t *testing.T
 	}
 	if !dropTransport.drop.Load() {
 		t.Fatal("test did not drop the first Poll response")
+	}
+	dropTransport.mu.Lock()
+	capsules := append([]string(nil), dropTransport.capsules...)
+	dropTransport.mu.Unlock()
+	if len(capsules) != 2 {
+		t.Fatalf("Poll route capsule count = %d, want 2", len(capsules))
+	}
+	if capsules[0] == "" || capsules[1] == "" || capsules[0] == capsules[1] {
+		t.Fatalf("Poll retry did not use a fresh opaque route capsule: %q / %q", capsules[0], capsules[1])
+	}
+	for i, capsule := range capsules {
+		got, err := openV6RouteCapsule(capsule, http.MethodPost, pollPath, [][pskSize]byte{psk})
+		if err != nil {
+			t.Fatalf("open Poll route capsule %d: %v", i, err)
+		}
+		if got != sessionID {
+			t.Fatalf("Poll route capsule %d resolved session %x, want %x", i, got, sessionID)
+		}
 	}
 	_ = client.Close()
 }
