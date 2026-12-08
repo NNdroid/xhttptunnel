@@ -509,181 +509,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Keep the clean H1/H2/H3 throughput matrix statistically useful:
-          # eight measured transfers per case. The benchmark itself creates
-          # servers/sessions and Stream setup is intentionally rate-limited,
-          # so time-based auto-calibration (e.g. -benchtime=1s) can multiply
-          # setup cost into minutes per case.
-          base_regex='^BenchmarkV6(Poll|Stream)_H[123](_Concurrency(2|4|8))?
-
-      - name: Write results to step summary
-        shell: bash
-        if: always()
-        run: |
-          {
-            echo '### Weak-network and v6 Poll/Stream benchmarks (informational)'
-            echo ''
-            echo '> Poll: 1/2/4/8 in-flight requests on H1/H2/H3.'
-            echo '> Stream: 1/2/4/8 independent tunnel connections on H1/H2/H3.'
-            echo '> Latency stress uses 50/100 ms; tc/netem adds packet-level jitter and loss.'
-            echo '> TCP retransmission and QUIC loss recovery remain enabled.'
-            echo ''
-            echo '```'
-            cat weak-network.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload benchmark artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: weak-network-${{ github.sha }}
-          path: weak-network.txt
-          if-no-files-found: warn
-          retention-days: 14
-
-          weak_regex='^BenchmarkV6(Poll|Stream)_Weak.*
-
-      - name: Write results to step summary
-        shell: bash
-        if: always()
-        run: |
-          {
-            echo '### Weak-network and v6 Poll/Stream benchmarks (informational)'
-            echo ''
-            echo '> Poll: 1/2/4/8 in-flight requests on H1/H2/H3.'
-            echo '> Stream: 1/2/4/8 independent tunnel connections on H1/H2/H3.'
-            echo '> Latency stress uses 50/100 ms; tc/netem adds packet-level jitter and loss.'
-            echo '> TCP retransmission and QUIC loss recovery remain enabled.'
-            echo ''
-            echo '```'
-            cat weak-network.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload benchmark artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: weak-network-${{ github.sha }}
-          path: weak-network.txt
-          if-no-files-found: warn
-          retention-days: 14
-
-          cdn_regex='^BenchmarkXHTTPTunnel_ThroughCDN_72KB_(Delay|Jitter|Loss).*
-
-      - name: Write results to step summary
-        shell: bash
-        if: always()
-        run: |
-          {
-            echo '### Weak-network and v6 Poll/Stream benchmarks (informational)'
-            echo ''
-            echo '> Poll: 1/2/4/8 in-flight requests on H1/H2/H3.'
-            echo '> Stream: 1/2/4/8 independent tunnel connections on H1/H2/H3.'
-            echo '> Latency stress uses 50/100 ms; tc/netem adds packet-level jitter and loss.'
-            echo '> TCP retransmission and QUIC loss recovery remain enabled.'
-            echo ''
-            echo '```'
-            cat weak-network.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload benchmark artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: weak-network-${{ github.sha }}
-          path: weak-network.txt
-          if-no-files-found: warn
-          retention-days: 14
-
-          go test ./tunnel/ -run '^
-
-      - name: Write results to step summary
-        shell: bash
-        if: always()
-        run: |
-          {
-            echo '### Weak-network and v6 Poll/Stream benchmarks (informational)'
-            echo ''
-            echo '> Poll: 1/2/4/8 in-flight requests on H1/H2/H3.'
-            echo '> Stream: 1/2/4/8 independent tunnel connections on H1/H2/H3.'
-            echo '> Latency stress uses 50/100 ms; tc/netem adds packet-level jitter and loss.'
-            echo '> TCP retransmission and QUIC loss recovery remain enabled.'
-            echo ''
-            echo '```'
-            cat weak-network.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload benchmark artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: weak-network-${{ github.sha }}
-          path: weak-network.txt
-          if-no-files-found: warn
-          retention-days: 14
- -bench "$base_regex" -benchmem -benchtime=8x -count=1 | tee weak-network.txt
+          # Fixed iteration counts avoid repeated server/session setup during
+          # Go's time-based benchmark calibration.
+          base_regex='^BenchmarkV6(Poll|Stream)_H[123](_Concurrency(2|4|8))?$'
+          weak_regex='^BenchmarkV6(Poll|Stream)_Weak.*$'
+          cdn_regex='^BenchmarkXHTTPTunnel_ThroughCDN_72KB_(Delay|Jitter|Loss).*$'
+          go test ./tunnel/ -run '^$' -bench "$base_regex" -benchmem -benchtime=8x -count=1 | tee weak-network.txt
           echo '### Deterministic 50/100ms latency profiles (one measured transfer per case)' | tee -a weak-network.txt
-          go test ./tunnel/ -run '^
-
-      - name: Write results to step summary
-        shell: bash
-        if: always()
-        run: |
-          {
-            echo '### Weak-network and v6 Poll/Stream benchmarks (informational)'
-            echo ''
-            echo '> Poll: 1/2/4/8 in-flight requests on H1/H2/H3.'
-            echo '> Stream: 1/2/4/8 independent tunnel connections on H1/H2/H3.'
-            echo '> Latency stress uses 50/100 ms; tc/netem adds packet-level jitter and loss.'
-            echo '> TCP retransmission and QUIC loss recovery remain enabled.'
-            echo ''
-            echo '```'
-            cat weak-network.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload benchmark artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: weak-network-${{ github.sha }}
-          path: weak-network.txt
-          if-no-files-found: warn
-          retention-days: 14
- -bench "$weak_regex" -benchmem -benchtime=1x -count=1 | tee -a weak-network.txt
+          go test ./tunnel/ -run '^$' -bench "$weak_regex" -benchmem -benchtime=1x -count=1 | tee -a weak-network.txt
           echo '### CDN delay/jitter/loss profiles (one measured transfer per case)' | tee -a weak-network.txt
-          go test ./tunnel/ -run '^
-
-      - name: Write results to step summary
-        shell: bash
-        if: always()
-        run: |
-          {
-            echo '### Weak-network and v6 Poll/Stream benchmarks (informational)'
-            echo ''
-            echo '> Poll: 1/2/4/8 in-flight requests on H1/H2/H3.'
-            echo '> Stream: 1/2/4/8 independent tunnel connections on H1/H2/H3.'
-            echo '> Latency stress uses 50/100 ms; tc/netem adds packet-level jitter and loss.'
-            echo '> TCP retransmission and QUIC loss recovery remain enabled.'
-            echo ''
-            echo '```'
-            cat weak-network.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload benchmark artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: weak-network-${{ github.sha }}
-          path: weak-network.txt
-          if-no-files-found: warn
-          retention-days: 14
- -bench "$cdn_regex" -benchmem -benchtime=1x -count=1 | tee -a weak-network.txt
+          go test ./tunnel/ -run '^$' -bench "$cdn_regex" -benchmem -benchtime=1x -count=1 | tee -a weak-network.txt
 
       - name: Run packet-level jitter and loss matrix for v6 Poll and Stream
         shell: bash
@@ -692,69 +527,12 @@ jobs:
           command -v tc >/dev/null || { echo "::error::iproute2 tc is required"; exit 1; }
           cleanup() { sudo tc qdisc del dev lo root 2>/dev/null || true; }
           trap cleanup EXIT
-          regex='^BenchmarkV6(Poll|Stream)_H[123](_Concurrency(2|4|8))?
-
-      - name: Write results to step summary
-        shell: bash
-        if: always()
-        run: |
-          {
-            echo '### Weak-network and v6 Poll/Stream benchmarks (informational)'
-            echo ''
-            echo '> Poll: 1/2/4/8 in-flight requests on H1/H2/H3.'
-            echo '> Stream: 1/2/4/8 independent tunnel connections on H1/H2/H3.'
-            echo '> Latency stress uses 50/100 ms; tc/netem adds packet-level jitter and loss.'
-            echo '> TCP retransmission and QUIC loss recovery remain enabled.'
-            echo ''
-            echo '```'
-            cat weak-network.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload benchmark artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: weak-network-${{ github.sha }}
-          path: weak-network.txt
-          if-no-files-found: warn
-          retention-days: 14
-
+          regex='^BenchmarkV6(Poll|Stream)_H[123](_Concurrency(2|4|8))?$'
           for profile in "50ms 10ms 1%" "100ms 20ms 5%" "150ms 30ms 10%"; do
             read -r delay jitter loss <<< "$profile"
             echo "### netem delay=$delay jitter=$jitter loss=$loss (one measured transfer per case)" | tee -a weak-network.txt
             sudo tc qdisc replace dev lo root netem delay "$delay" "$jitter" distribution normal loss "$loss"
-            # One fixed iteration avoids Go's benchmark calibration repeating
-            # expensive per-case server/session setup. All 1/2/4/8 concurrency
-            # cases remain present for Poll and independent Stream sessions.
-            go test ./tunnel/ -run '^
-
-      - name: Write results to step summary
-        shell: bash
-        if: always()
-        run: |
-          {
-            echo '### Weak-network and v6 Poll/Stream benchmarks (informational)'
-            echo ''
-            echo '> Poll: 1/2/4/8 in-flight requests on H1/H2/H3.'
-            echo '> Stream: 1/2/4/8 independent tunnel connections on H1/H2/H3.'
-            echo '> Latency stress uses 50/100 ms; tc/netem adds packet-level jitter and loss.'
-            echo '> TCP retransmission and QUIC loss recovery remain enabled.'
-            echo ''
-            echo '```'
-            cat weak-network.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload benchmark artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: weak-network-${{ github.sha }}
-          path: weak-network.txt
-          if-no-files-found: warn
-          retention-days: 14
- -bench "$regex" -benchmem -benchtime=1x -count=1 | tee -a weak-network.txt
+            go test ./tunnel/ -run '^$' -bench "$regex" -benchmem -benchtime=1x -count=1 | tee -a weak-network.txt
             cleanup
           done
 
@@ -770,16 +548,14 @@ jobs:
             echo '> Latency stress uses 50/100 ms; tc/netem adds packet-level jitter and loss.'
             echo '> TCP retransmission and QUIC loss recovery remain enabled.'
             echo ''
-            echo '```'
             cat weak-network.txt
-            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload benchmark artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: weak-network-${{ github.sha }}
+          name: weak-network-benchmarks
           path: weak-network.txt
           if-no-files-found: warn
           retention-days: 14
