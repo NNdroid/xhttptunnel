@@ -565,7 +565,7 @@ func main() {
 	case "help", "-h", "--help":
 		printUsage()
 	case "server":
-		cfg, cfgPath := resolveConfig(os.Args[2:])
+		cfg, cfgPath := resolveConfigForMode(os.Args[2:], "server")
 		initLogger(cfg.LogLevel)
 		defer logger.Sync()
 		applyEngineTuning(cfg)
@@ -573,7 +573,7 @@ func main() {
 			logger.Fatal("❌ server failed to start", zap.Error(err))
 		}
 		if cfg.PSK == "" {
-			logger.Fatal("❌ PSK not configured; the server subcommand will not use a public default password. Set a strong random PSK explicitly, or opt into open mode via the config file")
+			logger.Fatal("❌ PSK not configured; the server requires an explicit non-empty PSK")
 		}
 		if isPlaceholderPSK(cfg.PSK) {
 			logger.Fatal("❌ refusing an example PSK; configure a deployment-specific strong random password")
@@ -587,7 +587,7 @@ func main() {
 		applyEngineTuning(cfg)
 		applyClientDefaults(cfg)
 		if cfg.PSK == "" {
-			logger.Fatal("❌ PSK not configured; the client subcommand will not use a public default password. Set the server's PSK explicitly, or opt into unauthenticated mode via the config file")
+			logger.Fatal("❌ PSK not configured; the client requires the server's non-empty PSK")
 		}
 		if isPlaceholderPSK(cfg.PSK) {
 			logger.Fatal("❌ refusing an example PSK; set the password the server actually uses")
@@ -606,6 +606,14 @@ func main() {
 // configuration file is now the single source of truth, and built-in defaults
 // are applied per subcommand so the program still runs with zero configuration.
 func resolveConfig(args []string) (*FileConfig, string) {
+	return resolveConfigForMode(args, "")
+}
+
+// resolveConfigForMode also receives the subcommand because a server command
+// may omit mode from its config file. The protocol-version override is client
+// only, so relying solely on cfg.Mode would let server -protocol-version 6
+// slip through when the config has no explicit mode.
+func resolveConfigForMode(args []string, commandMode string) (*FileConfig, string) {
 	fs := flag.NewFlagSet("xhttptunnel", flag.ExitOnError)
 	cfgPath := fs.String("c", "", "Path to configuration file")
 	confPath := fs.String("config", "", "Path to configuration file")
@@ -638,13 +646,27 @@ func resolveConfig(args []string) (*FileConfig, string) {
 	}
 	applyEnvOverrides(cfg)
 	if protocolVersionSet {
-		if strings.EqualFold(cfg.Mode, "server") {
-			fmt.Fprintln(os.Stderr, "-protocol-version is a client-only option")
+		mode := strings.TrimSpace(commandMode)
+		if mode == "" {
+			mode = cfg.Mode
+		}
+		if err := validateProtocolVersionMode(mode, true); err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
 		cfg.ProtocolVersion = *protocolVersion
 	}
 	return cfg, cp
+}
+
+// validateProtocolVersionMode keeps the CLI's client-only wire-version
+// override out of server startup, including server subcommands whose config
+// omits the optional mode field.
+func validateProtocolVersionMode(mode string, explicitlySet bool) error {
+	if explicitlySet && strings.EqualFold(strings.TrimSpace(mode), "server") {
+		return fmt.Errorf("-protocol-version is a client-only option")
+	}
+	return nil
 }
 
 // startClient builds a tunnel.Client from the resolved configuration and runs
