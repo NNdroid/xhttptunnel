@@ -39,14 +39,44 @@ func TestV6ConcurrentPollE2E_H1H2H3(t *testing.T) {
 				psk[i] = byte(i + len(tc.alpn) + 1)
 			}
 			secret := encodePSK(psk)
-			origin, err := ListenXHTTP(ctx, tc.scheme, "/stream", secret, certFile, keyFile, "")
-			if err != nil {
-				t.Fatalf("start %s origin: %v", tc.name, err)
-			}
-			defer origin.Close()
-			serveAcceptedTCPEcho(t, ctx, origin)
 
-			serverURL, err := url.Parse("https://" + origin.Addr().String() + "/stream")
+			// NewServer owns an isolated session registry. ListenXHTTP uses the
+			// package-global registry, so repeated protocol subtests can inherit
+			// per-IP/session admission state from unrelated tests.
+			server, err := NewServer(ServerConfig{
+				Listen:        tc.scheme,
+				Path:          "/stream",
+				PSK:           secret,
+				CertFile:      certFile,
+				KeyFile:       keyFile,
+				AllowedTargets: []string{"tcp://" + echoAddr},
+				MaxSessions:   16,
+			})
+			if err != nil {
+				t.Fatalf("create %s origin: %v", tc.name, err)
+			}
+			defer server.Close()
+
+			serverCtx, stopServer := context.WithCancel(ctx)
+			defer stopServer()
+			serverErr := make(chan error, 1)
+			go func() { serverErr <- server.ListenAndServe(serverCtx) }()
+
+			var addr net.Addr
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+			for addr == nil {
+				select {
+				case err := <-serverErr:
+					t.Fatalf("start %s origin: %v", tc.name, err)
+				case <-ctx.Done():
+					t.Fatalf("start %s origin: %v", tc.name, ctx.Err())
+				case <-ticker.C:
+					addr = server.Addr()
+				}
+			}
+
+			serverURL, err := url.Parse("https://" + addr.String() + "/stream")
 			if err != nil {
 				t.Fatalf("parse %s URL: %v", tc.name, err)
 			}
