@@ -137,6 +137,10 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		}
 	}
 	b.StopTimer()
+	// SetBytes reports one-way payload goodput for compatibility with older
+	// benchmark dashboards. Also expose aggregate uplink+downlink throughput
+	// so the full-duplex echo workload has an unambiguous byte accounting.
+	b.ReportMetric(float64(2*len(payload)*b.N)/b.Elapsed().Seconds()/1e6, "duplex_MB/s")
 
 	peak := pollPeak.Load()
 	b.ReportMetric(float64(peak), "poll_req_peak")
