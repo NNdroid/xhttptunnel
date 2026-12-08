@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -56,6 +57,12 @@ type V6Session struct {
 	release      func()
 	closeOnce    sync.Once
 	closeErr     error
+
+	// These counters observe the real client-side Poll request concurrency.
+	// They are intentionally private; they support diagnostics and benchmarks
+	// without changing the public session API.
+	pollInFlight    atomic.Int32
+	maxPollInFlight atomic.Int32
 }
 
 func v6ClientSessionOffer(cfg *DialConfig) (sessionConfigOffer, error) {
@@ -199,6 +206,13 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	if s == nil {
 		return V6PollEnvelope{}, errV6RecordMalformed
 	}
+	inFlight := s.pollInFlight.Add(1)
+	for peak := s.maxPollInFlight.Load(); inFlight > peak; peak = s.maxPollInFlight.Load() {
+		if s.maxPollInFlight.CompareAndSwap(peak, inFlight) {
+			break
+		}
+	}
+	defer s.pollInFlight.Add(-1)
 	if ctx == nil {
 		ctx = context.Background()
 	}

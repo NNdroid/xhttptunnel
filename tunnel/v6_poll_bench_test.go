@@ -84,10 +84,15 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		b.Fatal(err)
 	}
 	defer client.Close()
-	conn, err := client.DialV6Context(ctx, "tcp", echoAddr)
+	session, err := client.OpenV6Session(ctx, "tcp", echoAddr)
 	if err != nil {
 		b.Fatal(err)
 	}
+	if got := session.Info().MaxConcurrentPollRequests; got != concurrency {
+		_ = session.CloseLocal()
+		b.Fatalf("negotiated Poll concurrency = %d, want %d", got, concurrency)
+	}
+	conn := newV6PollXHTTPConn(ctx, session, stringAddr("v6-poll-bench-local"), stringAddr(server.Addr().String()), client.lg())
 	defer conn.Close()
 
 	received := make([]byte, len(payload))
@@ -120,17 +125,9 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	}
 	b.StopTimer()
 
-	server.state.sessionsMu.RLock()
-	var peak int32
-	for _, active := range server.state.activeV6Sessions {
-		if active.config.Mode == "poll" {
-			peak = active.maxPollInFlight.Load()
-			break
-		}
-	}
-	server.state.sessionsMu.RUnlock()
+	peak := session.maxPollInFlight.Load()
 	if peak < int32(concurrency) {
-		b.Fatalf("observed peak in-flight Poll requests = %d, want at least %d", peak, concurrency)
+		b.Fatalf("observed peak client-side in-flight Poll requests = %d, want at least %d", peak, concurrency)
 	}
 
 }
