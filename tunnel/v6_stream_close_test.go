@@ -9,10 +9,16 @@ import (
 )
 
 // A graceful Stream shutdown must wake an application goroutine parked in
-// Read immediately; waiting for the HTTP close handshake first can otherwise
-// leave the local socket blocked for the full close grace period.
-func TestMeekVirtualConnRequestCloseUnblocksRead(t *testing.T) {
-	conn := newMeekVirtualConn("request-close-read", nil, nil, zap.NewNop())
+// Read before the HTTP close handshake finishes.
+func TestV6StreamCloseUnblocksReadBeforeCloserReturns(t *testing.T) {
+	vc := newMeekVirtualConn("request-close-read", nil, nil, zap.NewNop())
+	finishCloser := make(chan struct{})
+	conn := newRawXHTTPConn(vc, vc, func() error {
+		vc.requestClose()
+		<-finishCloser
+		return nil
+	}, nil, nil, vc)
+
 	readStarted := make(chan struct{})
 	readResult := make(chan error, 1)
 	go func() {
@@ -22,21 +28,32 @@ func TestMeekVirtualConnRequestCloseUnblocksRead(t *testing.T) {
 	}()
 	<-readStarted
 
-	// Give Read a chance to park on readCond before requesting shutdown.
+	// Give Read a chance to park on readCond before starting Close.
 	select {
 	case err := <-readResult:
-		t.Fatalf("Read returned before shutdown: %v", err)
+		t.Fatalf("Read returned before Close: %v", err)
 	case <-time.After(20 * time.Millisecond):
 	}
 
-	conn.requestClose()
+	closeResult := make(chan error, 1)
+	go func() { closeResult <- conn.Close() }()
 	select {
 	case err := <-readResult:
 		if err != io.EOF {
 			t.Fatalf("Read error = %v, want EOF", err)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("requestClose did not wake the blocked Read")
+		t.Fatal("Close did not wake the blocked Read before its closer returned")
 	}
-	_ = conn.Close()
+
+	close(finishCloser)
+	select {
+	case err := <-closeResult:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close did not return after the closer was released")
+	}
+	_ = vc.Close()
 }
