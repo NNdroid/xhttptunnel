@@ -146,7 +146,8 @@ func negotiateSessionConfig(client, server sessionConfigOffer) (negotiatedSessio
 		MaxPollWorkers:  minInt(client.MaxPollWorkers, server.MaxPollWorkers),
 		LongPollTimeout: server.LongPollTimeout,
 		Mode:            mode,
-		PadBody:         client.PadBody && server.PadBody,
+		PadBody:                client.PadBody && server.PadBody,
+		EncryptRequestMetadata: client.EncryptRequestMetadata && server.EncryptRequestMetadata,
 	}, nil
 }
 
