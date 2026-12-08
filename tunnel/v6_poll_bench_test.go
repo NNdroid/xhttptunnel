@@ -192,18 +192,22 @@ func (c *v6BenchDelayConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-func BenchmarkV6Poll_H1(b *testing.B)              { benchV6Poll(b, "h1", 1, 0) }
-func BenchmarkV6Poll_H1_Concurrency2(b *testing.B) { benchV6Poll(b, "h1", 2, 0) }
-func BenchmarkV6Poll_H1_Concurrency4(b *testing.B) { benchV6Poll(b, "h1", 4, 0) }
-func BenchmarkV6Poll_H1_Concurrency8(b *testing.B) { benchV6Poll(b, "h1", 8, 0) }
-func BenchmarkV6Poll_H2(b *testing.B)              { benchV6Poll(b, "h2", 1, 0) }
-func BenchmarkV6Poll_H2_Concurrency2(b *testing.B) { benchV6Poll(b, "h2", 2, 0) }
-func BenchmarkV6Poll_H2_Concurrency4(b *testing.B) { benchV6Poll(b, "h2", 4, 0) }
-func BenchmarkV6Poll_H2_Concurrency8(b *testing.B) { benchV6Poll(b, "h2", 8, 0) }
-func BenchmarkV6Poll_H3(b *testing.B)              { benchV6Poll(b, "h3", 1, 0) }
-func BenchmarkV6Poll_H3_Concurrency2(b *testing.B) { benchV6Poll(b, "h3", 2, 0) }
-func BenchmarkV6Poll_H3_Concurrency4(b *testing.B) { benchV6Poll(b, "h3", 4, 0) }
-func BenchmarkV6Poll_H3_Concurrency8(b *testing.B) { benchV6Poll(b, "h3", 8, 0) }
+// The base concurrency matrix uses a small deterministic I/O delay so
+// data-bearing Poll responses overlap long enough to observe the configured
+// request slots. The 50/100 ms cases below remain the explicit high-latency
+// profiles; this 5 ms floor is not intended as a WAN latency measurement.
+func BenchmarkV6Poll_H1(b *testing.B)              { benchV6Poll(b, "h1", 1, 5*time.Millisecond) }
+func BenchmarkV6Poll_H1_Concurrency2(b *testing.B) { benchV6Poll(b, "h1", 2, 5*time.Millisecond) }
+func BenchmarkV6Poll_H1_Concurrency4(b *testing.B) { benchV6Poll(b, "h1", 4, 5*time.Millisecond) }
+func BenchmarkV6Poll_H1_Concurrency8(b *testing.B) { benchV6Poll(b, "h1", 8, 5*time.Millisecond) }
+func BenchmarkV6Poll_H2(b *testing.B)              { benchV6Poll(b, "h2", 1, 5*time.Millisecond) }
+func BenchmarkV6Poll_H2_Concurrency2(b *testing.B) { benchV6Poll(b, "h2", 2, 5*time.Millisecond) }
+func BenchmarkV6Poll_H2_Concurrency4(b *testing.B) { benchV6Poll(b, "h2", 4, 5*time.Millisecond) }
+func BenchmarkV6Poll_H2_Concurrency8(b *testing.B) { benchV6Poll(b, "h2", 8, 5*time.Millisecond) }
+func BenchmarkV6Poll_H3(b *testing.B)              { benchV6Poll(b, "h3", 1, 5*time.Millisecond) }
+func BenchmarkV6Poll_H3_Concurrency2(b *testing.B) { benchV6Poll(b, "h3", 2, 5*time.Millisecond) }
+func BenchmarkV6Poll_H3_Concurrency4(b *testing.B) { benchV6Poll(b, "h3", 4, 5*time.Millisecond) }
+func BenchmarkV6Poll_H3_Concurrency8(b *testing.B) { benchV6Poll(b, "h3", 8, 5*time.Millisecond) }
 
 func BenchmarkV6Poll_WeakDelay50ms_Concurrency1(b *testing.B) {
 	benchV6Poll(b, "h1", 1, 50*time.Millisecond)
