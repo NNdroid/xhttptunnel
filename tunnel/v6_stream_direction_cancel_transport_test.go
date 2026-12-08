@@ -99,7 +99,7 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 						t.Fatalf("open Stream adapter: %v", err)
 					}
 					defer conn.Close()
-	
+
 					seen := make(map[string]bool, 2)
 					for len(seen) != 2 {
 						select {
@@ -112,7 +112,7 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 					if !directional.cancelMethod(method) {
 						t.Fatalf("missing cancellation handle for %s", method)
 					}
-	
+
 					_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
 					if _, readErr := conn.Read(make([]byte, 1)); readErr == nil {
 						t.Fatalf("Stream remained readable after cancelling %s", method)
@@ -125,7 +125,7 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 							t.Fatalf("cancelling %s did not record terminal failure (conn=%T, read=%v)", method, conn, readErr)
 						}
 					}
-	
+
 					if ctx.Err() != nil {
 						t.Fatalf("cancelling only %s unexpectedly cancelled the parent session context: %v", method, ctx.Err())
 					}
@@ -226,6 +226,6 @@ func TestV6StreamSingleDirectionCancellation_H1H2H3(t *testing.T) {
 					}
 				})
 			}
-			})
+		})
 	}
 }
