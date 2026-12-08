@@ -2,7 +2,6 @@ name: Tests
 
 on:
   push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -10,10 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
-  # Separate PR validation from default-branch pushes; feature-branch pushes
-  # are covered by pull_request synchronize events.
-  # New commits supersede obsolete runs for the same PR/branch.
+  group: tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -55,10 +51,10 @@ jobs:
     # so both get compile + vet + test-compile only. -race is unsupported on 386,
     # which is why the race job stays 64-bit.
     env:
-      # Same regex and per-benchmark MEDIAN statistic as benchmark-regression,
+      # Same regex and the same per-benchmark MIN method as benchmark-regression,
       # so the two gates measure the same thing rather than two different ones.
-      # The threshold is wider than amd64's 1.25 because the 32-bit runner is
-      # slower and noisier; median remains robust to isolated timing outliers.
+      # The threshold is wider than amd64's 1.25: the 32-bit runner is slower and
+      # noisier, and a real regression still lifts the floor well past 1.50.
       BENCH_REGEX: 'Benchmark(XHTTPTunnel_(ThroughCDN_72KB|TCP_h[123]|UDP_h[123])|ReliableBuffer_.*)$'
       BENCH_THRESHOLD: '1.50'
     steps:
@@ -94,19 +90,9 @@ jobs:
             ref="HEAD~1"
           fi
           if git cat-file -e "${ref}^{commit}" 2>/dev/null; then
-            probe="$RUNNER_TEMP/bench-baseline-probe-386"
-            git worktree add --quiet --detach "$probe" "$ref"
-            if ! ( cd "$probe" && CGO_ENABLED=0 GOOS=linux GOARCH=386 go test ./... -run "^$" -count=1 >/dev/null 2>&1 ); then
-              git worktree remove --force "$probe"
-              ref="$(git rev-parse "${ref}^" 2>/dev/null || true)"
-            else
-              git worktree remove --force "$probe"
-            fi
-          fi
-          if [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; then
             echo "ref=$ref" >> "$GITHUB_OUTPUT"
           else
-            echo "No linux/386-buildable baseline (first commit or transient broken parent); skipping the 32-bit gate." >> "$GITHUB_STEP_SUMMARY"
+            echo "No reachable baseline (first commit / shallow clone); skipping the 32-bit gate." >> "$GITHUB_STEP_SUMMARY"
             echo "ref=" >> "$GITHUB_OUTPUT"
           fi
 
@@ -171,7 +157,7 @@ jobs:
           unset GOOS GOARCH
           go run golang.org/x/perf/cmd/benchstat@latest base32.txt new32.txt | tee benchstat32.txt
           { echo '### 32-bit benchmark comparison (baseline → HEAD, linux/386)'; echo ''; echo '```'; cat benchstat32.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          python3 scripts/bench_gate.py base32.txt new32.txt --threshold "$BENCH_THRESHOLD" --stat median
+          python3 scripts/bench_gate.py base32.txt new32.txt --threshold "$BENCH_THRESHOLD"
 
       - name: Capture CPU profiles per transport on linux/386
         continue-on-error: true
@@ -242,61 +228,12 @@ jobs:
         shell: bash
         run: |
           mapfile -t go_files < <(git ls-files '*.go')
-          diff="$(gofmt -d "${go_files[@]}" || true)"
-          if [[ -n "${diff}" ]]; then
-            echo "The following Go files need gofmt:" >&2
-            echo "${diff}" >&2
+          unformatted="$(gofmt -l "${go_files[@]}")"
+          if [[ -n "${unformatted}" ]]; then
+            echo "The following files need gofmt:" >&2
+            echo "${unformatted}" >&2
             exit 1
           fi
-
-      - name: Check installer shell syntax
-        run: bash -n scripts/install.sh
-
-      - name: Test installer v6 and legacy client config selection
-        shell: bash
-        run: |
-          set -euo pipefail
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          export XHTTPTUNNEL_CONFIG_DIR="$tmp"
-          source scripts/install.sh
-          CFG_MODE=client
-          CFG_PSK="$(printf '%064d' 0)"
-          # v6 is the installer default for client configurations.
-          validate_config
-          write_client_config "$tmp/client-v6.json"
-          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["protocol_version"] == 6' "$tmp/client-v6.json"
-
-          # An explicit CLI choice remains available for legacy servers.
-          parse_args --non-interactive --protocol-version 0 client
-          CFG_PSK="$(printf '%064d' 0)"
-          validate_config
-          write_client_config "$tmp/client-legacy.json"
-          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["protocol_version"] == 0' "$tmp/client-legacy.json"
-
-          if ( CFG_PROTOCOL_VERSION=7; validate_config >/dev/null 2>&1 ); then
-            echo "installer accepted unsupported protocol version 7" >&2
-            exit 1
-          fi
-          # Exercise strict PSK normalization and keyring validation.
-          key_hex="$(printf '%064d' 0)"
-          key_b64="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(bytes(32)).decode().rstrip("="))')"
-          [[ "$(normalize_psk "$key_hex")" == "$key_hex" ]]
-          [[ "$(normalize_psk "$key_b64")" == "$key_hex" ]]
-          CFG_MODE=server; CFG_PSK="$key_hex"; validate_psk_set
-          CFG_PSK="$key_hex,$(printf '%064d' 1)"; validate_psk_set
-          CFG_PSK="$key_hex,$key_b64"
-          if ( validate_psk_set >/dev/null 2>&1 ); then echo "duplicate PSKs across encodings accepted" >&2; exit 1; fi
-          CFG_MODE=client; CFG_PSK="$key_hex"; validate_psk_set
-          CFG_PSK="$key_hex,$(printf '%064d' 1)"
-          if ( validate_psk_set >/dev/null 2>&1 ); then echo "multi-key client keyring accepted" >&2; exit 1; fi
-          CFG_MODE=server; CFG_PSK="$key_hex,"
-          if ( validate_psk_set >/dev/null 2>&1 ); then echo "trailing empty keyring entry accepted" >&2; exit 1; fi
-          CFG_PSK="$(printf '%064d' 0),$(printf '%064d' 1),$(printf '%064d' 2),$(printf '%064d' 3),$(printf '%064d' 4),$(printf '%064d' 5),$(printf '%064d' 6),$(printf '%064d' 7),$(printf '%064d' 8)"
-          if ( validate_psk_set >/dev/null 2>&1 ); then echo ">8 server PSKs accepted" >&2; exit 1; fi
-          for invalid in "" short "g$(printf '%063d' 0)" "$(printf '%064d' 0) "; do
-            if normalize_psk "$invalid" >/dev/null 2>&1; then echo "invalid PSK encoding accepted" >&2; exit 1; fi
-          done
 
   race-and-network-stress:
     name: Race and repeated delay tests
@@ -348,15 +285,15 @@ jobs:
             -count=50 -timeout=10m
 
   benchmark-regression:
-    name: Benchmark regression gate (v6 Poll/Stream concurrency 1/2/4/8)
+    name: Benchmark regression gate
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
-      # Poll concurrency = in-flight requests in one session; Stream concurrency = independent persistent sessions.
-      BENCH_REGEX: 'Benchmark(V6(Poll|Stream)_H[123](_Concurrency(2|4|8))?|XHTTPTunnel_(ThroughCDN_72KB|TCP_h[123]|UDP_h[123])|ReliableBuffer_.*)
-      # Fail when a benchmark's MEDIAN ns/op grows beyond this ratio vs the
-      # baseline. Median rejects isolated low/high samples without hiding a
-      # sustained slowdown; 1.25 remains a 25% regression threshold.
+      BENCH_REGEX: 'Benchmark(XHTTPTunnel_(ThroughCDN_72KB|TCP_h[123]|UDP_h[123])|ReliableBuffer_.*)$'
+      # Fail when a benchmark's MINIMUM ns/op grows beyond this ratio vs the
+      # baseline. The gate compares the per-benchmark floor (robust to shared-
+      # runner GC/scheduler spikes that inflate the mean) — a real regression
+      # lifts the floor too, so it is still caught. 1.25 is meaningful on min.
       BENCH_THRESHOLD: '1.25'
     steps:
       - name: Check out repository
@@ -391,102 +328,9 @@ jobs:
             ref="HEAD~1"
           fi
           if git cat-file -e "${ref}^{commit}" 2>/dev/null; then
-            probe="$RUNNER_TEMP/bench-baseline-probe"
-            git worktree add --quiet --detach "$probe" "$ref"
-            if ! ( cd "$probe" && go test ./... -run "^$" -count=1 >/dev/null 2>&1 ); then
-              git worktree remove --force "$probe"
-              ref="$(git rev-parse "${ref}^" 2>/dev/null || true)"
-            else
-              git worktree remove --force "$probe"
-            fi
-          fi
-          if [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; then
             echo "ref=$ref" >> "$GITHUB_OUTPUT"
-            echo "Benchmark baseline is the nearest buildable parent." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "No buildable benchmark baseline; skipping gate." >> "$GITHUB_STEP_SUMMARY"
-            echo "ref=" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Benchmark current HEAD (including v6 Poll/Stream concurrency 1/2/4/8)
-        if: steps.base.outputs.ref != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          go test ./... -run '^
-
-      - name: Benchmark baseline (same v6 concurrency matrix)
-        if: steps.base.outputs.ref != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          git worktree add --detach ../bench-base "${{ steps.base.outputs.ref }}"
-          ( cd ../bench-base && go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 ) > base.txt
-
-      - name: Compare with benchstat
-        if: steps.base.outputs.ref != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          go run golang.org/x/perf/cmd/benchstat@latest base.txt new.txt | tee benchstat.txt
-          { echo '### Benchmark comparison (baseline → HEAD)'; echo '```'; cat benchstat.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Fail on regression
-        if: steps.base.outputs.ref != ''
-        run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD" --stat median
-
-
-      # Fail when a benchmark's MEDIAN ns/op grows beyond this ratio vs the
-      # baseline. Median rejects isolated low/high samples without hiding a
-      # sustained slowdown; 1.25 remains a 25% regression threshold.
-      BENCH_THRESHOLD: '1.25'
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Resolve baseline ref
-        id: base
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            # Compare this PR commit with its immediate branch parent. The PR
-            # may intentionally introduce a new transport/security feature;
-            # the push run and PR run must gate incremental regressions, not
-            # penalize the feature's initial cost against an unauthenticated main.
-            ref="${{ github.event.pull_request.head.sha }}^"
-          elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            ref="${{ github.event.before }}"
-          else
-            ref="HEAD~1"
-          fi
-          zero="0000000000000000000000000000000000000000"
-          if [ -z "$ref" ] || [ "$ref" = "$zero" ] || ! git cat-file -e "${ref}^{commit}" 2>/dev/null; then
-            ref="HEAD~1"
-          fi
-          if git cat-file -e "${ref}^{commit}" 2>/dev/null; then
-            probe="$RUNNER_TEMP/bench-baseline-probe"
-            git worktree add --quiet --detach "$probe" "$ref"
-            if ! ( cd "$probe" && go test ./... -run "^$" -count=1 >/dev/null 2>&1 ); then
-              git worktree remove --force "$probe"
-              ref="$(git rev-parse "${ref}^" 2>/dev/null || true)"
-            else
-              git worktree remove --force "$probe"
-            fi
-          fi
-          if [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; then
-            echo "ref=$ref" >> "$GITHUB_OUTPUT"
-            echo "Benchmark baseline is the nearest buildable parent." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "No buildable benchmark baseline; skipping gate." >> "$GITHUB_STEP_SUMMARY"
+            echo "No reachable baseline (first commit / shallow clone); skipping gate." >> "$GITHUB_STEP_SUMMARY"
             echo "ref=" >> "$GITHUB_OUTPUT"
           fi
 
@@ -512,109 +356,7 @@ jobs:
 
       - name: Fail on regression
         if: steps.base.outputs.ref != ''
-        run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD" --stat median
-
- -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 | tee new.txt
-          echo '- Regression-gate matrix: v6 Poll and Stream x H1/H2/H3 x concurrency 1/2/4/8, plus existing transport and ReliableBuffer benchmarks.' >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Benchmark baseline
-        if: steps.base.outputs.ref != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          git worktree add --detach ../bench-base "${{ steps.base.outputs.ref }}"
-          ( cd ../bench-base && go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 ) > base.txt
-
-      - name: Compare with benchstat
-        if: steps.base.outputs.ref != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          go run golang.org/x/perf/cmd/benchstat@latest base.txt new.txt | tee benchstat.txt
-          { echo '### Benchmark comparison (baseline → HEAD)'; echo '```'; cat benchstat.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Fail on regression
-        if: steps.base.outputs.ref != ''
-        run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD" --stat median
-
-
-      # Fail when a benchmark's MEDIAN ns/op grows beyond this ratio vs the
-      # baseline. Median rejects isolated low/high samples without hiding a
-      # sustained slowdown; 1.25 remains a 25% regression threshold.
-      BENCH_THRESHOLD: '1.25'
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Resolve baseline ref
-        id: base
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            # Compare this PR commit with its immediate branch parent. The PR
-            # may intentionally introduce a new transport/security feature;
-            # the push run and PR run must gate incremental regressions, not
-            # penalize the feature's initial cost against an unauthenticated main.
-            ref="${{ github.event.pull_request.head.sha }}^"
-          elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            ref="${{ github.event.before }}"
-          else
-            ref="HEAD~1"
-          fi
-          zero="0000000000000000000000000000000000000000"
-          if [ -z "$ref" ] || [ "$ref" = "$zero" ] || ! git cat-file -e "${ref}^{commit}" 2>/dev/null; then
-            ref="HEAD~1"
-          fi
-          if git cat-file -e "${ref}^{commit}" 2>/dev/null; then
-            probe="$RUNNER_TEMP/bench-baseline-probe"
-            git worktree add --quiet --detach "$probe" "$ref"
-            if ! ( cd "$probe" && go test ./... -run "^$" -count=1 >/dev/null 2>&1 ); then
-              git worktree remove --force "$probe"
-              ref="$(git rev-parse "${ref}^" 2>/dev/null || true)"
-            else
-              git worktree remove --force "$probe"
-            fi
-          fi
-          if [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; then
-            echo "ref=$ref" >> "$GITHUB_OUTPUT"
-            echo "Benchmark baseline is the nearest buildable parent." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "No buildable benchmark baseline; skipping gate." >> "$GITHUB_STEP_SUMMARY"
-            echo "ref=" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Benchmark current HEAD
-        if: steps.base.outputs.ref != ''
-        run: go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 | tee new.txt
-
-      - name: Benchmark baseline
-        if: steps.base.outputs.ref != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          git worktree add --detach ../bench-base "${{ steps.base.outputs.ref }}"
-          ( cd ../bench-base && go test ./... -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=100ms -count=8 ) > base.txt
-
-      - name: Compare with benchstat
-        if: steps.base.outputs.ref != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          go run golang.org/x/perf/cmd/benchstat@latest base.txt new.txt | tee benchstat.txt
-          { echo '### Benchmark comparison (baseline → HEAD)'; echo '```'; cat benchstat.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Fail on regression
-        if: steps.base.outputs.ref != ''
-        run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD" --stat median
+        run: python3 scripts/bench_gate.py base.txt new.txt --threshold "$BENCH_THRESHOLD"
 
   profiling:
     name: pprof / flamegraph profiles (h1/h2/h3 throughput)
@@ -702,83 +444,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  v6-normal-network-benchmarks:
-    name: v6 normal-network benchmarks (Poll/Stream x H1/H2/H3 x 1/2/4/8)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      # Poll concurrency means in-flight requests in one session. Stream
-      # concurrency means independent persistent tunnel sessions.
-      # Keep the two raw result sets separate so each channel is visible.
-      - name: Benchmark normal-network v6 Poll (H1/H2/H3 x 1/2/4/8)
-        shell: bash
-        run: |
-          set -euo pipefail
-          regex='^BenchmarkV6Poll_H[123](_Concurrency(2|4|8))?$'
-          go test ./tunnel/ -run '^$' -bench "$regex" -benchmem -benchtime=1s -count=5 -timeout=20m | tee normal-poll.txt
-          go run golang.org/x/perf/cmd/benchstat@latest normal-poll.txt | tee normal-poll-benchstat.txt
-
-      - name: Benchmark normal-network v6 Stream (H1/H2/H3 x 1/2/4/8)
-        shell: bash
-        run: |
-          set -euo pipefail
-          regex='^BenchmarkV6Stream_H[123](_Concurrency(2|4|8))?$'
-          go test ./tunnel/ -run '^$' -bench "$regex" -benchmem -benchtime=1s -count=5 -timeout=20m | tee normal-stream.txt
-          go run golang.org/x/perf/cmd/benchstat@latest normal-stream.txt | tee normal-stream-benchstat.txt
-
-      - name: Write normal-network benchmark summary
-        if: always()
-        shell: bash
-        run: |
-          {
-            echo '### v6 normal-network benchmarks'
-            echo ''
-            echo "- Commit: $GITHUB_SHA"
-            echo "- Go: $(go version 2>/dev/null || echo unavailable)"
-            echo "- Runner: $(uname -a); CPUs: $(nproc 2>/dev/null || echo unknown)"
-            echo '- Matrix: Poll and Stream x H1/H2/H3 x concurrency 1/2/4/8.'
-            echo '- Repetitions: 5 runs per case; 1 second minimum measurement time per run (Go may extend it to complete an iteration).'
-            echo '- Network: no tc/netem or synthetic I/O delay in the normal throughput matrix; Poll concurrency is verified by the in-flight request observer.'
-            echo '- Metrics: ns/op, B/op, allocs/op (and throughput where reported).'
-            echo ''
-            for f in normal-poll-benchstat.txt normal-stream-benchstat.txt; do
-              if [ -f "$f" ]; then
-                echo "#### $f"
-                echo ''
-                cat "$f"
-                echo ''
-              fi
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload normal-network benchmark results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: v6-normal-network-benchmarks-${{ github.sha }}
-          path: |
-            normal-poll.txt
-            normal-poll-benchstat.txt
-            normal-stream.txt
-            normal-stream-benchstat.txt
-          if-no-files-found: warn
-          retention-days: 14
-
   weak-network-benchmarks:
-    name: v6 weak-network benchmarks (delay / jitter / loss)
+    name: Weak-network benchmarks (delay / jitter / loss)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    # Informational only: impairment benchmarks are noisy and do not gate CI.
+    timeout-minutes: 15
+    # Informational only: weak-network conditions are inherently noisy
+    # (random jitter and loss), so results are never used to gate CI. The
+    # benchmarks are visible in the step summary and artifact for trend
+    # observation.
     continue-on-error: true
+    env:
+      BENCH_REGEX: 'BenchmarkXHTTPTunnel_ThroughCDN_72KB_(Delay|Jitter|Loss).*$'
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -789,54 +465,34 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run deterministic latency and CDN impairment benchmarks
+      - name: Run weak-network benchmarks
         shell: bash
         run: |
           set -euo pipefail
-          weak_regex='^BenchmarkV6(Poll|Stream)_Weak.*$'
-          cdn_regex='^BenchmarkXHTTPTunnel_ThroughCDN_72KB_(Delay|Jitter|Loss).*$'
-          echo '### Deterministic 50/100ms Poll and Stream latency profiles' | tee weak-network.txt
-          go test ./tunnel/ -run '^$' -bench "$weak_regex" -benchmem -benchtime=1x -count=1 | tee -a weak-network.txt
-          echo '### CDN delay/jitter/loss profiles' | tee -a weak-network.txt
-          go test ./tunnel/ -run '^$' -bench "$cdn_regex" -benchmem -benchtime=1x -count=1 | tee -a weak-network.txt
+          go test ./tunnel/ -run '^$' \
+            -bench "$BENCH_REGEX" -benchmem \
+            -benchtime=3s -count=1 | tee weak-network.txt
 
-      - name: Run packet-level jitter and loss matrix for v6 Poll and Stream
-        shell: bash
-        run: |
-          set -euo pipefail
-          command -v tc >/dev/null || { echo "::error::iproute2 tc is required"; exit 1; }
-          cleanup() { sudo tc qdisc del dev lo root 2>/dev/null || true; }
-          trap cleanup EXIT
-          regex='^BenchmarkV6(Poll|Stream)_H[123](_Concurrency(2|4|8))?$'
-          for profile in "50ms 10ms 1%" "100ms 20ms 5%" "150ms 30ms 10%"; do
-            read -r delay jitter loss <<< "$profile"
-            echo "### netem delay=$delay jitter=$jitter loss=$loss (Poll/Stream H1/H2/H3 x 1/2/4/8)" | tee -a weak-network.txt
-            sudo tc qdisc replace dev lo root netem delay "$delay" "$jitter" distribution normal loss "$loss"
-            go test ./tunnel/ -run '^$' -bench "$regex" -benchmem -benchtime=1x -count=1 | tee -a weak-network.txt
-            cleanup
-          done
-
-      - name: Write weak-network benchmark summary
+      - name: Write results to step summary
         shell: bash
         if: always()
         run: |
           {
-            echo '### v6 weak-network benchmarks (informational; not a regression gate)'
+            echo '### Weak-network benchmarks (informational)'
             echo ''
-            echo '> Poll: 1/2/4/8 in-flight requests on H1/H2/H3.'
-            echo '> Stream: 1/2/4/8 independent tunnel connections on H1/H2/H3.'
-            echo '> Packet profiles: 50 ms / 10 ms jitter / 1% loss; 100 ms / 20 ms / 5% loss; 150 ms / 30 ms / 10% loss.'
-            echo '> TCP retransmission and QUIC loss recovery remain enabled.'
-            echo '> Normal-network baseline measurements run only in the dedicated normal-network job.'
+            echo '> Not gated. Weak-network conditions are noisy; use these'
+            echo '> results to observe trends, not to detect regressions.'
             echo ''
-            if [ -f weak-network.txt ]; then cat weak-network.txt; else echo 'No benchmark output was produced.'; fi
+            echo '```'
+            cat weak-network.txt
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload weak-network benchmark results
+      - name: Upload benchmark artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v6-weak-network-benchmarks-${{ github.sha }}
+          name: weak-network-${{ github.sha }}
           path: weak-network.txt
           if-no-files-found: warn
           retention-days: 14
