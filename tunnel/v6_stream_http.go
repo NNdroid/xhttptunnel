@@ -171,6 +171,13 @@ func (st *serverState) serveV6StreamDownlink(
 	lease *v6StreamLease,
 	ctx context.Context,
 ) {
+	abort := func() {
+		// A failed HTTP direction is not an authenticated graceful close.
+		// Mark the bridge as kicked before retiring it so the paired downlink
+		// cannot race retirement and emit a clean Close record to the peer.
+		vConn.kicked.Store(true)
+		abort()
+	}
 	rc := http.NewResponseController(w)
 	writeDeadlineDone := make(chan struct{})
 	stopWrite := context.AfterFunc(ctx, func() {
@@ -194,8 +201,7 @@ func (st *serverState) serveV6StreamDownlink(
 	h.Set("Server", "nginx")
 	w.WriteHeader(http.StatusOK)
 	if err := rc.Flush(); err != nil {
-		lease.Abort()
-		st.retireV6StreamSession(vConn.sessionID, active)
+		abort()
 		return
 	}
 
@@ -221,8 +227,7 @@ func (st *serverState) serveV6StreamDownlink(
 	vConn.downWindowMu.Unlock()
 	lastAckSent := vConn.consumedUpSeq()
 	if err := sendEnvelope(V6PollEnvelope{Seq: helloSeq, Ack: lastAckSent}); err != nil {
-		lease.Abort()
-		st.retireV6StreamSession(vConn.sessionID, active)
+		abort()
 		return
 	}
 
@@ -233,18 +238,15 @@ func (st *serverState) serveV6StreamDownlink(
 	lastKeepalive := time.Now()
 	for {
 		if ctx.Err() != nil || r.Context().Err() != nil {
-			lease.Abort()
-			st.retireV6StreamSession(vConn.sessionID, active)
+			abort()
 			return
 		}
 		if vConn.kicked.Load() {
-			lease.Abort()
-			st.retireV6StreamSession(vConn.sessionID, active)
+			abort()
 			return
 		}
 		if !vConn.holdsDownWriter(ticket) {
-			lease.Abort()
-			st.retireV6StreamSession(vConn.sessionID, active)
+			abort()
 			return
 		}
 
@@ -270,8 +272,7 @@ func (st *serverState) serveV6StreamDownlink(
 		}
 		if len(payload) > 0 {
 			if err := sendEnvelope(V6PollEnvelope{Seq: seq, Ack: ack, Payload: payload}); err != nil {
-				lease.Abort()
-				st.retireV6StreamSession(vConn.sessionID, active)
+				abort()
 				return
 			}
 			lastAckSent = ack
@@ -287,8 +288,7 @@ func (st *serverState) serveV6StreamDownlink(
 				err = rc.Flush()
 			}
 			if err != nil {
-				lease.Abort()
-				st.retireV6StreamSession(vConn.sessionID, active)
+				abort()
 				return
 			}
 			lease.Complete()
@@ -299,8 +299,7 @@ func (st *serverState) serveV6StreamDownlink(
 		}
 		if ack != lastAckSent || time.Since(lastKeepalive) >= v6StreamMaxKeepalive {
 			if err := sendEnvelope(V6PollEnvelope{Seq: seq, Ack: ack}); err != nil {
-				lease.Abort()
-				st.retireV6StreamSession(vConn.sessionID, active)
+				abort()
 				return
 			}
 			lastAckSent = ack
@@ -330,6 +329,9 @@ func (st *serverState) serveV6StreamUplink(
 
 	abort := func(status int) {
 		w.WriteHeader(status)
+		// Unexpected uplink termination must not be reflected as a clean
+		// authenticated Close on the companion downlink.
+		vConn.kicked.Store(true)
 		lease.Abort()
 		st.retireV6StreamSession(vConn.sessionID, active)
 	}
