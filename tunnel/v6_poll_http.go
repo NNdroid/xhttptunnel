@@ -202,9 +202,10 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	}
 	vConn.downWindowMu.Unlock()
 	if downBuf != nil {
-		owned := append([]byte(nil), downData...)
-		safelyPutSendBuf(downBuf)
-		downData = owned
+		// Keep the pooled slice alive through envelope encoding and AEAD sealing.
+		// Both operations finish before the handler writes the response, so the
+		// buffer can be returned on every exit path without an intermediate copy.
+		defer safelyPutSendBuf(downBuf)
 	}
 	var responseRecord []byte
 	if vConn.isClosed() && len(downData) == 0 {
