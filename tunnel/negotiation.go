@@ -37,8 +37,9 @@ type negotiatedSessionConfig struct {
 	WindowSizeBytes int64
 	MaxPollWorkers  int
 	LongPollTimeout time.Duration
-	Mode            string
-	PadBody         bool
+	Mode                   string
+	PadBody                bool
+	EncryptRequestMetadata bool
 }
 
 func normalizeSessionOffer(o sessionConfigOffer) sessionConfigOffer {
