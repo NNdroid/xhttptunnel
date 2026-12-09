@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -178,6 +179,19 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 			writeDone <- err
 		}()
 		if _, err := io.ReadFull(conn, received); err != nil {
+			// Capture the live scheduler/HTTP/server goroutines before closing
+			// the connection. High-concurrency Poll stalls otherwise collapse
+			// into a misleading EOF when the benchmark context expires.
+			stack := make([]byte, 1<<20)
+			stackLen := runtime.Stack(stack, true)
+			var pendingWrite any
+			select {
+			case pendingWrite = <-writeDone:
+			default:
+			}
+			b.Logf("Poll benchmark read failed: err=%v context_err=%v poll_in_flight=%d poll_peak=%d pending_write=%v",
+				err, ctx.Err(), pollInFlight.Load(), pollPeak.Load(), pendingWrite)
+			b.Logf("goroutine dump at Poll benchmark failure:\\n%s", stack[:stackLen])
 			_ = conn.Close()
 			b.Fatal(err)
 		}
