@@ -351,7 +351,7 @@ type serverState struct {
 	pendingV6Sessions	map[string]pendingV6Session
 	activeV6Sessions	map[string]*activeV6Session
 	v6HandshakeLimiter	*v6HandshakeLimiter
-	v6PollActive                chan struct{}
+	v6PollActive	chan struct{}
 	maxSessions	int
 	// maxPerIP bounds sessions from one client address (0 = unlimited). The
 	// global cap alone lets a single PSK holder — or one compromised machine —
@@ -372,7 +372,7 @@ type serverState struct {
 	nonces	*nonceWindow
 	// stats are monotonic counters surfaced by Server.Stats and the optional
 	// health endpoint. Atomic so the read side never takes sessionsMu.
-	stats                       struct {
+	stats	struct {
 		sessionsTotal  atomic.Uint64
 		sessionsReject atomic.Uint64
 		sessionsKicked atomic.Uint64
@@ -438,7 +438,7 @@ type serverState struct {
 	// stopCleaner terminates the session reaper when closed. The package
 	// default state never has it closed: its reaper runs for the lifetime of
 	// the process, preserving the historical semantics for ListenXHTTP users.
-	stopCleaner                 chan struct{}
+	stopCleaner	chan struct{}
 }
 
 // lg returns the instance logger, falling back to the package logger when
