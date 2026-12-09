@@ -438,7 +438,6 @@ func TestV6ConcurrentPollRetryRetainsBorrowedSendBuffer(t *testing.T) {
 	}
 }
 
-
 type v6SerialPartialAckCall struct {
 	seq     uint64
 	payload string
