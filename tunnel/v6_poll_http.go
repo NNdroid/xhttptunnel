@@ -187,6 +187,20 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 			}
 			return
 		}
+
+		// A long-poll can time out while the peer still has dispatched bytes
+		// that it never acknowledged (for example, the response carrying the
+		// first chunk was lost while later Polls completed empty). Those bytes
+		// are not "dispatchable" beyond the cursor, so waitDispatchable cannot
+		// wake for them. Rewind once for this cohort of waiters: the first
+		// handler changes the cursor, and sibling handlers that observed the
+		// same old cursor will see that change and continue from the new one.
+		vConn.downWindowMu.Lock()
+		peerAck := vConn.downPeerAck.Load()
+		if vConn.downDispatchSeq == dispatch && peerAck < dispatch {
+			vConn.downDispatchSeq = peerAck
+		}
+		vConn.downWindowMu.Unlock()
 	}
 
 	vConn.downWindowMu.Lock()
