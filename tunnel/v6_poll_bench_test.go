@@ -43,6 +43,130 @@ func (c *v6PollProgressConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// v6PollEchoCounters measures bytes that actually reach the TCP echo target and
+// bytes it writes back. The wrappers intentionally hide net.Conn fast paths so
+// the benchmark keeps the same ordinary Read/Write copy behavior as the
+// existing echo helper.
+type v6PollEchoCounters struct {
+	received atomic.Int64
+	sent     atomic.Int64
+}
+
+type v6PollObservedEchoConn struct {
+	net.Conn
+	counters *v6PollEchoCounters
+}
+
+func (c *v6PollObservedEchoConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.counters.received.Add(int64(n))
+	}
+	return n, err
+}
+
+func (c *v6PollObservedEchoConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n > 0 {
+		c.counters.sent.Add(int64(n))
+	}
+	return n, err
+}
+
+func startV6PollObservedEchoServer(t testing.TB) (string, func(), *v6PollEchoCounters) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen observed TCP echo: %v", err)
+	}
+	counters := &v6PollEchoCounters{}
+	acceptDone := make(chan struct{})
+	go func() {
+		defer close(acceptDone)
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn := &v6PollObservedEchoConn{Conn: raw, counters: counters}
+			go func() {
+				defer conn.Close()
+				_, _ = io.CopyBuffer(
+					struct{ io.Writer }{conn},
+					struct{ io.Reader }{conn},
+					make([]byte, 64*1024),
+				)
+			}()
+		}
+	}()
+	return ln.Addr().String(), func() {
+		_ = ln.Close()
+		<-acceptDone
+	}, counters
+}
+
+type v6PollServerSnapshot struct {
+	ActiveFound       bool
+	VConnPresent      bool
+	PollPeak          int32
+	NextReadSeq       uint64
+	UpConsumed        uint64
+	ReadBufBytes      int
+	ReadConsumed      uint64
+	OOOChunks         int
+	OOOBytes          int
+	ReadClosed        bool
+	CloseRequested    bool
+	Closed            bool
+	DownWriteBufBytes int
+	DownDispatchSeq   uint64
+	DownPeerAck       uint64
+}
+
+// snapshotV6PollServer captures the server-side receive and downlink state for
+// the exact authenticated session used by this benchmark. It is called only
+// by the benchmark's stall watcher, never on the production request path.
+func snapshotV6PollServer(server *Server, sessionID string) v6PollServerSnapshot {
+	var snapshot v6PollServerSnapshot
+	if server == nil || server.state == nil {
+		return snapshot
+	}
+	server.state.sessionsMu.RLock()
+	active := server.state.activeV6Sessions[sessionID]
+	server.state.sessionsMu.RUnlock()
+	if active == nil {
+		return snapshot
+	}
+	snapshot.ActiveFound = true
+	snapshot.PollPeak = active.maxPollInFlight.Load()
+	active.bridgeMu.Lock()
+	vc := active.vConn
+	active.bridgeMu.Unlock()
+	if vc == nil {
+		return snapshot
+	}
+	snapshot.VConnPresent = true
+	vc.readCond.L.Lock()
+	snapshot.NextReadSeq = vc.nextReadSeq
+	snapshot.UpConsumed = vc.upConsumed.Load()
+	snapshot.ReadBufBytes = vc.readBuf.Len()
+	if snapshot.NextReadSeq >= uint64(snapshot.ReadBufBytes) {
+		snapshot.ReadConsumed = snapshot.NextReadSeq - uint64(snapshot.ReadBufBytes)
+	}
+	snapshot.OOOChunks = len(vc.oooBuf)
+	snapshot.OOOBytes = vc.oooBytes
+	snapshot.ReadClosed = vc.readClosed.Load()
+	snapshot.CloseRequested = vc.closeRequested.Load()
+	snapshot.Closed = vc.isClosed()
+	vc.readCond.L.Unlock()
+	vc.downWindowMu.Lock()
+	snapshot.DownDispatchSeq = vc.downDispatchSeq
+	snapshot.DownPeerAck = vc.downPeerAck.Load()
+	vc.downWindowMu.Unlock()
+	snapshot.DownWriteBufBytes = vc.writeBuf.Len()
+	return snapshot
+}
+
 // benchV6Poll creates a real v6 Noise/AEAD Poll session. The benchmark keeps
 // the tunnel alive across iterations so handshake cost is excluded.
 func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Duration) {
@@ -62,7 +186,7 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	const payloadSize = 1 << 20
 	payload := bytes.Repeat([]byte("x"), payloadSize)
 
-	echoAddr, closeEcho := startTCPEchoServer(b)
+	echoAddr, closeEcho, echoCounters := startV6PollObservedEchoServer(b)
 	defer closeEcho()
 
 	var psk [pskSize]byte
@@ -208,8 +332,9 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 				}
 				stack := make([]byte, 1<<20)
 				stackLen := runtime.Stack(stack, true)
-				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v poll_in_flight=%d poll_peak=%d scheduler=%+v\\ngoroutine dump at live Poll stall:\\n%s",
-					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), schedulerSnapshot.Load(), stack[:stackLen])
+				serverSnapshot := snapshotV6PollServer(server, session.Info().SessionID)
+				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v poll_in_flight=%d poll_peak=%d scheduler=%+v server=%+v echo_received=%d echo_sent=%d\\ngoroutine dump at live Poll stall:\\n%s",
+					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), schedulerSnapshot.Load(), serverSnapshot, echoCounters.received.Load(), echoCounters.sent.Load(), stack[:stackLen])
 			}
 		}
 	}()

@@ -9,7 +9,24 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/flynn/noise"
 )
+
+type blockingV6RecordCipher struct {
+	noise.Cipher
+	blockSequence uint64
+	entered       chan struct{}
+	release       chan struct{}
+}
+
+func (c *blockingV6RecordCipher) Decrypt(out []byte, sequence uint64, ad, ciphertext []byte) ([]byte, error) {
+	if sequence == c.blockSequence {
+		close(c.entered)
+		<-c.release
+	}
+	return c.Cipher.Decrypt(out, sequence, ad, ciphertext)
+}
 
 func newV6RecordLayerPair(t *testing.T) (*v6RecordLayer, *v6RecordLayer) {
 	t.Helper()
@@ -174,6 +191,85 @@ func TestV6RecordLayerConcurrentSendAndDuplicateReceive(t *testing.T) {
 	wg.Wait()
 	if successes.Load() != 1 || duplicates.Load() != 31 {
 		t.Fatalf("duplicate race: successes=%d duplicates=%d", successes.Load(), duplicates.Load())
+	}
+}
+
+func TestV6RecordLayerConcurrentOutOfOrderReceive(t *testing.T) {
+	client, server := newV6RecordLayerPair(t)
+	const count = 512
+	records := make([][]byte, count)
+	for i := range records {
+		record, err := client.Seal(v6RecordTypeData, []byte{byte(i), byte(i >> 8)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		records[i] = record
+	}
+
+	start := make(chan struct{})
+	errs := make(chan error, count)
+	var wg sync.WaitGroup
+	for i, record := range records {
+		wg.Add(1)
+		go func(i int, record []byte) {
+			defer wg.Done()
+			<-start
+			recordType, plaintext, err := server.Open(record)
+			if err != nil {
+				errs <- fmt.Errorf("Open sequence %d: %w", i, err)
+				return
+			}
+			if recordType != v6RecordTypeData || !bytes.Equal(plaintext, []byte{byte(i), byte(i >> 8)}) {
+				errs <- fmt.Errorf("unexpected plaintext for sequence %d: %v", i, plaintext)
+			}
+		}(i, record)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}
+
+func TestV6RecordLayerRechecksReplayWindowAfterConcurrentAdvance(t *testing.T) {
+	client, server := newV6RecordLayerPair(t)
+	oldRecord, err := client.Seal(v6RecordTypeData, []byte("old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var newestRecord []byte
+	for i := uint64(1); i <= v6RecordWindowBits; i++ {
+		newestRecord, err = client.Seal(v6RecordTypeData, []byte("new"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	blocking := &blockingV6RecordCipher{
+		Cipher:        server.recvCipher,
+		blockSequence: 0,
+		entered:       make(chan struct{}),
+		release:       make(chan struct{}),
+	}
+	server.recvCipher = blocking
+
+	oldResult := make(chan error, 1)
+	go func() {
+		_, _, openErr := server.Open(oldRecord)
+		oldResult <- openErr
+	}()
+
+	// This signal is emitted from Decrypt, after the first replay-window check.
+	<-blocking.entered
+	if _, _, err := server.Open(newestRecord); err != nil {
+		t.Fatalf("Open newest record while old decrypt is in flight: %v", err)
+	}
+	close(blocking.release)
+
+	if err := <-oldResult; !errors.Is(err, errV6RecordReplay) {
+		t.Fatalf("late old record error = %v, want replay-window rejection", err)
 	}
 }
 
