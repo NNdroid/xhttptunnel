@@ -473,3 +473,50 @@ func TestV6PollHTTPRejectsPollOnStreamNegotiatedSessionBeforeReadingBody(t *test
 		t.Fatal("Poll read a request body for a Stream-negotiated session")
 	}
 }
+
+func TestV6PollWaitDispatchableIgnoresAlreadyDispatchedBytes(t *testing.T) {
+	rb := newReliableBuffer(32)
+	if _, err := rb.Write([]byte("already-dispatched")); err != nil {
+		t.Fatal(err)
+	}
+
+	started := time.Now()
+	rb.waitDispatchable(context.Background(), 40*time.Millisecond, uint64(len("already-dispatched")))
+	if elapsed := time.Since(started); elapsed < 25*time.Millisecond {
+		t.Fatalf("waitDispatchable returned early after %s for bytes already in flight", elapsed)
+	}
+}
+
+func TestV6PollWaitDispatchableWakesForNewBytesBeyondCursor(t *testing.T) {
+	rb := newReliableBuffer(32)
+	if _, err := rb.Write([]byte("in-flight")); err != nil {
+		t.Fatal(err)
+	}
+	waitDone := make(chan struct{})
+	go func() {
+		rb.waitDispatchable(context.Background(), time.Second, uint64(len("in-flight")))
+		close(waitDone)
+	}()
+	time.Sleep(10 * time.Millisecond)
+	if _, err := rb.Write([]byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-waitDone:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("waitDispatchable did not wake when new bytes appeared beyond the dispatch cursor")
+	}
+}
+
+func TestMeekVirtualConnReadReturnsRecordedCloseError(t *testing.T) {
+	conn := newMeekVirtualConn("v6-close-error", stringAddr("local"), stringAddr("remote"), nil)
+	want := errors.New("invalid v6 downlink acknowledgement")
+	conn.setCloseErr(want)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := conn.Read(make([]byte, 1))
+	if !errors.Is(err, want) {
+		t.Fatalf("Read error = %v, want recorded close error %v", err, want)
+	}
+}
