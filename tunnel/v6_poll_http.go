@@ -68,6 +68,16 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	defer cancelRequest()
 	select {
 	case active.pollSlots <- struct{}{}:
+		// Keep the observed server-side admission peak alongside the
+		// client-side in-flight counter. This distinguishes a scheduler
+		// that failed to reach the origin from handlers admitted by the
+		// origin but still waiting for a Poll response.
+		current := int32(len(active.pollSlots))
+		for peak := active.maxPollInFlight.Load(); current > peak; peak = active.maxPollInFlight.Load() {
+			if active.maxPollInFlight.CompareAndSwap(peak, current) {
+				break
+			}
+		}
 		defer func() { <-active.pollSlots }()
 	default:
 		w.WriteHeader(http.StatusTooManyRequests)
