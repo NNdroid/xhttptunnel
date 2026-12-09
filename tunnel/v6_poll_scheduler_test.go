@@ -2,8 +2,9 @@ package tunnel
 
 import (
 	"bytes"
-	"fmt"
 	"context"
+	"errors"
+	"fmt"
 	"errors"
 	"sync"
 	"testing"
