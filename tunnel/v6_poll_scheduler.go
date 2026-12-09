@@ -521,18 +521,17 @@ func runV6ConcurrentPollPump(
 				vc.setCloseErr(fmt.Errorf("tunnel: invalid v6 uplink acknowledgement %d (dispatched through %d)", completed.result.Ack, dispatchSeq))
 				return
 			}
-			keepJobForSerialAck := false
+			keepJobForAck := false
 			if !job.idle {
 				concurrency.observeSuccess(time.Since(job.dispatchedAt))
 				activeWorkers = concurrency.current
-				// The former single-flight pump re-read from the cumulative ACK
-				// after every response. Preserve that behavior when only one
-				// request slot is available: if the peer accepted only part of
-				// this range, immediately send the unacknowledged suffix again
-				// instead of parking an empty long poll while bytes remain in
-				// the uplink flight window. Sequence-based server deduplication
-				// makes this retransmission safe.
-				if workers == 1 && completed.result.Ack < job.end {
+				// A successful HTTP response does not imply that the peer has
+				// cumulatively accepted the entire uplink range. This can happen
+				// when an earlier range is delayed and the receive side reports
+				// the first missing sequence. Retain and resend the unacknowledged
+				// suffix for every concurrency level; otherwise dispatchSeq can
+				// move beyond a permanent hole and no later request can fill it.
+				if completed.result.Ack < job.end {
 					retrySeq := completed.result.Ack
 					if retrySeq < acked {
 						retrySeq = acked
@@ -546,7 +545,7 @@ func runV6ConcurrentPollPump(
 						job.retry = false
 						retries = append(retries, job)
 						retryAt = time.Time{}
-						keepJobForSerialAck = true
+						keepJobForAck = true
 					}
 				}
 			} else if len(completed.result.Payload) >= chunkSize/2 {
@@ -591,7 +590,7 @@ func runV6ConcurrentPollPump(
 					}
 				}()
 			}
-			if !keepJobForSerialAck {
+			if !keepJobForAck {
 				releaseV6PollJobPayload(job)
 			}
 			if completed.result.Closed {
