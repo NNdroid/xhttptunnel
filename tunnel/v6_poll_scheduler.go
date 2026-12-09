@@ -505,6 +505,11 @@ func runV6ConcurrentPollPump(
 				}
 				continue
 			}
+			if completed.result.Ack > dispatchSeq || !vc.writeBuf.validAck(completed.result.Ack) {
+				releaseV6PollJobPayload(job)
+				vc.setCloseErr(fmt.Errorf("tunnel: invalid v6 uplink acknowledgement %d (dispatched through %d)", completed.result.Ack, dispatchSeq))
+				return
+			}
 			keepJobForSerialAck := false
 			if !job.idle {
 				concurrency.observeSuccess(time.Since(job.dispatchedAt))
@@ -518,6 +523,9 @@ func runV6ConcurrentPollPump(
 				// makes this retransmission safe.
 				if workers == 1 && completed.result.Ack < job.end {
 					retrySeq := completed.result.Ack
+					if retrySeq < acked {
+						retrySeq = acked
+					}
 					if retrySeq < job.seq {
 						retrySeq = job.seq
 					}
@@ -540,10 +548,6 @@ func runV6ConcurrentPollPump(
 			failures = 0
 			retryAt = time.Time{}
 			idleRetryAt = time.Time{}
-			if completed.result.Ack > dispatchSeq || !vc.writeBuf.validAck(completed.result.Ack) {
-				vc.setCloseErr(fmt.Errorf("tunnel: invalid v6 uplink acknowledgement %d (dispatched through %d)", completed.result.Ack, dispatchSeq))
-				return
-			}
 			// Concurrent responses may carry an older cumulative ACK than a
 			// response already processed. Such a response is stale, not fatal.
 			if completed.result.Ack > acked {
