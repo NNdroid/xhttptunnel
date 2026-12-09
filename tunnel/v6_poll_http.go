@@ -116,6 +116,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	active.pollStageCounts[1].Add(1)
 	recordType, plaintext, err := active.recordLayer.Open(body)
 	if err != nil {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -126,6 +127,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	envelope, err := unmarshalV6PollEnvelope(plaintext)
+	active.pollStageCounts[1].Add(-1)
 	if err != nil || len(envelope.Payload) > active.config.ChunkSizeBytes {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -159,7 +161,9 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		// do not attempt to append bytes to a closed bridge.
 		upAck = vConn.consumedUpSeq()
 	} else {
+		active.pollStageCounts[2].Add(1)
 		upAck, err = vConn.PutReadDataContextStrict(requestCtx, envelope.Seq, envelope.Payload)
+		active.pollStageCounts[2].Add(-1)
 		if err != nil {
 			if vConn.isClosed() {
 				upAck = vConn.consumedUpSeq()
@@ -181,7 +185,9 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	// A closed target must not leave its final Poll parked for the long-poll
 	// timeout; the response below will drain or retransmit pending downlink.
 	if !vConn.isClosed() && len(envelope.Payload) == 0 {
+		active.pollStageCounts[3].Add(1)
 		vConn.writeBuf.waitLongPoll(requestCtx, active.config.LongPollTimeout)
+		active.pollStageCounts[3].Add(-1)
 		if requestCtx.Err() != nil {
 			if r.Context().Err() == nil {
 				w.WriteHeader(http.StatusGone)
@@ -192,6 +198,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
+	active.pollStageCounts[4].Add(1)
 	vConn.downWindowMu.Lock()
 	if envelope.Retry || vConn.downDispatchSeq < envelope.Ack {
 		vConn.downDispatchSeq = envelope.Ack
@@ -237,6 +244,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 			responseRecord, err = active.recordLayer.Seal(v6RecordTypeData, responsePlaintext)
 		}
 	}
+	active.pollStageCounts[4].Add(-1)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
@@ -251,5 +259,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Content-Length", strconv.Itoa(len(responseRecord)))
 	w.Header().Set("Access-Control-Allow-Origin", st.corsAllowOrigin())
 	w.WriteHeader(http.StatusOK)
+	active.pollStageCounts[5].Add(1)
 	_, _ = w.Write(responseRecord)
+	active.pollStageCounts[5].Add(-1)
 }
