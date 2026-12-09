@@ -269,6 +269,10 @@ func runV6ConcurrentPollPump(
 	ackStarted := make(map[uint64]time.Time, workers*2)
 	var retryAt, idleRetryAt time.Time
 	failures := 0
+	// A terminal Close can race with other concurrent Poll responses that
+	// already carry downlink bytes. Stop dispatching new work, but drain every
+	// admitted response and its receive-buffer write before closing the stream.
+	closeReceived := false
 
 	launch := func(job *v6ConcurrentPollJob) {
 		requestCtx, cancel := context.WithTimeout(ctx, pollRequestTimeout(info.LongPollTimeout))
@@ -319,6 +323,9 @@ func runV6ConcurrentPollPump(
 	}
 
 	for ctx.Err() == nil && !vc.isClosed() {
+		if closeReceived && len(inFlight) == 0 && downlinkPending == 0 {
+			return
+		}
 		downlinkBackpressured := downlinkPending >= activeWorkers*4 ||
 			(oooBudget > 0 && downlinkPendingBytes >= oooBudget)
 		if vc.closePending() {
@@ -340,7 +347,7 @@ func runV6ConcurrentPollPump(
 		// Fill every available slot with a retry or a fresh, non-overlapping
 		// range. The outstanding byte span is bounded independently of the
 		// ring's total capacity, so delayed ACKs cannot grow the flight window.
-		for len(inFlight) < activeWorkers {
+		for !closeReceived && len(inFlight) < activeWorkers {
 			now := time.Now()
 			if len(retries) > 0 && (retryAt.IsZero() || !now.Before(retryAt)) {
 				job := retries[0]
@@ -472,6 +479,10 @@ func runV6ConcurrentPollPump(
 					releaseV6PollJobPayload(job)
 					return
 				}
+				if closeReceived {
+					releaseV6PollJobPayload(job)
+					continue
+				}
 				if job.idle {
 					if vc.closePending() && vc.writeBuf.Len() == 0 {
 						continue
@@ -584,7 +595,7 @@ func runV6ConcurrentPollPump(
 				releaseV6PollJobPayload(job)
 			}
 			if completed.result.Closed {
-				return
+				closeReceived = true
 			}
 			vc.updateActive()
 
