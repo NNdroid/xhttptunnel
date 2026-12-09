@@ -167,15 +167,30 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	if !bytes.Equal(lostResponse.Payload, []byte("server bytes")) {
 		t.Fatalf("first downlink payload = %q, want %q", lostResponse.Payload, "server bytes")
 	}
-	second, err := clientSession.PollRetry(pollCtx, uint64(len("client bytes")), 0, nil)
+	// A normal empty Poll must also recover an unacknowledged range after
+	// the previous response was lost. It parks once, then rewinds the
+	// unchanged dispatch cursor when the long-poll timeout expires.
+	second, err := clientSession.Poll(pollCtx, uint64(len("client bytes")), 0, nil)
+	if err != nil {
+		t.Fatalf("recovery downlink Poll: %v", err)
+	}
+	if !bytes.Equal(second.Payload, []byte("server bytes")) {
+		t.Fatalf("recovered downlink payload = %q, want %q", second.Payload, "server bytes")
+	}
+	if second.Seq != 0 {
+		t.Fatalf("recovered downlink sequence = %d, want 0", second.Seq)
+	}
+
+	// An explicit retry remains supported and must replay the same range.
+	third, err := clientSession.PollRetry(pollCtx, uint64(len("client bytes")), 0, nil)
 	if err != nil {
 		t.Fatalf("retry downlink Poll: %v", err)
 	}
-	if !bytes.Equal(second.Payload, []byte("server bytes")) {
-		t.Fatalf("downlink payload = %q, want %q", second.Payload, "server bytes")
+	if !bytes.Equal(third.Payload, []byte("server bytes")) {
+		t.Fatalf("retry downlink payload = %q, want %q", third.Payload, "server bytes")
 	}
-	if second.Seq != 0 {
-		t.Fatalf("downlink sequence = %d, want 0", second.Seq)
+	if third.Seq != 0 {
+		t.Fatalf("retry downlink sequence = %d, want 0", third.Seq)
 	}
 	if err := clientSession.Close(); err != nil {
 		t.Fatalf("authenticated close: %v", err)
