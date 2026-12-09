@@ -178,9 +178,11 @@ jobs:
     name: v6 ${{ matrix.transport }} throughput benchmark
     # Run Poll and Stream independently so one transport cannot consume the
     # other transport's benchmark budget. Each job measures current + baseline.
+    # Stream's 12-case x5 current run alone takes ~34 minutes; allow enough
+    # time for the equally sized baseline run and artifact upload as well.
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 110
     strategy:
       fail-fast: false
       matrix:
