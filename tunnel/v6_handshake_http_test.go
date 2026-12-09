@@ -355,3 +355,22 @@ func TestRememberPendingV6SessionPendingPerIPCapIsIndependent(t *testing.T) {
 		t.Fatal("pending reservation exceeded the per-IP in-progress handshake cap")
 	}
 }
+
+
+func TestV6PollHandlerSlotCapacityIncludesBoundedHandoffMargin(t *testing.T) {
+	tests := []struct {
+		workers int
+		want    int
+	}{
+		{workers: 1, want: 2},
+		{workers: 2, want: 4},
+		{workers: 4, want: 8},
+		{workers: 8, want: 12},
+		{workers: maxPollWorkersLimit, want: maxPollWorkersLimit + 4},
+	}
+	for _, tt := range tests {
+		if got := v6PollHandlerSlotCapacity(tt.workers); got != tt.want {
+			t.Errorf("v6PollHandlerSlotCapacity(%d) = %d, want %d", tt.workers, got, tt.want)
+		}
+	}
+}
