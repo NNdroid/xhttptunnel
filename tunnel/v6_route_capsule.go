@@ -145,10 +145,13 @@ func (st *serverState) v6RouteKeyringFor(encodedPSKs string) (*v6RouteKeyring, e
 		return nil, errV6RouteCapsule
 	}
 	hash := sha256.Sum256([]byte(encodedPSKs))
+	if cached := st.routeKeyring.Load(); cached != nil && cached.tokenHash == hash {
+		return cached, nil
+	}
 	st.routeKeyringMu.Lock()
 	defer st.routeKeyringMu.Unlock()
-	if st.routeKeyring != nil && st.routeKeyring.tokenHash == hash {
-		return st.routeKeyring, nil
+	if cached := st.routeKeyring.Load(); cached != nil && cached.tokenHash == hash {
+		return cached, nil
 	}
 	psks, err := decodePSKSet(encodedPSKs)
 	if err != nil {
@@ -163,7 +166,7 @@ func (st *serverState) v6RouteKeyringFor(encodedPSKs string) (*v6RouteKeyring, e
 		aeads = append(aeads, aead)
 	}
 	keyring := &v6RouteKeyring{tokenHash: hash, psks: psks, aeads: aeads}
-	st.routeKeyring = keyring
+	st.routeKeyring.Store(keyring)
 	return keyring, nil
 }
 

@@ -47,21 +47,21 @@ type V6SessionInfo struct {
 // authenticated record operations used by the v6 Poll and one-shot Stream
 // net.Conn adapters.
 type V6Session struct {
-	recordMu       sync.RWMutex
-	recordLayer    *v6RecordLayer
-	routeKey       v6RouteKey
-	routeInitOnce  sync.Once
+	recordMu      sync.RWMutex
+	recordLayer   *v6RecordLayer
+	routeKey      v6RouteKey
+	routeInitOnce sync.Once
 	routeInitErr  error
-	originURL      *url.URL
-	routeAEAD      cipher.AEAD
-	sessionID    [16]byte
-	info         V6SessionInfo
-	httpClient   *http.Client
-	origin       string
-	basePath     string
-	hostOverride string
-	release      func()
-	closeOnce    sync.Once
+	originURL     *url.URL
+	routeAEAD     cipher.AEAD
+	sessionID     [16]byte
+	info          V6SessionInfo
+	httpClient    *http.Client
+	origin        string
+	basePath      string
+	hostOverride  string
+	release       func()
+	closeOnce     sync.Once
 	closeErr      error
 
 	// pollObserver is an optional internal observation hook. Production sessions
