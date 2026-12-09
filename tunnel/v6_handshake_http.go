@@ -524,7 +524,10 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 		network:        pending.network,
 		remoteIP:       pending.remoteIP,
 		config:         pending.config,
-		pollSlots:      make(chan struct{}, pollConcurrencyLimit(pending.config.MaxPollWorkers)),
+		// Allow a small handoff margin: the client can receive the complete
+		// response and launch its replacement Poll before the previous HTTP
+		// handler has returned and run its deferred slot release.
+		pollSlots:      make(chan struct{}, pollConcurrencyLimit(pending.config.MaxPollWorkers)+2),
 	}
 	active.lastActive.Store(now.Unix())
 	st.activeV6Sessions[id] = active
