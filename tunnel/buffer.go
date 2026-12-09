@@ -707,9 +707,10 @@ type meekVirtualConn struct {
 	// (under readCond.L) whenever nextReadSeq advances, so the stream
 	// downlink dispatch loop can read it without contending with the
 	// uplink ingestion path.
-	upConsumed      atomic.Uint64
-	downDispatchSeq uint64     // server->client dispatch cursor
-	downWindowMu    sync.Mutex // guards concurrent access to the dispatch cursor
+	upConsumed             atomic.Uint64
+	downDispatchSeq        uint64     // server->client dispatch cursor
+	downDispatchGeneration uint64     // changes whenever the dispatch cursor changes; guarded by downWindowMu
+	downWindowMu           sync.Mutex // guards concurrent access to the dispatch cursor
 	// downWriter is the exclusive owner of the downlink dispatch cursor. A
 	// streaming downlink response holds it for the session's lifetime; poll
 	// responses acquire it briefly and release. Acquiring evicts the previous
@@ -784,13 +785,23 @@ func (c *meekVirtualConn) holdsStreamUplink(t *streamUplinkTicket) bool {
 	return c.streamUplink.Load() == t
 }
 
+// setDownDispatchSeqLocked updates the dispatch cursor and invalidates snapshots
+// held by parked Poll handlers. The caller must hold downWindowMu.
+func (c *meekVirtualConn) setDownDispatchSeqLocked(seq uint64) {
+	if c.downDispatchSeq == seq {
+		return
+	}
+	c.downDispatchSeq = seq
+	c.downDispatchGeneration++
+}
+
 // AcquireDownWriter evicts any previous downlink writer and takes ownership.
 // The cursor is rewound to the peer's acknowledged byte so bytes the evicted
 // writer had dispatched-but-unacknowledged are re-sent by the new owner.
 func (c *meekVirtualConn) AcquireDownWriter(t *downWriterTicket) {
 	c.downWindowMu.Lock()
 	if ack := c.downPeerAck.Load(); ack < c.downDispatchSeq {
-		c.downDispatchSeq = ack
+		c.setDownDispatchSeqLocked(ack)
 	}
 	c.downWriter.Store(t)
 	c.downWindowMu.Unlock()
@@ -878,6 +889,13 @@ func (c *meekVirtualConn) Read(p []byte) (int, error) {
 		c.readCond.Wait()
 	}
 	if (c.isClosed() || c.readClosed.Load() || c.closeRequested.Load()) && c.readBuf.Len() == 0 {
+		// Preserve abnormal session termination for callers. A clean close
+		// and half-close still surface as EOF.
+		if c.isClosed() {
+			if closeErr := c.getCloseErr(); closeErr != nil {
+				return 0, closeErr
+			}
+		}
 		return 0, io.EOF
 	}
 	if deadlineExpired(c.readDeadline) {

@@ -158,6 +158,46 @@ func TestV6HandshakeLimiterBoundsPerSourceAndConcurrency(t *testing.T) {
 	}
 }
 
+func TestV6HandshakeLimiterFollowupsDoNotConsumePerSourceRateQuota(t *testing.T) {
+	limiter := newV6HandshakeLimiter()
+	now := time.Unix(200, 0)
+
+	// Authenticated Confirm/Close requests are concurrency-bounded but do
+	// not spend the quota intended to limit new unauthenticated handshakes.
+	for i := 0; i < v6HandshakeRateLimit+4; i++ {
+		if !limiter.acquireConcurrent() {
+			t.Fatalf("follow-up request %d unexpectedly rejected", i+1)
+		}
+		limiter.release()
+	}
+	for i := 0; i < v6HandshakeRateLimit; i++ {
+		if !limiter.acquire("192.0.2.55", now) {
+			t.Fatalf("new handshake %d unexpectedly rate limited after follow-up traffic", i+1)
+		}
+		limiter.release()
+	}
+	if limiter.acquire("192.0.2.55", now) {
+		limiter.release()
+		t.Fatal("new handshake rate limit was not enforced")
+	}
+}
+
+func TestV6HandshakeLimiterFollowupsRespectGlobalConcurrencyCap(t *testing.T) {
+	limiter := newV6HandshakeLimiter()
+	for i := 0; i < v6HandshakeMaxConcurrent; i++ {
+		if !limiter.acquireConcurrent() {
+			t.Fatalf("follow-up concurrency slot %d unexpectedly unavailable", i+1)
+		}
+	}
+	if limiter.acquireConcurrent() {
+		limiter.release()
+		t.Fatal("follow-up work exceeded the global concurrency cap")
+	}
+	for i := 0; i < v6HandshakeMaxConcurrent; i++ {
+		limiter.release()
+	}
+}
+
 func TestV6NoiseHandshakeHTTPClientConfirmsAndProtectsRecords(t *testing.T) {
 	psk := [pskSize]byte{0x51, 0x52, 0x53}
 	st := newServerState(8)
@@ -353,5 +393,22 @@ func TestRememberPendingV6SessionPendingPerIPCapIsIndependent(t *testing.T) {
 	}
 	if st.rememberPendingV6Session("pending-over-cap", pendingV6Session{remoteIP: ip}) {
 		t.Fatal("pending reservation exceeded the per-IP in-progress handshake cap")
+	}
+}
+
+func TestV6PollHandlerSlotLimitAllowsResponseTailOverlap(t *testing.T) {
+	for _, tc := range []struct {
+		workers int
+		want    int
+	}{
+		{workers: 1, want: 2},
+		{workers: 2, want: 4},
+		{workers: 4, want: 8},
+		{workers: 8, want: 12},
+		{workers: 32, want: 36},
+	} {
+		if got := v6PollHandlerSlotLimit(tc.workers); got != tc.want {
+			t.Errorf("v6PollHandlerSlotLimit(%d) = %d, want %d", tc.workers, got, tc.want)
+		}
 	}
 }

@@ -44,9 +44,10 @@ var (
 )
 
 // v6RecordLayer owns one directional send nonce space and one receive replay
-// window. The Noise Cipher() primitives are extracted exactly once; all AEAD
-// operations are serialized because the library does not promise concurrent
-// use of its low-level Cipher interface.
+// window. The v6 suite is fixed to Noise ChaChaPoly; its Cipher implementation
+// wraps the concurrency-safe cipher.AEAD primitive and derives each nonce in a
+// call-local array. Sequence allocation and replay-window commits remain
+// synchronized independently of the AEAD operations.
 type v6RecordLayer struct {
 	sessionID [16]byte
 	sendDir   byte
@@ -54,9 +55,6 @@ type v6RecordLayer struct {
 
 	sendCipher noise.Cipher
 	recvCipher noise.Cipher
-
-	sendMu sync.Mutex
-	recvMu sync.Mutex
 
 	sendSeq atomic.Uint64
 	replay  replayWindow
@@ -129,9 +127,9 @@ func (r *v6RecordLayer) Seal(recordType byte, plaintext []byte) ([]byte, error) 
 	copy(ad[v6RecordHeaderSize:v6RecordHeaderSize+len(r.sessionID)], r.sessionID[:])
 	copy(ad[v6RecordHeaderSize+len(r.sessionID):], v6RecordSuiteID)
 
-	r.sendMu.Lock()
+	// reserveSendSequence guarantees a unique nonce for every concurrent
+	// call. The fixed ChaChaPoly AEAD is safe for concurrent Seal operations.
 	record = r.sendCipher.Encrypt(record, sequence, ad[:], plaintext)
-	r.sendMu.Unlock()
 	if len(record) != v6RecordHeaderSize+len(plaintext)+v6RecordTagSize {
 		return nil, errV6RecordMalformed
 	}
@@ -170,17 +168,30 @@ func (r *v6RecordLayer) Open(record []byte) (byte, []byte, error) {
 	copy(ad[v6RecordHeaderSize:v6RecordHeaderSize+len(r.sessionID)], r.sessionID[:])
 	copy(ad[v6RecordHeaderSize+len(r.sessionID):], v6RecordSuiteID)
 
+	// Check once before doing the comparatively expensive AEAD operation.
+	// The lock is deliberately not held while decrypting: distinct records can
+	// authenticate concurrently, and unauthenticated records never mutate the
+	// replay window.
+	r.replay.mu.Lock()
+	acceptable := r.replay.mayAccept(sequence)
+	r.replay.mu.Unlock()
+	if !acceptable {
+		return 0, nil, errV6RecordReplay
+	}
+
+	// The v6 suite is fixed to ChaChaPoly, whose AEAD implementation supports
+	// concurrent Open calls. Do not generalize this to arbitrary Noise ciphers.
+	plaintext, err := r.recvCipher.Decrypt(nil, sequence, ad[:], record[v6RecordHeaderSize:])
+	if err != nil {
+		return 0, nil, fmt.Errorf("%w: authentication failed", errV6RecordMalformed)
+	}
+
+	// Another Open may have committed this sequence or advanced the window
+	// while authentication ran. Recheck under the lock before committing.
 	r.replay.mu.Lock()
 	defer r.replay.mu.Unlock()
 	if !r.replay.mayAccept(sequence) {
 		return 0, nil, errV6RecordReplay
-	}
-
-	r.recvMu.Lock()
-	plaintext, err := r.recvCipher.Decrypt(nil, sequence, ad[:], record[v6RecordHeaderSize:])
-	r.recvMu.Unlock()
-	if err != nil {
-		return 0, nil, fmt.Errorf("%w: authentication failed", errV6RecordMalformed)
 	}
 	r.replay.commit(sequence)
 	return recordType, plaintext, nil

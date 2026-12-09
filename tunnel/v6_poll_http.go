@@ -169,7 +169,17 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	// A closed target must not leave its final Poll parked for the long-poll
 	// timeout; the response below will drain or retransmit pending downlink.
 	if !vConn.isClosed() && len(envelope.Payload) == 0 {
-		vConn.writeBuf.waitLongPoll(requestCtx, active.config.LongPollTimeout)
+		// Only park while there is no data beyond the current downlink
+		// dispatch cursor. Buffered bytes already in flight must not make
+		// every additional empty Poll return immediately.
+		vConn.downWindowMu.Lock()
+		if envelope.Retry || vConn.downDispatchSeq < envelope.Ack {
+			vConn.setDownDispatchSeqLocked(envelope.Ack)
+		}
+		dispatch := vConn.downDispatchSeq
+		dispatchGeneration := vConn.downDispatchGeneration
+		vConn.downWindowMu.Unlock()
+		vConn.writeBuf.waitDispatchable(requestCtx, active.config.LongPollTimeout, dispatch)
 		if requestCtx.Err() != nil {
 			if r.Context().Err() == nil {
 				w.WriteHeader(http.StatusGone)
@@ -178,17 +188,33 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 			}
 			return
 		}
+
+		// A long-poll can time out while the peer still has dispatched bytes
+		// that it never acknowledged (for example, the response carrying the
+		// first chunk was lost while later Polls completed empty). Those bytes
+		// are not "dispatchable" beyond the cursor, so waitDispatchable cannot
+		// wake for them. Rewind once for this cohort of waiters: the first
+		// handler changes the cursor, and sibling handlers that observed the
+		// same old cursor will see that change and continue from the new one.
+		vConn.downWindowMu.Lock()
+		peerAck := vConn.downPeerAck.Load()
+		if vConn.downDispatchSeq == dispatch &&
+			vConn.downDispatchGeneration == dispatchGeneration &&
+			peerAck < dispatch {
+			vConn.setDownDispatchSeqLocked(peerAck)
+		}
+		vConn.downWindowMu.Unlock()
 	}
 
 	vConn.downWindowMu.Lock()
 	if envelope.Retry || vConn.downDispatchSeq < envelope.Ack {
-		vConn.downDispatchSeq = envelope.Ack
+		vConn.setDownDispatchSeqLocked(envelope.Ack)
 	}
 	remoteAck := vConn.downPeerAck.Load()
 	if vConn.isClosed() && remoteAck < vConn.downDispatchSeq {
 		// The target has closed, so no newer bytes can arrive. Rewind all
 		// dispatched-but-unacknowledged bytes before signalling EOF.
-		vConn.downDispatchSeq = remoteAck
+		vConn.setDownDispatchSeqLocked(remoteAck)
 	}
 	dispatch := vConn.downDispatchSeq
 	maxPayload := active.config.ChunkSizeBytes
@@ -197,9 +223,9 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	}
 	downData, downSeq, downBuf := vConn.writeBuf.GetSlice(remoteAck, dispatch, maxPayload)
 	if len(downData) > 0 {
-		vConn.downDispatchSeq = downSeq + uint64(len(downData))
+		vConn.setDownDispatchSeqLocked(downSeq + uint64(len(downData)))
 	} else if dispatch < downSeq {
-		vConn.downDispatchSeq = downSeq
+		vConn.setDownDispatchSeqLocked(downSeq)
 	}
 	vConn.downWindowMu.Unlock()
 	if downBuf != nil {

@@ -24,6 +24,43 @@ func v6TestRouteQuery(t *testing.T, psk [pskSize]byte, method, endpoint string, 
 	return saltParam + "=" + capsule
 }
 
+func TestV6PollDispatchGenerationPreventsSiblingRewindABA(t *testing.T) {
+	conn := newMeekVirtualConn("poll-dispatch-generation", stringAddr("local"), stringAddr("remote"), nil)
+	conn.downWindowMu.Lock()
+	conn.setDownDispatchSeqLocked(64)
+	dispatch := conn.downDispatchSeq
+	generation := conn.downDispatchGeneration
+	conn.downWindowMu.Unlock()
+
+	// A timeout rewinds, then a one-chunk redispatch returns the numeric
+	// cursor to its original value. Generation distinguishes the new state
+	// from the snapshot held by a sibling handler.
+	conn.downWindowMu.Lock()
+	conn.setDownDispatchSeqLocked(0)
+	conn.setDownDispatchSeqLocked(dispatch)
+	if conn.downDispatchSeq != dispatch {
+		t.Fatalf("dispatch cursor = %d, want ABA value %d", conn.downDispatchSeq, dispatch)
+	}
+	if conn.downDispatchGeneration == generation {
+		t.Fatal("dispatch generation did not change across rewind and redispatch")
+	}
+	peerAck := uint64(0)
+	if conn.downDispatchSeq == dispatch &&
+		conn.downDispatchGeneration == generation &&
+		peerAck < dispatch {
+		conn.setDownDispatchSeqLocked(peerAck)
+	}
+	if conn.downDispatchSeq != dispatch {
+		t.Fatalf("stale sibling rewound redispatched cursor to %d, want %d", conn.downDispatchSeq, dispatch)
+	}
+	before := conn.downDispatchGeneration
+	conn.setDownDispatchSeqLocked(dispatch)
+	if conn.downDispatchGeneration != before {
+		t.Fatalf("setting unchanged cursor advanced generation: got %d want %d", conn.downDispatchGeneration, before)
+	}
+	conn.downWindowMu.Unlock()
+}
+
 func TestV6ReceiveRejectsConflictingRetransmissionsInRetainedWindow(t *testing.T) {
 	conn := newMeekVirtualConn("v6-conflicting-retry", stringAddr("local"), stringAddr("remote"), nil)
 	conn.maxReadBytes = 4
@@ -167,15 +204,30 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	if !bytes.Equal(lostResponse.Payload, []byte("server bytes")) {
 		t.Fatalf("first downlink payload = %q, want %q", lostResponse.Payload, "server bytes")
 	}
-	second, err := clientSession.PollRetry(pollCtx, uint64(len("client bytes")), 0, nil)
+	// A normal empty Poll must also recover an unacknowledged range after
+	// the previous response was lost. It parks once, then rewinds the
+	// unchanged dispatch cursor when the long-poll timeout expires.
+	second, err := clientSession.Poll(pollCtx, uint64(len("client bytes")), 0, nil)
+	if err != nil {
+		t.Fatalf("recovery downlink Poll: %v", err)
+	}
+	if !bytes.Equal(second.Payload, []byte("server bytes")) {
+		t.Fatalf("recovered downlink payload = %q, want %q", second.Payload, "server bytes")
+	}
+	if second.Seq != 0 {
+		t.Fatalf("recovered downlink sequence = %d, want 0", second.Seq)
+	}
+
+	// An explicit retry remains supported and must replay the same range.
+	third, err := clientSession.PollRetry(pollCtx, uint64(len("client bytes")), 0, nil)
 	if err != nil {
 		t.Fatalf("retry downlink Poll: %v", err)
 	}
-	if !bytes.Equal(second.Payload, []byte("server bytes")) {
-		t.Fatalf("downlink payload = %q, want %q", second.Payload, "server bytes")
+	if !bytes.Equal(third.Payload, []byte("server bytes")) {
+		t.Fatalf("retry downlink payload = %q, want %q", third.Payload, "server bytes")
 	}
-	if second.Seq != 0 {
-		t.Fatalf("downlink sequence = %d, want 0", second.Seq)
+	if third.Seq != 0 {
+		t.Fatalf("retry downlink sequence = %d, want 0", third.Seq)
 	}
 	if err := clientSession.Close(); err != nil {
 		t.Fatalf("authenticated close: %v", err)
@@ -471,5 +523,212 @@ func TestV6PollHTTPRejectsPollOnStreamNegotiatedSessionBeforeReadingBody(t *test
 	}
 	if probe.read {
 		t.Fatal("Poll read a request body for a Stream-negotiated session")
+	}
+}
+
+func TestV6PollWaitDispatchableIgnoresAlreadyDispatchedBytes(t *testing.T) {
+	rb := newReliableBuffer(32)
+	if _, err := rb.Write([]byte("already-dispatched")); err != nil {
+		t.Fatal(err)
+	}
+
+	started := time.Now()
+	rb.waitDispatchable(context.Background(), 40*time.Millisecond, uint64(len("already-dispatched")))
+	if elapsed := time.Since(started); elapsed < 25*time.Millisecond {
+		t.Fatalf("waitDispatchable returned early after %s for bytes already in flight", elapsed)
+	}
+}
+
+func TestV6PollWaitDispatchableWakesForNewBytesBeyondCursor(t *testing.T) {
+	rb := newReliableBuffer(32)
+	if _, err := rb.Write([]byte("in-flight")); err != nil {
+		t.Fatal(err)
+	}
+	waitDone := make(chan struct{})
+	go func() {
+		rb.waitDispatchable(context.Background(), time.Second, uint64(len("in-flight")))
+		close(waitDone)
+	}()
+	time.Sleep(10 * time.Millisecond)
+	if _, err := rb.Write([]byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-waitDone:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("waitDispatchable did not wake when new bytes appeared beyond the dispatch cursor")
+	}
+}
+
+func TestMeekVirtualConnReadReturnsRecordedCloseError(t *testing.T) {
+	conn := newMeekVirtualConn("v6-close-error", stringAddr("local"), stringAddr("remote"), nil)
+	want := errors.New("invalid v6 downlink acknowledgement")
+	conn.setCloseErr(want)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := conn.Read(make([]byte, 1))
+	if !errors.Is(err, want) {
+		t.Fatalf("Read error = %v, want recorded close error %v", err, want)
+	}
+}
+
+func TestV6PollHTTPConcurrentSiblingTimeoutDoesNotRewindRedispatch(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	sessionID := [16]byte{0x51, 0x52, 0x53}
+	psk := [pskSize]byte{0xa1, 0xa2, 0xa3}
+	id := hex.EncodeToString(sessionID[:])
+	state := newServerState(8)
+	state.longPollTimeout = 100 * time.Millisecond
+	listener := &XHTTPListener{connCh: make(chan *XHTTPConn, 1)}
+	config := negotiatedSessionConfig{
+		ProtocolVersion: 6,
+		ChunkSizeBytes:  1024,
+		WindowSizeBytes: 1 << 20,
+		MaxPollWorkers:  2,
+		LongPollTimeout: state.longPollTimeout,
+		Mode:            "poll",
+	}
+	active := &activeV6Session{
+		recordLayer: serverLayer,
+		target:      "example.test:443",
+		network:     "tcp",
+		remoteIP:    "198.51.100.77",
+		config:      config,
+		pollSlots:   make(chan struct{}, v6PollHandlerSlotLimit(config.MaxPollWorkers)),
+	}
+	state.activeV6Sessions[id] = active
+
+	const basePath = "/tunnel"
+	pollPath := v6PollEndpointPath(basePath)
+	closePath := v6CloseEndpointPath(basePath)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case pollPath:
+			state.handleV6PollHTTP(w, r, pollPath, encodePSK(psk), listener)
+		case closePath:
+			state.handleV6CloseHTTP(w, r, closePath, encodePSK(psk))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	clientSession := newV6ClientSession(
+		clientLayer, config, sessionID, "example.test:443", "tcp",
+		server.Client(), server.URL, basePath, "", nil,
+	)
+	clientSession.routeKey = deriveV6RouteKey(psk)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	// Establish the authenticated bridge before injecting downlink bytes.
+	if _, err := clientSession.Poll(ctx, 0, 0, nil); err != nil {
+		t.Fatalf("initial Poll: %v", err)
+	}
+	active.bridgeMu.Lock()
+	vConn := active.vConn
+	active.bridgeMu.Unlock()
+	if vConn == nil {
+		t.Fatal("Poll did not attach the virtual connection")
+	}
+	if _, err := vConn.writeBuf.Write([]byte("sibling-data")); err != nil {
+		t.Fatalf("queue downlink data: %v", err)
+	}
+
+	// Dispatch once, then intentionally leave the response unacknowledged:
+	// this models a response lost after the server advanced its cursor.
+	lost, err := clientSession.Poll(ctx, 0, 0, nil)
+	if err != nil {
+		t.Fatalf("initial downlink dispatch: %v", err)
+	}
+	if string(lost.Payload) != "sibling-data" || lost.Seq != 0 {
+		t.Fatalf("initial downlink = seq %d payload %q, want seq 0 payload sibling-data", lost.Seq, lost.Payload)
+	}
+
+	started := make(chan struct{}, 2)
+	var activeRequests atomic.Int32
+	clientSession.pollObserver = func(delta int32) {
+		if activeRequests.Add(delta) > 0 && delta > 0 {
+			started <- struct{}{}
+		}
+	}
+
+	type pollResult struct {
+		envelope V6PollEnvelope
+		err      error
+	}
+	results := make(chan pollResult, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			envelope, pollErr := clientSession.Poll(ctx, 0, 0, nil)
+			results <- pollResult{envelope: envelope, err: pollErr}
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatalf("sibling Poll %d did not start: %v", i+1, ctx.Err())
+		}
+	}
+
+	// Wait until both requests have entered the real HTTP handler and own
+	// server-side Poll slots. This is the barrier that makes them siblings.
+	deadline := time.NewTimer(time.Second)
+	ticker := time.NewTicker(time.Millisecond)
+	defer deadline.Stop()
+	defer ticker.Stop()
+	for len(active.pollSlots) != 2 {
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatalf("only %d sibling handlers entered; want 2", len(active.pollSlots))
+		case <-ctx.Done():
+			t.Fatalf("sibling handlers did not enter: %v", ctx.Err())
+		}
+	}
+
+	payloadResponses := 0
+	emptyResponses := 0
+	for i := 0; i < 2; i++ {
+		select {
+		case result := <-results:
+			if result.err != nil {
+				t.Fatalf("sibling Poll %d: %v", i+1, result.err)
+			}
+			switch string(result.envelope.Payload) {
+			case "sibling-data":
+				payloadResponses++
+				if result.envelope.Seq != 0 {
+					t.Fatalf("redispatched sequence = %d, want 0", result.envelope.Seq)
+				}
+			case "":
+				emptyResponses++
+			default:
+				t.Fatalf("unexpected sibling payload %q", result.envelope.Payload)
+			}
+		case <-ctx.Done():
+			t.Fatalf("sibling Poll responses did not complete: %v", ctx.Err())
+		}
+	}
+	if payloadResponses != 1 || emptyResponses != 1 {
+		t.Fatalf("sibling responses: payload=%d empty=%d; want exactly one redispatch and one empty response", payloadResponses, emptyResponses)
+	}
+
+	// ACK the recovered range and prove the same HTTP session continues
+	// dispatching newly queued bytes beyond the acknowledged cursor.
+	if _, err := vConn.writeBuf.Write([]byte("next")); err != nil {
+		t.Fatalf("queue next downlink data: %v", err)
+	}
+	next, err := clientSession.Poll(ctx, 0, uint64(len("sibling-data")), nil)
+	if err != nil {
+		t.Fatalf("Poll after sibling recovery: %v", err)
+	}
+	if next.Seq != uint64(len("sibling-data")) || string(next.Payload) != "next" {
+		t.Fatalf("next downlink = seq %d payload %q, want seq %d payload next",
+			next.Seq, next.Payload, len("sibling-data"))
 	}
 }
