@@ -338,30 +338,30 @@ func (st *serverState) snapshot() TunnelStats {
 // the low-level ListenXHTTP keeps using defaultServerState (its historical
 // process-global behaviour), while Server gives every instance its own state.
 type serverState struct {
-	windowSize                  int
-	maxChunkSizeBytes           int
-	longPollTimeout             time.Duration
-	bufferBudget                *bufferBudget
-	sessionsMu                  sync.RWMutex
-	sessions                    map[string]*meekVirtualConn
+	windowSize        int
+	maxChunkSizeBytes int
+	longPollTimeout   time.Duration
+	bufferBudget      *bufferBudget
+	sessionsMu        sync.RWMutex
+	sessions          map[string]*meekVirtualConn
 	// pendingSessionConfigs holds authenticated negotiation results until the
 	// first data request creates the corresponding session. Guarded by
 	// sessionsMu and bounded/expired on insertion.
-	pendingSessionConfigs       map[string]pendingSessionConfig
-	pendingV6Sessions           map[string]pendingV6Session
-	activeV6Sessions            map[string]*activeV6Session
-	v6HandshakeLimiter          *v6HandshakeLimiter
-	v6PollActive                chan struct{}
-	maxSessions                 int
+	pendingSessionConfigs map[string]pendingSessionConfig
+	pendingV6Sessions     map[string]pendingV6Session
+	activeV6Sessions      map[string]*activeV6Session
+	v6HandshakeLimiter    *v6HandshakeLimiter
+	v6PollActive          chan struct{}
+	maxSessions           int
 	// maxPerIP bounds sessions from one client address (0 = unlimited). The
 	// global cap alone lets a single PSK holder — or one compromised machine —
 	// starve everyone else out of the registry.
-	maxPerIP                    int
+	maxPerIP int
 	// perIP counts live sessions by client IP (host part of remoteAddr).
-	perIP                       map[string]int
+	perIP map[string]int
 	// minProto rejects requests whose advertised X-Ver is below this
 	// (0 = accept everything, including legacy clients that send no header).
-	minProto                    int
+	minProto int
 	// maxUploadsPerSession caps legacy Poll request handlers per session.
 	// maxV6PollRequestsPerSession separately caps authenticated v6 Polls.
 	maxUploadsPerSession        int
@@ -369,10 +369,10 @@ type serverState struct {
 	// nonces absorbs replayed signed requests. It is shared by every handler
 	// of this server, which is what makes the replay window a property of the
 	// server rather than of one request goroutine.
-	nonces                      *nonceWindow
+	nonces *nonceWindow
 	// stats are monotonic counters surfaced by Server.Stats and the optional
 	// health endpoint. Atomic so the read side never takes sessionsMu.
-	stats                       struct {
+	stats struct {
 		sessionsTotal  atomic.Uint64
 		sessionsReject atomic.Uint64
 		sessionsKicked atomic.Uint64
@@ -382,24 +382,24 @@ type serverState struct {
 	// healthPath ("" = disabled) serves a JSON snapshot of stats on GET,
 	// outside the tunnel path and without authentication — intended for
 	// localhost/operator use.
-	healthPath                  string
+	healthPath string
 	// events delivers typed session events to the embedder's handler. Nil
 	// until Server.SetEventHandler (or a configured EventHandler) starts it.
-	events                      *sessionEventHub
+	events *sessionEventHub
 	// customLog is the per-server logger from ServerConfig.Logger; nil means
 	// "inherit the package logger" (which SetLogger may still replace).
-	customLog                   *zap.Logger
+	customLog *zap.Logger
 
 	// corsOrigin is what responses answer Access-Control-Allow-Origin with.
 	// It is fixed at construction, so the hot path reads a plain string.
 	// Empty means the historical "*".
-	corsOrigin                  string
+	corsOrigin string
 	// allowedTargets restricts which forwarding targets a client may request.
 	// An entry matches when it equals the target exactly, ends with ":port"
 	// (any host on that port), or starts with "host:" (any port on that host).
 	// An empty list means every target is allowed. Atomic publication keeps
 	// active request handlers safe if an embedding process reloads config.
-	allowed                     atomic.Pointer[[]string]
+	allowed atomic.Pointer[[]string]
 
 	// trustProxyHeaders controls whether client-supplied proxy headers
 	// (CF-Connecting-IP, X-Forwarded-For, X-Real-IP) are honoured when logging
@@ -407,38 +407,38 @@ type serverState struct {
 	// default: RemoteAddr is used instead. Turn it on ONLY when the server is
 	// reachable exclusively through a trusted reverse proxy / CDN that strips
 	// these headers on ingress. Never enable it for direct public exposure.
-	trustProxy                  atomic.Bool
+	trustProxy atomic.Bool
 
 	// brutalCfg is this server's TCP Brutal configuration; the zero value is
 	// inert. Only the TCP listener is affected, never the HTTP/3 socket.
-	brutalCfg                   BrutalConfig
+	brutalCfg BrutalConfig
 	// brutalWarns deduplicates the per-socket failure messages across every
 	// accepted connection.
-	brutalWarns                 *warnGate
+	brutalWarns *warnGate
 	// brutalMu guards brutalRates and brutalConns.
-	brutalMu                    sync.Mutex
+	brutalMu sync.Mutex
 	// brutalRates holds the rate in force per connection group, in bytes/s.
 	// A brutal group's state lives in the kernel only while at least one
 	// member is open, so a group that empties and is then refilled would
 	// otherwise restart at the kernel's defaults; the table is what carries
 	// a negotiated value across that gap.
-	brutalRates                 map[uint64]uint64
+	brutalRates map[uint64]uint64
 	// brutalConns remembers the newest member of each group so a rate change
 	// can be pushed to an existing connection rather than waiting for the
 	// next accept. Only the newest matters: applying the parameters to any
 	// one member updates the whole group.
-	brutalConns                 map[uint64]net.Conn
+	brutalConns map[uint64]net.Conn
 	// brutalConnIDs is the reverse of brutalConns (conn → group), so a closed
 	// connection can be forgotten in O(1) from the ConnState hook instead of
 	// a scan that grows with the number of groups ever seen.
-	brutalConnIDs               map[net.Conn]uint64
+	brutalConnIDs map[net.Conn]uint64
 
-	cleanerOnce                 sync.Once
-	stopOnce                    sync.Once
+	cleanerOnce sync.Once
+	stopOnce    sync.Once
 	// stopCleaner terminates the session reaper when closed. The package
 	// default state never has it closed: its reaper runs for the lifetime of
 	// the process, preserving the historical semantics for ListenXHTTP users.
-	stopCleaner                 chan struct{}
+	stopCleaner chan struct{}
 }
 
 // lg returns the instance logger, falling back to the package logger when
