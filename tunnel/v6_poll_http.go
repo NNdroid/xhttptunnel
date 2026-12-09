@@ -173,6 +173,9 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		// dispatch cursor. Buffered bytes already in flight must not make
 		// every additional empty Poll return immediately.
 		vConn.downWindowMu.Lock()
+		if envelope.Retry || vConn.downDispatchSeq < envelope.Ack {
+			vConn.downDispatchSeq = envelope.Ack
+		}
 		dispatch := vConn.downDispatchSeq
 		vConn.downWindowMu.Unlock()
 		vConn.writeBuf.waitDispatchable(requestCtx, active.config.LongPollTimeout, dispatch)
