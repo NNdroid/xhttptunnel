@@ -356,7 +356,6 @@ func TestRememberPendingV6SessionPendingPerIPCapIsIndependent(t *testing.T) {
 	}
 }
 
-
 func TestV6PollHandlerSlotCapacityIncludesBoundedHandoffMargin(t *testing.T) {
 	tests := []struct {
 		workers int
