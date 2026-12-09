@@ -527,7 +527,7 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 		// Allow a bounded handoff margin: the client can receive the complete
 		// response and launch its replacement Poll before the previous HTTP
 		// handler has returned and run its deferred slot release.
-		pollSlots:      make(chan struct{}, v6PollHandlerSlotCapacity(pending.config.MaxPollWorkers)),
+		pollSlots: make(chan struct{}, v6PollHandlerSlotCapacity(pending.config.MaxPollWorkers)),
 	}
 	active.lastActive.Store(now.Unix())
 	st.activeV6Sessions[id] = active
