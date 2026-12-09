@@ -96,7 +96,9 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	// authenticated Close must be able to retire the session independently.
 	active.mu.RUnlock()
 	locked = false
+	active.pollStageCounts[0].Add(1)
 	body, err := readV6HTTPBody(r.Body, r.ContentLength, v6RecordHeaderSize+v6MaxRecordSize)
+	active.pollStageCounts[0].Add(-1)
 	if err != nil || len(body) < v6RecordHeaderSize+v6RecordTagSize ||
 		len(body) > v6RecordHeaderSize+v6MaxRecordSize {
 		w.WriteHeader(http.StatusBadRequest)
