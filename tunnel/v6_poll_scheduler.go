@@ -61,7 +61,8 @@ func pollConcurrencyLimit(n int) int {
 // v6PollConcurrencyController adapts the active Poll request count between
 // one and the authenticated negotiated ceiling. It starts at the negotiated
 // ceiling, recovers additively after failures, and requires three consecutive
-// RTT inflation samples before reducing the active request count.
+// RTT inflation samples before reducing the active request count. Congested
+// samples do not inflate the healthy RTT baseline.
 type v6PollConcurrencyController struct {
 	current           int
 	ceiling           int
@@ -104,6 +105,11 @@ func (c *v6PollConcurrencyController) observeSuccess(rtt time.Duration) {
 		c.congestionSamples++
 	} else {
 		c.congestionSamples = 0
+		if c.srtt == 0 {
+			c.srtt = rtt
+		} else {
+			c.srtt = (7*c.srtt + rtt) / 8
+		}
 	}
 	if c.congestionSamples >= 3 {
 		c.current = decreaseV6PollConcurrency(c.current)
@@ -353,9 +359,15 @@ func runV6ConcurrentPollPump(
 			// concurrency > 1, reserve at least one request slot for uplink.
 			if !vc.closePending() && len(retries) == 0 && !downlinkBackpressured &&
 				(vc.maxOOOBytes <= 0 || downlinkPendingBytes < vc.maxOOOBytes) {
-				prefetchLimit := activeWorkers - 1
-				if prefetchLimit < 1 {
+				dataInFlight := len(inFlight) - len(idleJobs)
+				prefetchLimit := activeWorkers - dataInFlight - 1
+				if activeWorkers == 1 && dataInFlight == 0 {
+					// Preserve serial long-poll operation when there is no
+					// separate uplink worker to reserve.
 					prefetchLimit = 1
+				}
+				if prefetchLimit < 0 {
+					prefetchLimit = 0
 				}
 				if prefetchLimit > maxDownlinkPrefetch {
 					prefetchLimit = maxDownlinkPrefetch
@@ -371,11 +383,12 @@ func runV6ConcurrentPollPump(
 						prefetchLimit = budgetLimit
 					}
 				}
-				if downlinkPrefetchTarget > prefetchLimit {
-					downlinkPrefetchTarget = prefetchLimit
+				effectivePrefetchTarget := downlinkPrefetchTarget
+				if effectivePrefetchTarget > prefetchLimit {
+					effectivePrefetchTarget = prefetchLimit
 				}
 				if idleRetryAt.IsZero() || !now.Before(idleRetryAt) {
-					for len(idleJobs) < downlinkPrefetchTarget && len(inFlight) < activeWorkers {
+					for len(idleJobs) < effectivePrefetchTarget && len(inFlight) < activeWorkers {
 						launch(&v6ConcurrentPollJob{seq: dispatchSeq, idle: true})
 					}
 				}
