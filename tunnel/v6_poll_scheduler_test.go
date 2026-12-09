@@ -437,3 +437,107 @@ func TestV6ConcurrentPollRetryRetainsBorrowedSendBuffer(t *testing.T) {
 		}
 	}
 }
+
+
+type v6SerialPartialAckCall struct {
+	seq     uint64
+	payload string
+	retry   bool
+}
+
+type v6SerialPartialAckSession struct {
+	info        V6SessionInfo
+	idleStarted chan struct{}
+	dataCalls   chan v6SerialPartialAckCall
+	mu          sync.Mutex
+	dataCount   int
+}
+
+func (s *v6SerialPartialAckSession) Info() V6SessionInfo { return s.info }
+
+func (s *v6SerialPartialAckSession) poll(ctx context.Context, seq uint64, payload []byte, retry bool) (V6PollEnvelope, error) {
+	if len(payload) == 0 {
+		select {
+		case s.idleStarted <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return V6PollEnvelope{}, ctx.Err()
+	}
+	s.mu.Lock()
+	s.dataCount++
+	call := s.dataCount
+	s.mu.Unlock()
+	s.dataCalls <- v6SerialPartialAckCall{seq: seq, payload: string(payload), retry: retry}
+	if call == 1 {
+		// Simulate a target bridge that has accepted the request but has not
+		// advanced its cumulative receive ACK yet.
+		return V6PollEnvelope{Ack: seq}, nil
+	}
+	return V6PollEnvelope{Ack: seq + uint64(len(payload))}, nil
+}
+
+func (s *v6SerialPartialAckSession) Poll(ctx context.Context, seq, _ uint64, payload []byte) (V6PollEnvelope, error) {
+	return s.poll(ctx, seq, payload, false)
+}
+
+func (s *v6SerialPartialAckSession) PollRetry(ctx context.Context, seq, _ uint64, payload []byte) (V6PollEnvelope, error) {
+	return s.poll(ctx, seq, payload, true)
+}
+
+func (s *v6SerialPartialAckSession) CloseContext(context.Context) error { return nil }
+
+func TestV6SingleConcurrentPollResendsUnacknowledgedSuffix(t *testing.T) {
+	session := &v6SerialPartialAckSession{
+		info: V6SessionInfo{
+			SessionID:                 "v6-serial-partial-ack-test",
+			ChunkSizeBytes:            4,
+			WindowSizeBytes:           16,
+			MaxConcurrentPollRequests: 1,
+			MaxPollWorkers:            1,
+			LongPollTimeout:           5 * time.Second,
+		},
+		idleStarted: make(chan struct{}, 1),
+		dataCalls:   make(chan v6SerialPartialAckCall, 2),
+	}
+	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+	select {
+	case <-session.idleStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial idle Poll did not start")
+	}
+
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := conn.Write([]byte("data"))
+		writeDone <- err
+	}()
+
+	select {
+	case first := <-session.dataCalls:
+		if first.payload != "data" || first.seq != 0 || !first.retry {
+			t.Fatalf("first data Poll = %+v, want initial canceled-idle retry for full range", first)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first data Poll did not start after interrupting idle Poll")
+	}
+	select {
+	case second := <-session.dataCalls:
+		if second.payload != "data" || second.seq != 0 || second.retry {
+			t.Fatalf("second data Poll = %+v, want immediate normal Poll of unacknowledged range", second)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("single-slot scheduler parked an empty Poll instead of resending unacknowledged data")
+	}
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("write after cumulative ACK: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("write did not complete after cumulative ACK advanced")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close v6 Poll conn: %v", err)
+	}
+}
