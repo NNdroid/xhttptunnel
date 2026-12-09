@@ -708,9 +708,9 @@ type meekVirtualConn struct {
 	// downlink dispatch loop can read it without contending with the
 	// uplink ingestion path.
 	upConsumed      atomic.Uint64
-	downDispatchSeq uint64     // server->client dispatch cursor
-	downDispatchGeneration uint64 // changes whenever the dispatch cursor changes; guarded by downWindowMu
-	downWindowMu    sync.Mutex // guards concurrent access to the dispatch cursor
+	downDispatchSeq        uint64     // server->client dispatch cursor
+	downDispatchGeneration uint64     // changes whenever the dispatch cursor changes; guarded by downWindowMu
+	downWindowMu           sync.Mutex // guards concurrent access to the dispatch cursor
 	// downWriter is the exclusive owner of the downlink dispatch cursor. A
 	// streaming downlink response holds it for the session's lifetime; poll
 	// responses acquire it briefly and release. Acquiring evicts the previous
