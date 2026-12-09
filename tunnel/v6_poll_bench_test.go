@@ -43,7 +43,6 @@ func (c *v6PollProgressConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-
 // v6PollEchoCounters measures bytes that actually reach the TCP echo target and
 // bytes it writes back. The wrappers intentionally hide net.Conn fast paths so
 // the benchmark keeps the same ordinary Read/Write copy behavior as the
@@ -113,7 +112,7 @@ type v6PollServerSnapshot struct {
 	NextReadSeq       uint64
 	UpConsumed        uint64
 	ReadBufBytes      int
-	ReadConsumed     uint64
+	ReadConsumed      uint64
 	OOOChunks         int
 	OOOBytes          int
 	ReadClosed        bool
