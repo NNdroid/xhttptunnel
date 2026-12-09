@@ -68,6 +68,12 @@ func newV6PollXHTTPConn(ctx context.Context, session v6PollSession, local, remot
 		var acked uint64
 		var pendingSeq uint64
 		var pending []byte
+		var pendingBuf *[]byte
+		defer func() {
+			if pendingBuf != nil {
+				safelyPutSendBuf(pendingBuf)
+			}
+		}()
 		var retry bool
 		var failures int
 
@@ -77,9 +83,12 @@ func newV6PollXHTTPConn(ctx context.Context, session v6PollSession, local, remot
 				payload, seq, buf := vc.writeBuf.GetSlice(acked, acked, chunkSize)
 				if len(payload) > 0 {
 					pendingSeq = seq
-					pending = append([]byte(nil), payload...)
-				}
-				if buf != nil {
+					pending = payload
+					pendingBuf = buf
+					if pendingBuf == nil {
+						pending = append([]byte(nil), payload...)
+					}
+				} else if buf != nil {
 					safelyPutSendBuf(buf)
 				}
 			}
@@ -151,6 +160,10 @@ func newV6PollXHTTPConn(ctx context.Context, session v6PollSession, local, remot
 			vc.writeBuf.acknowledge(result.Ack)
 			acked = result.Ack
 			pending = nil
+			if pendingBuf != nil {
+				safelyPutSendBuf(pendingBuf)
+				pendingBuf = nil
+			}
 
 			if len(result.Payload) > 0 {
 				if _, err := vc.PutReadDataContext(pumpCtx, result.Seq, result.Payload); err != nil {
