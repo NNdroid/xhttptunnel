@@ -2,14 +2,13 @@ package tunnel
 
 import (
 	"encoding/hex"
-	"io"
 	"mime"
 	"net/http"
 	"strconv"
 	"strings"
 )
 
-const v6PollMaxConcurrent = 128
+const v6PollMaxConcurrent = 512
 
 func v6PollEndpointPath(basePath string) string {
 	return strings.TrimRight(basePath, "/") + "/.well-known/v6/poll"
@@ -33,7 +32,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
-	sessionID, err := v6RouteSessionIDFromRequest(r, endpointPath, token)
+	sessionID, err := st.v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -84,10 +83,9 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	// authenticated Close must be able to retire the session independently.
 	active.mu.RUnlock()
 	locked = false
-	body, err := io.ReadAll(io.LimitReader(r.Body, int64(v6RecordHeaderSize+v6MaxRecordSize)+1))
+	body, err := readV6HTTPBody(r.Body, r.ContentLength, v6RecordHeaderSize+v6MaxRecordSize)
 	if err != nil || len(body) < v6RecordHeaderSize+v6RecordTagSize ||
-		len(body) > v6RecordHeaderSize+v6MaxRecordSize ||
-		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
+		len(body) > v6RecordHeaderSize+v6MaxRecordSize {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}

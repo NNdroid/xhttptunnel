@@ -352,6 +352,8 @@ type serverState struct {
 	activeV6Sessions      map[string]*activeV6Session
 	v6HandshakeLimiter    *v6HandshakeLimiter
 	v6PollActive          chan struct{}
+	routeKeyringMu        sync.Mutex
+	routeKeyring          *v6RouteKeyring
 	maxSessions           int
 	// maxPerIP bounds sessions from one client address (0 = unlimited). The
 	// global cap alone lets a single PSK holder — or one compromised machine —

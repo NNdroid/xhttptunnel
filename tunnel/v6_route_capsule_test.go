@@ -222,3 +222,32 @@ func TestV6RouteCapsulePSKRotationAndExactlyOneMatch(t *testing.T) {
 		t.Fatal("capsule authenticated with multiple matching keyring entries")
 	}
 }
+
+func TestV6RouteKeyringCachesDerivedKeysAndRefreshesOnRotation(t *testing.T) {
+	var first, second [pskSize]byte
+	first[0], second[0] = 0x31, 0x72
+	state := &serverState{}
+
+	firstEncoded := encodePSK(first)
+	firstKeyring, err := state.v6RouteKeyringFor(firstEncoded)
+	if err != nil {
+		t.Fatalf("create first route keyring: %v", err)
+	}
+	reused, err := state.v6RouteKeyringFor(firstEncoded)
+	if err != nil {
+		t.Fatalf("reuse first route keyring: %v", err)
+	}
+	if firstKeyring != reused {
+		t.Fatal("route keyring was rebuilt for an unchanged PSK set")
+	}
+	if len(firstKeyring.psks) != 1 || len(firstKeyring.aeads) != 1 {
+		t.Fatalf("route keyring entries = %d PSKs / %d AEADs, want 1 / 1", len(firstKeyring.psks), len(firstKeyring.aeads))
+	}
+	secondKeyring, err := state.v6RouteKeyringFor(encodePSK(second))
+	if err != nil {
+		t.Fatalf("refresh route keyring after PSK rotation: %v", err)
+	}
+	if secondKeyring == firstKeyring {
+		t.Fatal("route keyring was not refreshed after PSK rotation")
+	}
+}

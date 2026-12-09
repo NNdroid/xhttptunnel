@@ -46,7 +46,7 @@ func (st *serverState) handleV6StreamHTTP(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	sessionID, err := v6RouteSessionIDFromRequest(r, endpointPath, token)
+	sessionID, err := st.v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return

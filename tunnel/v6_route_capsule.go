@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -50,12 +51,24 @@ func sealV6RouteCapsule(sessionID [16]byte, method, endpointPath string, key v6R
 	return sealV6RouteCapsuleWithRand(rand.Reader, sessionID, method, endpointPath, key)
 }
 
-func sealV6RouteCapsuleWithRand(random io.Reader, sessionID [16]byte, method, endpointPath string, key v6RouteKey) (string, error) {
-	if sessionID == ([16]byte{}) || method == "" || endpointPath == "" || random == nil {
-		return "", errV6RouteCapsule
-	}
+func newV6RouteAEAD(key v6RouteKey) (cipher.AEAD, error) {
 	aead, err := chacha20poly1305.New(key[:])
 	if err != nil {
+		return nil, errV6RouteCapsule
+	}
+	return aead, nil
+}
+
+func sealV6RouteCapsuleWithRand(random io.Reader, sessionID [16]byte, method, endpointPath string, key v6RouteKey) (string, error) {
+	aead, err := newV6RouteAEAD(key)
+	if err != nil {
+		return "", err
+	}
+	return sealV6RouteCapsuleWithAEAD(random, sessionID, method, endpointPath, aead)
+}
+
+func sealV6RouteCapsuleWithAEAD(random io.Reader, sessionID [16]byte, method, endpointPath string, aead cipher.AEAD) (string, error) {
+	if sessionID == ([16]byte{}) || method == "" || endpointPath == "" || random == nil || aead == nil {
 		return "", errV6RouteCapsule
 	}
 	wire := make([]byte, 1+v6RouteCapsuleNonceSize, v6RouteCapsuleSize)
@@ -75,8 +88,23 @@ func sealV6RouteCapsuleWithRand(random io.Reader, sessionID [16]byte, method, en
 // openV6RouteCapsule tries every configured PSK-derived key without exposing
 // which key matched. Exactly one successful authentication is required.
 func openV6RouteCapsule(encoded, method, endpointPath string, psks [][pskSize]byte) ([16]byte, error) {
+	if len(psks) == 0 {
+		return [16]byte{}, errV6RouteCapsule
+	}
+	aeads := make([]cipher.AEAD, 0, len(psks))
+	for _, psk := range psks {
+		aead, err := newV6RouteAEAD(deriveV6RouteKey(psk))
+		if err != nil {
+			return [16]byte{}, errV6RouteCapsule
+		}
+		aeads = append(aeads, aead)
+	}
+	return openV6RouteCapsuleWithAEAD(encoded, method, endpointPath, aeads)
+}
+
+func openV6RouteCapsuleWithAEAD(encoded, method, endpointPath string, aeads []cipher.AEAD) ([16]byte, error) {
 	var sessionID [16]byte
-	if method == "" || endpointPath == "" || len(psks) == 0 {
+	if method == "" || endpointPath == "" || len(aeads) == 0 {
 		return sessionID, errV6RouteCapsule
 	}
 	wire, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
@@ -87,10 +115,8 @@ func openV6RouteCapsule(encoded, method, endpointPath string, psks [][pskSize]by
 	}
 	var matched [16]byte
 	matches := 0
-	for _, psk := range psks {
-		key := deriveV6RouteKey(psk)
-		aead, err := chacha20poly1305.New(key[:])
-		if err != nil {
+	for _, aead := range aeads {
+		if aead == nil {
 			continue
 		}
 		plain, err := aead.Open(nil, wire[1:1+v6RouteCapsuleNonceSize], wire[1+v6RouteCapsuleNonceSize:], v6RouteCapsuleAD(method, endpointPath))
@@ -107,18 +133,80 @@ func openV6RouteCapsule(encoded, method, endpointPath string, psks [][pskSize]by
 
 // v6RouteSessionIDFromRequest authenticates the per-request routing capsule.
 // It deliberately accepts no plaintext session-ID fallback on v6 endpoints.
-func v6RouteSessionIDFromRequest(r *http.Request, endpointPath, encodedPSKs string) ([16]byte, error) {
-	var zero [16]byte
+type v6RouteKeyring struct {
+	tokenHash [32]byte
+	psks      [][pskSize]byte
+	aeads     []cipher.AEAD
+}
+
+func (st *serverState) v6RouteKeyringFor(encodedPSKs string) (*v6RouteKeyring, error) {
+	if st == nil || encodedPSKs == "" {
+		return nil, errV6RouteCapsule
+	}
+	hash := sha256.Sum256([]byte(encodedPSKs))
+	st.routeKeyringMu.Lock()
+	defer st.routeKeyringMu.Unlock()
+	if st.routeKeyring != nil && st.routeKeyring.tokenHash == hash {
+		return st.routeKeyring, nil
+	}
+	psks, err := decodePSKSet(encodedPSKs)
+	if err != nil {
+		return nil, errV6RouteCapsule
+	}
+	aeads := make([]cipher.AEAD, 0, len(psks))
+	for _, psk := range psks {
+		aead, err := newV6RouteAEAD(deriveV6RouteKey(psk))
+		if err != nil {
+			return nil, errV6RouteCapsule
+		}
+		aeads = append(aeads, aead)
+	}
+	keyring := &v6RouteKeyring{tokenHash: hash, psks: psks, aeads: aeads}
+	st.routeKeyring = keyring
+	return keyring, nil
+}
+
+func (st *serverState) v6RoutePSKs(encodedPSKs string) ([][pskSize]byte, error) {
+	keyring, err := st.v6RouteKeyringFor(encodedPSKs)
+	if err != nil {
+		return nil, err
+	}
+	return keyring.psks, nil
+}
+
+func routeCapsuleFromRequest(r *http.Request, endpointPath string) (string, error) {
 	if r == nil || r.URL == nil || r.URL.Path != endpointPath || r.URL.RawPath != "" {
-		return zero, errV6RouteCapsule
+		return "", errV6RouteCapsule
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(query) != 1 || len(query[saltParam]) != 1 || query.Encode() != r.URL.RawQuery {
-		return zero, errV6RouteCapsule
+		return "", errV6RouteCapsule
+	}
+	return query.Get(saltParam), nil
+}
+
+func v6RouteSessionIDFromRequest(r *http.Request, endpointPath, encodedPSKs string) ([16]byte, error) {
+	var zero [16]byte
+	capsule, err := routeCapsuleFromRequest(r, endpointPath)
+	if err != nil {
+		return zero, err
 	}
 	psks, err := decodePSKSet(encodedPSKs)
 	if err != nil {
 		return zero, errV6RouteCapsule
 	}
-	return openV6RouteCapsule(query.Get(saltParam), r.Method, endpointPath, psks)
+	return openV6RouteCapsule(capsule, r.Method, endpointPath, psks)
+}
+
+func (st *serverState) v6RouteSessionIDFromRequest(r *http.Request, endpointPath, encodedPSKs string) ([16]byte, error) {
+	var zero [16]byte
+	capsule, err := routeCapsuleFromRequest(r, endpointPath)
+	if err != nil {
+		return zero, err
+	}
+	keyring, err := st.v6RouteKeyringFor(encodedPSKs)
+	if err != nil {
+		return zero, err
+	}
+	return openV6RouteCapsuleWithAEAD(capsule, r.Method, endpointPath, keyring.aeads)
 }

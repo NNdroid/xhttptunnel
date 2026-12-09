@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"io"
 	"mime"
 	"net/http"
 	"strings"
@@ -343,7 +342,7 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
-	sessionID, err := v6RouteSessionIDFromRequest(r, endpointPath, token)
+	sessionID, err := st.v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -355,13 +354,12 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 	}
 	defer st.v6HandshakeLimiter.release()
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, v6NoiseMaxMessage+1))
-	if err != nil || len(body) < 48 || len(body) > v6NoiseMaxMessage ||
-		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
+	body, err := readV6HTTPBody(r.Body, r.ContentLength, v6NoiseMaxMessage)
+	if err != nil || len(body) < 48 || len(body) > v6NoiseMaxMessage {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	keys, err := decodePSKSet(token)
+	keys, err := st.v6RoutePSKs(token)
 	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
@@ -468,9 +466,8 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	defer st.v6HandshakeLimiter.release()
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, int64(v6ConfirmMaxRecordBytes)+1))
-	if err != nil || len(body) != v6ConfirmMaxRecordBytes ||
-		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
+	body, err := readV6HTTPBody(r.Body, r.ContentLength, v6ConfirmMaxRecordBytes)
+	if err != nil || len(body) != v6ConfirmMaxRecordBytes {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -569,9 +566,8 @@ func (st *serverState) handleV6CloseHTTP(w http.ResponseWriter, r *http.Request,
 	}
 	defer st.v6HandshakeLimiter.release()
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, int64(v6CloseRecordBytes)+1))
-	if err != nil || len(body) != v6CloseRecordBytes ||
-		(r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
+	body, err := readV6HTTPBody(r.Body, r.ContentLength, v6CloseRecordBytes)
+	if err != nil || len(body) != v6CloseRecordBytes {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}

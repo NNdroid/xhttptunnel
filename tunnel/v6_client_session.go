@@ -2,11 +2,13 @@ package tunnel
 
 import (
 	"context"
+	"crypto/cipher"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -45,9 +47,13 @@ type V6SessionInfo struct {
 // authenticated record operations used by the v6 Poll and one-shot Stream
 // net.Conn adapters.
 type V6Session struct {
-	recordMu     sync.RWMutex
-	recordLayer  *v6RecordLayer
-	routeKey     v6RouteKey
+	recordMu       sync.RWMutex
+	recordLayer    *v6RecordLayer
+	routeKey       v6RouteKey
+	routeInitOnce  sync.Once
+	routeInitErr   error
+	originURL      *url.URL
+	routeAEAD      cipher.AEAD
 	sessionID    [16]byte
 	info         V6SessionInfo
 	httpClient   *http.Client
@@ -164,6 +170,32 @@ func (s *V6Session) Info() V6SessionInfo {
 	return s.info
 }
 
+func (s *V6Session) routeCapsuleURL(endpointPath, method string) (string, error) {
+	if s == nil {
+		return "", errV6HandshakeHTTP
+	}
+	s.routeInitOnce.Do(func() {
+		origin, err := url.Parse(s.origin)
+		if err != nil || origin == nil || (origin.Scheme != "http" && origin.Scheme != "https") ||
+			origin.Host == "" || origin.User != nil || (origin.Path != "" && origin.Path != "/") ||
+			origin.RawQuery != "" || origin.Fragment != "" {
+			s.routeInitErr = errV6HandshakeHTTP
+			return
+		}
+		aead, err := newV6RouteAEAD(s.routeKey)
+		if err != nil {
+			s.routeInitErr = err
+			return
+		}
+		s.originURL = origin
+		s.routeAEAD = aead
+	})
+	if s.routeInitErr != nil {
+		return "", s.routeInitErr
+	}
+	return v6HandshakeURLWithAEAD(s.originURL, endpointPath, method, s.sessionID, s.routeAEAD)
+}
+
 // SealRecord authenticates and encrypts one application/control record.
 func (s *V6Session) SealRecord(recordType V6RecordType, plaintext []byte) ([]byte, error) {
 	if s == nil {
@@ -232,7 +264,7 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	if err != nil {
 		return V6PollEnvelope{}, err
 	}
-	endpoint, err := v6HandshakeURL(s.origin, v6PollEndpointPath(s.basePath), http.MethodPost, s.sessionID, s.routeKey)
+	endpoint, err := s.routeCapsuleURL(v6PollEndpointPath(s.basePath), http.MethodPost)
 	if err != nil {
 		return V6PollEnvelope{}, err
 	}
@@ -382,7 +414,7 @@ func (s *V6Session) CloseContext(ctx context.Context) error {
 		s.recordMu.Unlock()
 
 		if err == nil {
-			endpoint, urlErr := v6HandshakeURL(s.origin, v6CloseEndpointPath(s.basePath), http.MethodPost, s.sessionID, s.routeKey)
+			endpoint, urlErr := s.routeCapsuleURL(v6CloseEndpointPath(s.basePath), http.MethodPost)
 			if urlErr != nil {
 				err = urlErr
 			} else {

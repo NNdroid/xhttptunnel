@@ -3,6 +3,7 @@ package tunnel
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"errors"
 	"fmt"
 	"io"
@@ -134,13 +135,25 @@ func performV6NoiseHandshakeHTTPWithHost(
 
 func v6HandshakeURL(origin, endpointPath, method string, sessionID [16]byte, routeKey v6RouteKey) (string, error) {
 	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
-		u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") ||
-		u.RawQuery != "" || u.Fragment != "" || endpointPath == "" ||
-		(method != http.MethodGet && method != http.MethodPost) {
+	if err != nil {
 		return "", errV6HandshakeHTTP
 	}
-	capsule, err := sealV6RouteCapsule(sessionID, method, endpointPath, routeKey)
+	aead, err := newV6RouteAEAD(routeKey)
+	if err != nil {
+		return "", err
+	}
+	return v6HandshakeURLWithAEAD(u, endpointPath, method, sessionID, aead)
+}
+
+func v6HandshakeURLWithAEAD(origin *url.URL, endpointPath, method string, sessionID [16]byte, aead cipher.AEAD) (string, error) {
+	if origin == nil || (origin.Scheme != "http" && origin.Scheme != "https") ||
+		origin.Host == "" || origin.User != nil || (origin.Path != "" && origin.Path != "/") ||
+		origin.RawQuery != "" || origin.Fragment != "" || endpointPath == "" ||
+		(method != http.MethodGet && method != http.MethodPost) || aead == nil {
+		return "", errV6HandshakeHTTP
+	}
+	u := *origin
+	capsule, err := sealV6RouteCapsuleWithAEAD(rand.Reader, sessionID, method, endpointPath, aead)
 	if err != nil {
 		return "", err
 	}
@@ -190,10 +203,27 @@ func readV6HandshakeResponse(resp *http.Response, status, maxBody int, requireOc
 	if resp.ContentLength > int64(maxBody) {
 		return nil, fmt.Errorf("%w: handshake response exceeds %d bytes", errV6HandshakeHTTP, maxBody)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBody)+1))
-	if err != nil || len(body) > maxBody ||
-		(resp.ContentLength >= 0 && int64(len(body)) != resp.ContentLength) {
+	body, err := readV6HTTPBody(resp.Body, resp.ContentLength, maxBody)
+	if err != nil || len(body) > maxBody {
 		return nil, fmt.Errorf("%w: invalid handshake response body", errV6HandshakeHTTP)
 	}
 	return body, nil
+}
+
+func readV6HTTPBody(body io.Reader, contentLength int64, maxBody int) ([]byte, error) {
+	if body == nil || maxBody < 0 || contentLength > int64(maxBody) {
+		return nil, errV6HandshakeHTTP
+	}
+	if contentLength >= 0 {
+		buf := make([]byte, int(contentLength))
+		if _, err := io.ReadFull(body, buf); err != nil {
+			return nil, err
+		}
+		return buf, nil
+	}
+	buf, err := io.ReadAll(io.LimitReader(body, int64(maxBody)+1))
+	if err != nil || len(buf) > maxBody {
+		return nil, errV6HandshakeHTTP
+	}
+	return buf, nil
 }
