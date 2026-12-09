@@ -405,7 +405,13 @@ func runV6ConcurrentPollPump(
 				job := retries[0]
 				retries = retries[1:]
 				if job.end <= acked {
-					continue
+					// The uplink range is already acknowledged, but a failed
+					// retry may still have advanced the peer's downlink cursor.
+					// Preserve the rewind signal even though its payload is obsolete.
+					if job.retry {
+						retryNext = true
+					}
+					releaseV6PollJobPayload(job)
 				}
 				launch(job)
 				if retryNext {
@@ -565,6 +571,10 @@ func runV6ConcurrentPollPump(
 					retries = append(retries, job)
 					retryAt = time.Now().Add(delay)
 				} else {
+					// Another concurrent response may have cumulatively ACKed
+					// this uplink range, but this failed request may already
+					// have consumed a downlink range on the server.
+					retryNext = true
 					releaseV6PollJobPayload(job)
 				}
 				continue
