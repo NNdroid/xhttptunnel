@@ -64,9 +64,11 @@ func pollConcurrencyLimit(n int) int {
 // recover slots additively after a failure or RTT spike halves the active
 // limit. A 20ms floor avoids treating small scheduling jitter as congestion.
 type v6PollConcurrencyController struct {
-	current int
-	ceiling int
-	srtt    time.Duration
+	current           int
+	ceiling           int
+	srtt              time.Duration
+	minRTT            time.Duration
+	congestionSamples int
 }
 
 func newV6PollConcurrencyController(ceiling int) *v6PollConcurrencyController {
@@ -80,17 +82,33 @@ func newV6PollConcurrencyController(ceiling int) *v6PollConcurrencyController {
 }
 
 func (c *v6PollConcurrencyController) observeSuccess(rtt time.Duration) {
-	if c == nil {
+	if c == nil || rtt <= 0 {
 		return
 	}
-	congested := rtt > 0 && c.srtt > 0 && rtt > c.srtt*2 && rtt-c.srtt > 20*time.Millisecond
-	if rtt > 0 && c.srtt == 0 {
+	if c.minRTT == 0 || rtt < c.minRTT {
+		c.minRTT = rtt
+	}
+	congested := false
+	if c.srtt > 0 && c.minRTT > 0 {
+		threshold := c.minRTT * 3
+		if srttThreshold := c.srtt * 5 / 2; srttThreshold > threshold {
+			threshold = srttThreshold
+		}
+		congested = rtt > threshold && rtt-c.minRTT > 50*time.Millisecond
+	}
+	if c.srtt == 0 {
 		c.srtt = rtt
-	} else if rtt > 0 {
+	} else {
 		c.srtt = (7*c.srtt + rtt) / 8
 	}
 	if congested {
+		c.congestionSamples++
+	} else {
+		c.congestionSamples = 0
+	}
+	if c.congestionSamples >= 3 {
 		c.current = decreaseV6PollConcurrency(c.current)
+		c.congestionSamples = 0
 		return
 	}
 	c.current = increaseV6PollConcurrency(c.current, c.ceiling)
@@ -99,6 +117,7 @@ func (c *v6PollConcurrencyController) observeSuccess(rtt time.Duration) {
 func (c *v6PollConcurrencyController) observeFailure() {
 	if c != nil {
 		c.current = decreaseV6PollConcurrency(c.current)
+		c.congestionSamples = 0
 	}
 }
 
@@ -199,7 +218,7 @@ func runV6ConcurrentPollPump(
 	if info.WindowSizeBytes > 0 {
 		maxInFlightBytes = int(info.WindowSizeBytes)
 	}
-		if maxInFlightBytes < chunkSize {
+	if maxInFlightBytes < chunkSize {
 		maxInFlightBytes = chunkSize
 	}
 
