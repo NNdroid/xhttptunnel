@@ -183,6 +183,7 @@ type v6ConcurrentPollDownlinkResult struct {
 type v6PollSchedulerSnapshot struct {
 	Acked                uint64
 	DispatchSeq          uint64
+	OutstandingBytes     uint64
 	WriteBufLen          int
 	UndispatchedBytes    int
 	Retries              int
@@ -308,6 +309,7 @@ func runV6ConcurrentPollPump(
 		observer.observePollSchedulerState(v6PollSchedulerSnapshot{
 			Acked:                acked,
 			DispatchSeq:          dispatchSeq,
+			OutstandingBytes:     dispatchSeq - acked,
 			WriteBufLen:          vc.writeBuf.Len(),
 			UndispatchedBytes:    vc.writeBuf.undispatched(dispatchSeq),
 			Retries:              len(retries),
