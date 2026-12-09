@@ -361,6 +361,12 @@ func runV6ConcurrentPollPump(
 		kept := retries[:0]
 		for _, job := range retries {
 			if job.end <= acked {
+				// Dropping a retry also drops its payload, not its downlink
+				// recovery obligation: the peer may have advanced its dispatch
+				// cursor before the request failed.
+				if job.retry {
+					retryNext = true
+				}
 				releaseV6PollJobPayload(job)
 				continue
 			}
