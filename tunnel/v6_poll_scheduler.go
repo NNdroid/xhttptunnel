@@ -8,6 +8,8 @@ import (
 	"go.uber.org/zap"
 )
 
+const maxDownlinkPrefetch = 8
+
 // ValidateConcurrentPollRequests validates the public v6 Poll concurrency
 // setting. Zero selects the default; explicit values from 1 through 32 are
 // accepted, with one preserving the serial single-flight behavior.
@@ -125,13 +127,14 @@ func decreaseV6PollConcurrency(current int) int {
 }
 
 type v6ConcurrentPollJob struct {
-	seq          uint64
-	end          uint64
-	payload      []byte
-	retry        bool
-	idle         bool
-	cancel       context.CancelFunc
-	dispatchedAt time.Time
+	seq                  uint64
+	end                  uint64
+	payload              []byte
+	retry                bool
+	idle                 bool
+	interruptedForUplink bool
+	cancel               context.CancelFunc
+	dispatchedAt         time.Time
 }
 
 type v6ConcurrentPollResult struct {
@@ -196,10 +199,7 @@ func runV6ConcurrentPollPump(
 	if info.WindowSizeBytes > 0 {
 		maxInFlightBytes = int(info.WindowSizeBytes)
 	}
-	if oooBudget > 0 && maxInFlightBytes > oooBudget {
-		maxInFlightBytes = oooBudget
-	}
-	if maxInFlightBytes < chunkSize {
+		if maxInFlightBytes < chunkSize {
 		maxInFlightBytes = chunkSize
 	}
 
@@ -215,7 +215,9 @@ func runV6ConcurrentPollPump(
 	}
 	inFlight := make(map[*v6ConcurrentPollJob]struct{}, workers)
 	retries := make([]*v6ConcurrentPollJob, 0, workers)
-	var idle *v6ConcurrentPollJob
+	idleJobs := make(map[*v6ConcurrentPollJob]struct{}, workers)
+	downlinkPrefetchTarget := 1
+	retryNext := false
 	var acked, dispatchSeq uint64
 	ackStarted := make(map[uint64]time.Time, workers*2)
 	var retryAt, idleRetryAt time.Time
@@ -231,7 +233,7 @@ func runV6ConcurrentPollPump(
 			ackStarted[job.end] = launchedAt
 		}
 		if job.idle {
-			idle = job
+			idleJobs[job] = struct{}{}
 		}
 		go func() {
 			observeV6PollScheduler(session, "worker_start_delay", launchedAt)
@@ -269,8 +271,20 @@ func runV6ConcurrentPollPump(
 	for ctx.Err() == nil && !vc.isClosed() {
 		downlinkBackpressured := downlinkPending >= activeWorkers*4 ||
 			(oooBudget > 0 && downlinkPendingBytes >= oooBudget)
-		if idle != nil && (vc.writeBuf.Len() > 0 || vc.closePending()) {
-			idle.cancel()
+		if vc.closePending() {
+			for job := range idleJobs {
+				job.interruptedForUplink = true
+				job.cancel()
+			}
+		} else if vc.writeBuf.Len() > 0 && len(inFlight) >= activeWorkers && len(idleJobs) > 0 {
+			// Do not sacrifice a long poll while a worker slot is available.
+			// If every slot is occupied, interrupt only one idle request to
+			// make room for uplink and retry the downlink dispatch offset.
+			for job := range idleJobs {
+				job.interruptedForUplink = true
+				job.cancel()
+				break
+			}
 		}
 
 		// Fill every available slot with a retry or a fresh, non-overlapping
@@ -288,7 +302,7 @@ func runV6ConcurrentPollPump(
 				continue
 			}
 
-			if !vc.closePending() && !downlinkBackpressured {
+			if !vc.closePending() {
 				if dispatchSeq < acked {
 					dispatchSeq = acked
 				}
@@ -306,8 +320,9 @@ func runV6ConcurrentPollPump(
 							safelyPutSendBuf(buf)
 						}
 						launch(&v6ConcurrentPollJob{
-							seq: seq, end: seq + uint64(len(owned)), payload: owned,
+							seq: seq, end: seq + uint64(len(owned)), payload: owned, retry: retryNext,
 						})
+						retryNext = false
 						continue
 					}
 					if buf != nil {
@@ -316,19 +331,31 @@ func runV6ConcurrentPollPump(
 				}
 			}
 
-			// Keep one long poll parked only when no data-bearing request is
-			// currently active. A new write cancels it and immediately fills
-			// the freed slot with data.
-			if len(inFlight) == 0 && idle == nil && len(retries) == 0 && (vc.maxOOOBytes <= 0 || downlinkPendingBytes < vc.maxOOOBytes) {
-				if vc.closePending() && vc.writeBuf.Len() == 0 {
-					if downlinkPending == 0 {
-						return
-					}
-					break
+			// Maintain an adaptive pool of empty Polls for downlink. For
+			// concurrency > 1, reserve at least one request slot for uplink.
+			if !vc.closePending() && len(retries) == 0 && !downlinkBackpressured &&
+				(vc.maxOOOBytes <= 0 || downlinkPendingBytes < vc.maxOOOBytes) {
+				prefetchLimit := activeWorkers - 1
+				if prefetchLimit < 1 {
+					prefetchLimit = 1
+				}
+				if prefetchLimit > maxDownlinkPrefetch {
+					prefetchLimit = maxDownlinkPrefetch
+				}
+				if downlinkPrefetchTarget > prefetchLimit {
+					downlinkPrefetchTarget = prefetchLimit
 				}
 				if idleRetryAt.IsZero() || !now.Before(idleRetryAt) {
-					launch(&v6ConcurrentPollJob{seq: dispatchSeq, idle: true})
+					for len(idleJobs) < downlinkPrefetchTarget && len(inFlight) < activeWorkers {
+						launch(&v6ConcurrentPollJob{seq: dispatchSeq, idle: true})
+					}
 				}
+			}
+			if vc.closePending() && vc.writeBuf.Len() == 0 && len(inFlight) == 0 {
+				if downlinkPending == 0 {
+					return
+				}
+				break
 			}
 			break
 		}
@@ -339,7 +366,7 @@ func runV6ConcurrentPollPump(
 		if len(retries) > 0 && !retryAt.IsZero() {
 			due = retryAt
 		}
-		if idle == nil && len(inFlight) == 0 && len(retries) == 0 && !idleRetryAt.IsZero() &&
+		if len(idleJobs) == 0 && len(inFlight) == 0 && len(retries) == 0 && !idleRetryAt.IsZero() &&
 			(due.IsZero() || idleRetryAt.Before(due)) {
 			due = idleRetryAt
 		}
@@ -363,9 +390,7 @@ func runV6ConcurrentPollPump(
 			stopTimer()
 			job := completed.job
 			delete(inFlight, job)
-			if idle == job {
-				idle = nil
-			}
+			delete(idleJobs, job)
 			if job.cancel != nil {
 				job.cancel()
 			}
@@ -376,9 +401,10 @@ func runV6ConcurrentPollPump(
 					}
 					return
 				}
-				if job.idle && (vc.writeBuf.Len() > 0 || vc.closePending()) {
-					// This is the expected wake-up path when local data or
-					// Close interrupts an otherwise empty long poll.
+				if job.idle && job.interruptedForUplink {
+					// The server may have advanced downDispatchSeq before the
+					// canceled response arrived. Rewind on the next Poll.
+					retryNext = retryNext || vc.writeBuf.Len() > 0
 					idleRetryAt = time.Time{}
 					continue
 				}
@@ -404,6 +430,12 @@ func runV6ConcurrentPollPump(
 			if !job.idle {
 				concurrency.observeSuccess(time.Since(job.dispatchedAt))
 				activeWorkers = concurrency.current
+			} else if len(completed.result.Payload) >= chunkSize/2 {
+				if downlinkPrefetchTarget < maxDownlinkPrefetch {
+					downlinkPrefetchTarget++
+				}
+			} else if len(completed.result.Payload) == 0 {
+				downlinkPrefetchTarget = 1
 			}
 			failures = 0
 			retryAt = time.Time{}
@@ -466,9 +498,6 @@ func runV6ConcurrentPollPump(
 		case <-vc.writeBuf.changed:
 			stopTimer()
 			observeV6PollScheduler(session, "uplink_buffer_wait", waitStarted)
-			if idle != nil {
-				idle.cancel()
-			}
 		case <-timerC:
 			stopTimer()
 		case <-ctx.Done():

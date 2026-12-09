@@ -45,7 +45,7 @@ type V6SessionInfo struct {
 // authenticated record operations used by the v6 Poll and one-shot Stream
 // net.Conn adapters.
 type V6Session struct {
-	mu           sync.Mutex
+	recordMu     sync.RWMutex
 	recordLayer  *v6RecordLayer
 	routeKey     v6RouteKey
 	sessionID    [16]byte
@@ -174,8 +174,8 @@ func (s *V6Session) SealRecord(recordType V6RecordType, plaintext []byte) ([]byt
 	default:
 		return nil, errV6RecordType
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.recordMu.RLock()
+	defer s.recordMu.RUnlock()
 	if s.recordLayer == nil {
 		return nil, errV6SessionClosed
 	}
@@ -339,8 +339,8 @@ func (s *V6Session) OpenRecord(record []byte) (V6RecordType, []byte, error) {
 	if s == nil {
 		return 0, nil, errV6RecordMalformed
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.recordMu.RLock()
+	defer s.recordMu.RUnlock()
 	if s.recordLayer == nil {
 		return 0, nil, errV6SessionClosed
 	}
@@ -369,7 +369,7 @@ func (s *V6Session) CloseContext(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	s.closeOnce.Do(func() {
-		s.mu.Lock()
+		s.recordMu.Lock()
 		layer := s.recordLayer
 		s.recordLayer = nil
 		var record []byte
@@ -379,7 +379,7 @@ func (s *V6Session) CloseContext(ctx context.Context) error {
 		} else {
 			record, err = layer.Seal(v6RecordTypeClose, nil)
 		}
-		s.mu.Unlock()
+		s.recordMu.Unlock()
 
 		if err == nil {
 			endpoint, urlErr := v6HandshakeURL(s.origin, v6CloseEndpointPath(s.basePath), http.MethodPost, s.sessionID, s.routeKey)
@@ -409,9 +409,9 @@ func (s *V6Session) CloseLocal() {
 		return
 	}
 	s.closeOnce.Do(func() {
-		s.mu.Lock()
+		s.recordMu.Lock()
 		s.recordLayer = nil
-		s.mu.Unlock()
+		s.recordMu.Unlock()
 		if s.release != nil {
 			s.release()
 		}

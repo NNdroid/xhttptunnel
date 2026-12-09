@@ -128,9 +128,9 @@ func newV6PollXHTTPConn(ctx context.Context, session v6PollSession, local, remot
 					continue
 				}
 				if len(pending) == 0 && vc.writeBuf.Len() > 0 {
-					// The idle request was interrupted by a newly queued write;
-					// no data-bearing request was sent, so this is not a retry.
-					retry = false
+					// The server may have advanced downDispatchSeq before the
+					// canceled response reached us. Rewind on the next Poll.
+					retry = true
 					failures = 0
 					continue
 				}
