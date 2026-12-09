@@ -69,12 +69,21 @@ type V6Session struct {
 	pollObserver          func(delta int32)
 	pollStageObserver     func(stage string, elapsed time.Duration)
 	pollSchedulerObserver func(stage string, elapsed time.Duration)
+	pollSchedulerStateObserver func(snapshot v6PollSchedulerSnapshot)
 }
 
 // observePollScheduler records optional scheduler-side timings. It is nil for
 // production sessions; benchmark instrumentation is opt-in and test-local.
 func (s *V6Session) pollSchedulerTimingEnabled() bool {
 	return s != nil && s.pollSchedulerObserver != nil
+}
+
+func (s *V6Session) observePollSchedulerState(snapshot v6PollSchedulerSnapshot) {
+	if s != nil {
+		if observe := s.pollSchedulerStateObserver; observe != nil {
+			observe(snapshot)
+		}
+	}
 }
 
 func (s *V6Session) observePollScheduler(stage string, elapsed time.Duration) {
