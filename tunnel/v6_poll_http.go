@@ -174,10 +174,7 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		// for a non-empty ring buffer would return immediately in that state
 		// and create an empty-Poll busy loop. Wait for bytes beyond this
 		// session's current dispatch cursor instead.
-		vConn.downWindowMu.Lock()
-		dispatch := vConn.downDispatchSeq
-		vConn.downWindowMu.Unlock()
-		vConn.writeBuf.waitDispatchable(requestCtx, active.config.LongPollTimeout, dispatch)
+		vConn.waitDownlinkDispatchable(requestCtx, active.config.LongPollTimeout)
 		if requestCtx.Err() != nil {
 			if r.Context().Err() == nil {
 				w.WriteHeader(http.StatusGone)
