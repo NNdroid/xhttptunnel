@@ -505,11 +505,31 @@ func runV6ConcurrentPollPump(
 				}
 				continue
 			}
-			releaseV6PollJobPayload(job)
-
+			keepJobForSerialAck := false
 			if !job.idle {
 				concurrency.observeSuccess(time.Since(job.dispatchedAt))
 				activeWorkers = concurrency.current
+				// The former single-flight pump re-read from the cumulative ACK
+				// after every response. Preserve that behavior when only one
+				// request slot is available: if the peer accepted only part of
+				// this range, immediately send the unacknowledged suffix again
+				// instead of parking an empty long poll while bytes remain in
+				// the uplink flight window. Sequence-based server deduplication
+				// makes this retransmission safe.
+				if workers == 1 && completed.result.Ack < job.end {
+					retrySeq := completed.result.Ack
+					if retrySeq < job.seq {
+						retrySeq = job.seq
+					}
+					if retrySeq < job.end {
+						job.payload = job.payload[int(retrySeq-job.seq):]
+						job.seq = retrySeq
+						job.retry = false
+						retries = append(retries, job)
+						retryAt = time.Time{}
+						keepJobForSerialAck = true
+					}
+				}
 			} else if len(completed.result.Payload) >= chunkSize/2 {
 				if downlinkPrefetchTarget < maxDownlinkPrefetch {
 					downlinkPrefetchTarget++
@@ -555,6 +575,9 @@ func runV6ConcurrentPollPump(
 					case <-ctx.Done():
 					}
 				}()
+			}
+			if !keepJobForSerialAck {
+				releaseV6PollJobPayload(job)
 			}
 			if completed.result.Closed {
 				return
