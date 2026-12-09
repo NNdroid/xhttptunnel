@@ -323,6 +323,11 @@ func runV6ConcurrentPollPump(
 					continue
 				}
 				launch(job)
+				if retryNext {
+					// This retry already rewinds the server's downlink dispatch
+					// offset, so it consumes the pending cancellation recovery.
+					retryNext = false
+				}
 				continue
 			}
 
@@ -389,7 +394,8 @@ func runV6ConcurrentPollPump(
 				}
 				if idleRetryAt.IsZero() || !now.Before(idleRetryAt) {
 					for len(idleJobs) < effectivePrefetchTarget && len(inFlight) < activeWorkers {
-						launch(&v6ConcurrentPollJob{seq: dispatchSeq, idle: true})
+						launch(&v6ConcurrentPollJob{seq: dispatchSeq, idle: true, retry: retryNext})
+						retryNext = false
 					}
 				}
 			}
@@ -446,7 +452,7 @@ func runV6ConcurrentPollPump(
 				if job.idle && job.interruptedForUplink {
 					// The server may have advanced downDispatchSeq before the
 					// canceled response arrived. Rewind on the next Poll.
-					retryNext = retryNext || vc.writeBuf.Len() > 0
+					retryNext = true
 					idleRetryAt = time.Time{}
 					continue
 				}

@@ -156,3 +156,165 @@ func TestV6PollConnPrefetchesDownlinkWithoutCancelingIdlePollForUplink(t *testin
 		t.Fatal("v6 session was not closed")
 	}
 }
+
+type v6IdleCancelRetrySession struct {
+	info V6SessionInfo
+
+	idleStarted       chan int
+	idleCanceled      chan struct{}
+	firstDataStarted  chan struct{}
+	secondDataStarted chan struct{}
+	retryIdleStarted  chan struct{}
+	releaseIdleCancel chan struct{}
+	releaseFirstData  chan struct{}
+	releaseSecondData chan struct{}
+
+	mu        sync.Mutex
+	idleCalls int
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (s *v6IdleCancelRetrySession) Info() V6SessionInfo { return s.info }
+
+func (s *v6IdleCancelRetrySession) Poll(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	if len(payload) == 0 {
+		s.mu.Lock()
+		s.idleCalls++
+		call := s.idleCalls
+		s.mu.Unlock()
+		select {
+		case s.idleStarted <- call:
+		default:
+		}
+		if call == 1 {
+			return V6PollEnvelope{Seq: 0, Payload: []byte("down")}, nil
+		}
+		select {
+		case <-ctx.Done():
+			select {
+			case s.idleCanceled <- struct{}{}:
+			default:
+			}
+			<-s.releaseIdleCancel
+			return V6PollEnvelope{}, ctx.Err()
+		case <-s.closed:
+			return V6PollEnvelope{}, context.Canceled
+		}
+	}
+	if string(payload) == "aaaa" {
+		select {
+		case s.firstDataStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-s.releaseFirstData:
+			return V6PollEnvelope{Ack: seq + uint64(len(payload))}, nil
+		case <-ctx.Done():
+			return V6PollEnvelope{}, ctx.Err()
+		}
+	}
+	if string(payload) == "bbbb" {
+		select {
+		case s.secondDataStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-s.releaseSecondData:
+			return V6PollEnvelope{Ack: seq + uint64(len(payload))}, nil
+		case <-ctx.Done():
+			return V6PollEnvelope{}, ctx.Err()
+		}
+	}
+	return V6PollEnvelope{}, context.Canceled
+}
+
+func (s *v6IdleCancelRetrySession) PollRetry(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	if len(payload) == 0 {
+		select {
+		case s.retryIdleStarted <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return V6PollEnvelope{}, ctx.Err()
+	}
+	return s.Poll(ctx, seq, ack, payload)
+}
+
+func (s *v6IdleCancelRetrySession) CloseContext(context.Context) error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+func TestV6PollCanceledIdleAlwaysRetriesNextDispatch(t *testing.T) {
+	session := &v6IdleCancelRetrySession{
+		info: V6SessionInfo{
+			SessionID:                 "v6-idle-cancel-retry-test",
+			ChunkSizeBytes:            4,
+			WindowSizeBytes:           8,
+			MaxConcurrentPollRequests: 2,
+			MaxPollWorkers:            2,
+			LongPollTimeout:           5 * time.Second,
+		},
+		idleStarted:       make(chan int, 4),
+		idleCanceled:      make(chan struct{}, 1),
+		firstDataStarted:  make(chan struct{}, 1),
+		secondDataStarted: make(chan struct{}, 1),
+		retryIdleStarted:  make(chan struct{}, 1),
+		releaseIdleCancel: make(chan struct{}),
+		releaseFirstData:  make(chan struct{}),
+		releaseSecondData: make(chan struct{}),
+		closed:            make(chan struct{}),
+	}
+	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+
+	// The first empty Poll returns a downlink chunk and grows the prefetch
+	// target. The second empty Poll then parks beside the first uplink worker.
+	for want := 1; want <= 2; want++ {
+		select {
+		case call := <-session.idleStarted:
+			if call != want {
+				t.Fatalf("idle Poll call = %d, want %d", call, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("idle Poll %d did not start", want)
+		}
+	}
+	if _, err := conn.Write([]byte("aaaa")); err != nil {
+		t.Fatalf("write first uplink chunk: %v", err)
+	}
+	select {
+	case <-session.firstDataStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first uplink Poll did not start")
+	}
+	if _, err := conn.Write([]byte("bbbb")); err != nil {
+		t.Fatalf("write second uplink chunk: %v", err)
+	}
+	select {
+	case <-session.idleCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle Poll was not interrupted to make room for uplink")
+	}
+
+	// Let the first data request finish before the canceled idle request
+	// reports its error. This empties the local write buffer before recovery
+	// is processed, so the next request must itself carry PollRetry.
+	close(session.releaseFirstData)
+	select {
+	case <-session.secondDataStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second uplink Poll did not start")
+	}
+	close(session.releaseIdleCancel)
+	close(session.releaseSecondData)
+	select {
+	case <-session.retryIdleStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("next empty Poll did not use PollRetry after canceled idle response")
+	}
+
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close v6 Poll conn: %v", err)
+	}
+}
