@@ -18,6 +18,31 @@ import (
 // until the package-wide go test timeout.
 const v6BenchCaseTimeout = 45 * time.Second
 
+// v6PollProgressConn records successful application reads so the benchmark can
+// capture a live stall before its 45-second context deadline tears the pump
+// down. A dump taken only after the deadline loses the scheduler state that
+// caused the stall.
+type v6PollProgressConn struct {
+	net.Conn
+	lastRead atomic.Int64
+	stalled  atomic.Bool
+}
+
+func newV6PollProgressConn(conn net.Conn) *v6PollProgressConn {
+	c := &v6PollProgressConn{Conn: conn}
+	c.lastRead.Store(time.Now().UnixNano())
+	return c
+}
+
+func (c *v6PollProgressConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.lastRead.Store(time.Now().UnixNano())
+		c.stalled.Store(false)
+	}
+	return n, err
+}
+
 // benchV6Poll creates a real v6 Noise/AEAD Poll session. The benchmark keeps
 // the tunnel alive across iterations so handshake cost is excluded.
 func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Duration) {
@@ -160,6 +185,33 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	}
 	conn := newV6PollXHTTPConn(ctx, session, stringAddr("v6-poll-bench-local"), stringAddr(server.Addr().String()), client.lg())
 	defer conn.Close()
+	progressConn := newV6PollProgressConn(conn)
+	watchStop := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watchStop:
+				return
+			case now := <-ticker.C:
+				last := time.Unix(0, progressConn.lastRead.Load())
+				if now.Sub(last) < 3*time.Second || !progressConn.stalled.CompareAndSwap(false, true) {
+					continue
+				}
+				stack := make([]byte, 1<<20)
+				stackLen := runtime.Stack(stack, true)
+				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v poll_in_flight=%d poll_peak=%d\\ngoroutine dump at live Poll stall:\\n%s",
+					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), stack[:stackLen])
+			}
+		}
+	}()
+	defer func() {
+		close(watchStop)
+		<-watchDone
+	}()
 
 	received := make([]byte, len(payload))
 	writeDone := make(chan error, 1)
@@ -172,13 +224,13 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		// scheduler to use all configured workers rather than benchmarking a
 		// single request/response at a time.
 		go func() {
-			n, err := io.Copy(conn, bytes.NewReader(payload))
+			n, err := io.Copy(progressConn, bytes.NewReader(payload))
 			if err == nil && n != int64(len(payload)) {
 				err = io.ErrShortWrite
 			}
 			writeDone <- err
 		}()
-		if _, err := io.ReadFull(conn, received); err != nil {
+		if _, err := io.ReadFull(progressConn, received); err != nil {
 			// Capture the live scheduler/HTTP/server goroutines before closing
 			// the connection. High-concurrency Poll stalls otherwise collapse
 			// into a misleading EOF when the benchmark context expires.
