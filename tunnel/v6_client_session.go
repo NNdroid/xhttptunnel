@@ -66,9 +66,9 @@ type V6Session struct {
 
 	// pollObserver is an optional internal observation hook. Production sessions
 	// leave it nil, keeping the hot Poll path free of measurement atomics.
-	pollObserver          func(delta int32)
-	pollStageObserver     func(stage string, elapsed time.Duration)
-	pollSchedulerObserver func(stage string, elapsed time.Duration)
+	pollObserver               func(delta int32)
+	pollStageObserver          func(stage string, elapsed time.Duration)
+	pollSchedulerObserver      func(stage string, elapsed time.Duration)
 	pollSchedulerStateObserver func(snapshot v6PollSchedulerSnapshot)
 }
 
