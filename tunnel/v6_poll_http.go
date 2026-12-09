@@ -169,7 +169,13 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	// A closed target must not leave its final Poll parked for the long-poll
 	// timeout; the response below will drain or retransmit pending downlink.
 	if !vConn.isClosed() && len(envelope.Payload) == 0 {
-		vConn.writeBuf.waitLongPoll(requestCtx, active.config.LongPollTimeout)
+		// Only park while there is no data beyond the current downlink
+		// dispatch cursor. Buffered bytes already in flight must not make
+		// every additional empty Poll return immediately.
+		vConn.downWindowMu.Lock()
+		dispatch := vConn.downDispatchSeq
+		vConn.downWindowMu.Unlock()
+		vConn.writeBuf.waitDispatchable(requestCtx, active.config.LongPollTimeout, dispatch)
 		if requestCtx.Err() != nil {
 			if r.Context().Err() == nil {
 				w.WriteHeader(http.StatusGone)
