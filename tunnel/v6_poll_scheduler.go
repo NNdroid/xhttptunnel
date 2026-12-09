@@ -418,6 +418,7 @@ func runV6ConcurrentPollPump(
 						retryNext = true
 					}
 					releaseV6PollJobPayload(job)
+					continue
 				}
 				launch(job)
 				if retryNext {
