@@ -370,6 +370,10 @@ func (s *v6BorrowedPayloadRetrySession) PollRetry(ctx context.Context, seq, ack 
 		return V6PollEnvelope{Ack: seq + uint64(len(payload))}, nil
 	}
 	if value == "bbbb" {
+		select {
+		case s.secondPayload <- value:
+		default:
+		}
 		return V6PollEnvelope{Ack: 0}, nil
 	}
 	return V6PollEnvelope{}, errors.New("unexpected retry payload")
