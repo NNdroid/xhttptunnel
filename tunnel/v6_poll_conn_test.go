@@ -67,6 +67,7 @@ type v6ConcurrentPollSessionStub struct {
 	maxActive    int
 	ranges       map[uint64]uint64
 	started      chan struct{}
+	idleStarted  chan struct{}
 	release      chan struct{}
 	releaseBySeq map[uint64]chan struct{}
 	closed       chan struct{}
@@ -79,7 +80,22 @@ func (s *v6ConcurrentPollSessionStub) Info() V6SessionInfo { return s.info }
 
 func (s *v6ConcurrentPollSessionStub) Poll(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
 	if len(payload) == 0 {
+		s.mu.Lock()
+		s.active++
+		if s.active > s.maxActive {
+			s.maxActive = s.active
+		}
+		s.mu.Unlock()
+		if s.idleStarted != nil {
+			select {
+			case s.idleStarted <- struct{}{}:
+			default:
+			}
+		}
 		<-ctx.Done()
+		s.mu.Lock()
+		s.active--
+		s.mu.Unlock()
 		return V6PollEnvelope{}, ctx.Err()
 	}
 	s.mu.Lock()
@@ -148,26 +164,35 @@ func TestV6PollConnDispatchesConcurrentRequests(t *testing.T) {
 			LongPollTimeout:           time.Second,
 		},
 		ranges:  make(map[uint64]uint64),
-		started: make(chan struct{}, 8),
-		release: make(chan struct{}),
+		started:     make(chan struct{}, 8),
+		idleStarted: make(chan struct{}, 1),
+		release:     make(chan struct{}),
 		closed:  make(chan struct{}),
 	}
 	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+	// The scheduler reserves one of four negotiated slots for downlink
+	// prefetch. Wait for that idle Poll first so the test deterministically
+	// verifies three data Polls plus one idle Poll, not four data Polls.
+	select {
+	case <-session.idleStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial downlink prefetch Poll did not start")
+	}
 	if _, err := conn.Write(make([]byte, 4*1024)); err != nil {
 		t.Fatalf("write concurrent uplink: %v", err)
 	}
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 3; i++ {
 		select {
 		case <-session.started:
 		case <-time.After(2 * time.Second):
-			t.Fatalf("only %d concurrent Poll requests started; want 4", i)
+			t.Fatalf("only %d data Poll requests started; want 3 plus one idle Poll", i)
 		}
 	}
 	session.mu.Lock()
 	gotMax := session.maxActive
 	session.mu.Unlock()
 	if gotMax != 4 {
-		t.Fatalf("maximum concurrent Poll requests = %d, want 4", gotMax)
+		t.Fatalf("maximum concurrent Poll requests = %d, want 4 including downlink prefetch", gotMax)
 	}
 	close(session.release)
 	if err := conn.Close(); err != nil {
