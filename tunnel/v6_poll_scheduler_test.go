@@ -683,8 +683,12 @@ func (s *v6AckedFailureRetrySession) poll(ctx context.Context, seq uint64, paylo
 	}
 
 	if seq == 0 {
-		<-s.firstFailure
-		return V6PollEnvelope{}, errors.New("simulated response reset after peer accepted range")
+		select {
+		case <-s.firstFailure:
+			return V6PollEnvelope{}, errors.New("simulated response reset after peer accepted range")
+		case <-ctx.Done():
+			return V6PollEnvelope{}, ctx.Err()
+		}
 	}
 	if seq == 4 {
 		return V6PollEnvelope{Ack: seq + uint64(len(payload))}, nil
@@ -717,6 +721,7 @@ func TestV6ConcurrentPollFailureAfterCumulativeAckPreservesRetryNext(t *testing.
 		firstFailure:  make(chan struct{}),
 	}
 	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+	defer func() { _ = conn.Close() }()
 	writeDone := make(chan error, 1)
 	go func() {
 		_, err := conn.Write([]byte("abcdefgh"))
