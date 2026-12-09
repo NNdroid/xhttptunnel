@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -96,11 +97,6 @@ func (c *v6PollConcurrencyController) observeSuccess(rtt time.Duration) {
 		}
 		congested = rtt > threshold && rtt-c.minRTT > 50*time.Millisecond
 	}
-	if c.srtt == 0 {
-		c.srtt = rtt
-	} else {
-		c.srtt = (7*c.srtt + rtt) / 8
-	}
 	if congested {
 		c.congestionSamples++
 	} else {
@@ -154,6 +150,7 @@ type v6ConcurrentPollJob struct {
 	seq                  uint64
 	end                  uint64
 	payload              []byte
+	payloadBuf           *[]byte
 	retry                bool
 	idle                 bool
 	interruptedForUplink bool
@@ -165,6 +162,17 @@ type v6ConcurrentPollResult struct {
 	job    *v6ConcurrentPollJob
 	result V6PollEnvelope
 	err    error
+}
+
+func releaseV6PollJobPayload(job *v6ConcurrentPollJob) {
+	if job == nil {
+		return
+	}
+	if job.payloadBuf != nil {
+		safelyPutSendBuf(job.payloadBuf)
+		job.payloadBuf = nil
+	}
+	job.payload = nil
 }
 
 type v6ConcurrentPollDownlinkResult struct {
@@ -240,6 +248,21 @@ func runV6ConcurrentPollPump(
 	inFlight := make(map[*v6ConcurrentPollJob]struct{}, workers)
 	retries := make([]*v6ConcurrentPollJob, 0, workers)
 	idleJobs := make(map[*v6ConcurrentPollJob]struct{}, workers)
+	var workersWG sync.WaitGroup
+	defer func() {
+		for job := range inFlight {
+			if job.cancel != nil {
+				job.cancel()
+			}
+		}
+		workersWG.Wait()
+		for job := range inFlight {
+			releaseV6PollJobPayload(job)
+		}
+		for _, job := range retries {
+			releaseV6PollJobPayload(job)
+		}
+	}()
 	downlinkPrefetchTarget := 1
 	retryNext := false
 	var acked, dispatchSeq uint64
@@ -259,7 +282,9 @@ func runV6ConcurrentPollPump(
 		if job.idle {
 			idleJobs[job] = struct{}{}
 		}
+		workersWG.Add(1)
 		go func() {
+			defer workersWG.Done()
 			observeV6PollScheduler(session, "worker_start_delay", launchedAt)
 			var result V6PollEnvelope
 			var err error
@@ -280,11 +305,12 @@ func runV6ConcurrentPollPump(
 		kept := retries[:0]
 		for _, job := range retries {
 			if job.end <= acked {
+				releaseV6PollJobPayload(job)
 				continue
 			}
 			if job.seq < acked {
 				skip := acked - job.seq
-				job.payload = append([]byte(nil), job.payload[int(skip):]...)
+				job.payload = job.payload[int(skip):]
 				job.seq = acked
 			}
 			kept = append(kept, job)
@@ -343,13 +369,12 @@ func runV6ConcurrentPollPump(
 					}
 					payload, seq, buf := vc.writeBuf.GetSlice(acked, dispatchSeq, remaining)
 					if len(payload) > 0 {
-						owned := append([]byte(nil), payload...)
-						dispatchSeq = seq + uint64(len(owned))
-						if buf != nil {
-							safelyPutSendBuf(buf)
+						if buf == nil {
+							payload = append([]byte(nil), payload...)
 						}
+						dispatchSeq = seq + uint64(len(payload))
 						launch(&v6ConcurrentPollJob{
-							seq: seq, end: seq + uint64(len(owned)), payload: owned, retry: retryNext,
+							seq: seq, end: seq + uint64(len(payload)), payload: payload, payloadBuf: buf, retry: retryNext,
 						})
 						retryNext = false
 						continue
@@ -444,36 +469,43 @@ func runV6ConcurrentPollPump(
 			}
 			if completed.err != nil {
 				if ctx.Err() != nil {
-					if timer != nil {
-						timer.Stop()
-					}
+					releaseV6PollJobPayload(job)
 					return
 				}
-				if job.idle && job.interruptedForUplink {
-					// The server may have advanced downDispatchSeq before the
-					// canceled response arrived. Rewind on the next Poll.
+				if job.idle {
+					if vc.closePending() && vc.writeBuf.Len() == 0 {
+						continue
+					}
 					retryNext = true
-					idleRetryAt = time.Time{}
+					if job.interruptedForUplink {
+						idleRetryAt = time.Time{}
+					} else {
+						failures++
+						delay := pollFailureRetryInterval
+						if failures > 1 {
+							delay = pollRestartBackoff(failures)
+						}
+						idleRetryAt = time.Now().Add(delay)
+					}
 					continue
 				}
-				if !job.idle {
-					concurrency.observeFailure()
-					activeWorkers = concurrency.current
-				}
+				concurrency.observeFailure()
+				activeWorkers = concurrency.current
 				failures++
 				delay := pollFailureRetryInterval
 				if failures > 1 {
 					delay = pollRestartBackoff(failures)
 				}
-				if job.idle {
-					idleRetryAt = time.Now().Add(delay)
-				} else if job.end > acked {
+				if job.end > acked {
 					job.retry = true
 					retries = append(retries, job)
 					retryAt = time.Now().Add(delay)
+				} else {
+					releaseV6PollJobPayload(job)
 				}
 				continue
 			}
+			releaseV6PollJobPayload(job)
 
 			if !job.idle {
 				concurrency.observeSuccess(time.Since(job.dispatchedAt))

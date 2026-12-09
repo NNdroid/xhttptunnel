@@ -3,6 +3,7 @@ package tunnel
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +23,9 @@ func TestV6PollConcurrencyControllerRequiresSustainedRTTInflation(t *testing.T) 
 	controller.observeSuccess(600 * time.Millisecond)
 	if controller.current != 4 {
 		t.Fatalf("three sustained high-RTT samples left concurrency at %d, want 4", controller.current)
+	}
+	if controller.srtt != 100*time.Millisecond {
+		t.Fatalf("congested samples inflated healthy SRTT baseline to %s", controller.srtt)
 	}
 
 	controller.observeSuccess(100 * time.Millisecond)
@@ -316,5 +320,116 @@ func TestV6PollCanceledIdleAlwaysRetriesNextDispatch(t *testing.T) {
 
 	if err := conn.Close(); err != nil {
 		t.Fatalf("close v6 Poll conn: %v", err)
+	}
+}
+
+type v6BorrowedPayloadRetrySession struct {
+	info           V6SessionInfo
+	idleStarted    chan struct{}
+	firstPayload   chan string
+	secondPayload  chan string
+	retriedPayload chan string
+}
+
+func (s *v6BorrowedPayloadRetrySession) Info() V6SessionInfo { return s.info }
+
+func (s *v6BorrowedPayloadRetrySession) Poll(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	if len(payload) == 0 {
+		select {
+		case s.idleStarted <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return V6PollEnvelope{}, ctx.Err()
+	}
+	switch string(payload) {
+	case "aaaa":
+		select {
+		case s.firstPayload <- string(payload):
+		default:
+		}
+		return V6PollEnvelope{}, errors.New("simulated lost Poll response")
+	case "bbbb":
+		select {
+		case s.secondPayload <- string(payload):
+		default:
+		}
+		return V6PollEnvelope{Ack: 0}, nil
+	default:
+		return V6PollEnvelope{}, errors.New("unexpected Poll payload")
+	}
+}
+
+func (s *v6BorrowedPayloadRetrySession) PollRetry(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	value := string(payload)
+	select {
+	case s.retriedPayload <- value:
+	default:
+	}
+	if value == "aaaa" {
+		return V6PollEnvelope{Ack: seq + uint64(len(payload))}, nil
+	}
+	if value == "bbbb" {
+		return V6PollEnvelope{Ack: 0}, nil
+	}
+	return V6PollEnvelope{}, errors.New("unexpected retry payload")
+}
+
+func (s *v6BorrowedPayloadRetrySession) CloseContext(context.Context) error { return nil }
+
+func TestV6ConcurrentPollRetryRetainsBorrowedSendBuffer(t *testing.T) {
+	session := &v6BorrowedPayloadRetrySession{
+		info: V6SessionInfo{
+			SessionID:                 "v6-borrowed-payload-retry-test",
+			ChunkSizeBytes:            4,
+			WindowSizeBytes:           8,
+			MaxConcurrentPollRequests: 2,
+			MaxPollWorkers:            2,
+			LongPollTimeout:           5 * time.Second,
+		},
+		idleStarted:    make(chan struct{}, 2),
+		firstPayload:   make(chan string, 1),
+		secondPayload:  make(chan string, 1),
+		retriedPayload: make(chan string, 4),
+	}
+	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+	select {
+	case <-session.idleStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial idle Poll did not start")
+	}
+	if _, err := conn.Write([]byte("aaaabbbb")); err != nil {
+		t.Fatalf("write two uplink chunks: %v", err)
+	}
+	select {
+	case got := <-session.firstPayload:
+		if got != "aaaa" {
+			t.Fatalf("first Poll payload = %q, want aaaa", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first data Poll did not start")
+	}
+	select {
+	case got := <-session.secondPayload:
+		if got != "bbbb" {
+			t.Fatalf("second Poll payload = %q, want bbbb", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second data Poll did not start")
+	}
+
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case got := <-session.retriedPayload:
+			if got == "aaaa" {
+				if err := conn.Close(); err != nil {
+					t.Fatalf("close v6 Poll conn: %v", err)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("lost first Poll payload was not retried intact")
+		}
 	}
 }
