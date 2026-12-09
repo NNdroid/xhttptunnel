@@ -51,7 +51,7 @@ type V6Session struct {
 	recordLayer    *v6RecordLayer
 	routeKey       v6RouteKey
 	routeInitOnce  sync.Once
-	routeInitErr   error
+	routeInitErr  error
 	originURL      *url.URL
 	routeAEAD      cipher.AEAD
 	sessionID    [16]byte
@@ -62,7 +62,7 @@ type V6Session struct {
 	hostOverride string
 	release      func()
 	closeOnce    sync.Once
-	closeErr     error
+	closeErr      error
 
 	// pollObserver is an optional internal observation hook. Production sessions
 	// leave it nil, keeping the hot Poll path free of measurement atomics.

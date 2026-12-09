@@ -453,7 +453,7 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
-	sessionID, err := v6RouteSessionIDFromRequest(r, endpointPath, token)
+	sessionID, err := st.v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -553,7 +553,7 @@ func (st *serverState) handleV6CloseHTTP(w http.ResponseWriter, r *http.Request,
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
-	sessionID, err := v6RouteSessionIDFromRequest(r, endpointPath, token)
+	sessionID, err := st.v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return

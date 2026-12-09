@@ -131,8 +131,9 @@ func openV6RouteCapsuleWithAEAD(encoded, method, endpointPath string, aeads []ci
 	return matched, nil
 }
 
-// v6RouteSessionIDFromRequest authenticates the per-request routing capsule.
-// It deliberately accepts no plaintext session-ID fallback on v6 endpoints.
+// v6RouteKeyring keeps decoded PSKs and their derived route AEADs cached for
+// the lifetime of the server configuration. The keyring is immutable after
+// construction and can be shared by concurrent request handlers.
 type v6RouteKeyring struct {
 	tokenHash [32]byte
 	psks      [][pskSize]byte

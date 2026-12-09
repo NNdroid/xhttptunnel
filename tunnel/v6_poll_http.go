@@ -8,6 +8,9 @@ import (
 	"strings"
 )
 
+// v6PollMaxConcurrent is the server-wide ceiling, independent of the
+// per-session worker limit. The previous 128-slot ceiling saturated with
+// only a small number of high-concurrency sessions.
 const v6PollMaxConcurrent = 512
 
 func v6PollEndpointPath(basePath string) string {
