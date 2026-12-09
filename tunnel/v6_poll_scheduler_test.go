@@ -720,13 +720,14 @@ func TestV6ConcurrentPollFailureAfterCumulativeAckPreservesRetryNext(t *testing.
 		snapshots:    make(chan v6PollSchedulerSnapshot, 32),
 		firstFailure: make(chan struct{}),
 	}
-	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
-	defer func() { _ = conn.Close() }()
-	writeDone := make(chan error, 1)
-	go func() {
-		_, err := conn.Write([]byte("abcdefgh"))
-		writeDone <- err
-	}()
+	vc := newMeekVirtualConn("v6-acked-failed-poll-retry", stringAddr("local"), stringAddr("remote"), nil)
+	if _, err := vc.writeBuf.Write([]byte("abcdefgh")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer func() { _ = vc.Close() }()
+	go runV6ConcurrentPollPump(ctx, vc, session, session.info, 4, nil)
 
 	var first, second v6AckedFailureRetryCall
 	for received := 0; received < 2; {
@@ -766,13 +767,8 @@ func TestV6ConcurrentPollFailureAfterCumulativeAckPreservesRetryNext(t *testing.
 	}
 	close(session.firstFailure)
 
-	select {
-	case err := <-writeDone:
-		if err != nil {
-			t.Fatalf("uplink write after cumulative ACK: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("uplink write did not complete after cumulative ACK")
+	if got := vc.writeBuf.Len(); got != 0 {
+		t.Fatalf("uplink buffer retained %d bytes after cumulative ACK", got)
 	}
 
 	for {
@@ -782,7 +778,7 @@ func TestV6ConcurrentPollFailureAfterCumulativeAckPreservesRetryNext(t *testing.
 				if !call.retry {
 					t.Fatal("next empty Poll did not carry PollRetry after an ACKed request failed")
 				}
-				_ = conn.Close()
+				cancel()
 				return
 			}
 		case <-time.After(2 * time.Second):
