@@ -468,9 +468,9 @@ func serveStreamDownlink(w http.ResponseWriter, r *http.Request, st *serverState
 		var err error
 		frame, myDownSeq, err = vConn.writeBuf.getAuthenticatedStreamFrameWithState(vConn.downPeerAck.Load(), vConn.downDispatchSeq, ack, vConn.sessionChunkSize(), scratch, frameMAC)
 		if len(frame) > 0 {
-			vConn.downDispatchSeq = myDownSeq + uint64(binary.BigEndian.Uint32(frame[16:20]))
+			vConn.setDownDispatchSeqLocked(myDownSeq + uint64(binary.BigEndian.Uint32(frame[16:20])))
 		} else {
-			vConn.downDispatchSeq = myDownSeq
+			vConn.setDownDispatchSeqLocked(myDownSeq)
 		}
 		vConn.downWindowMu.Unlock()
 		if err != nil {

@@ -257,13 +257,13 @@ func (st *serverState) serveV6StreamDownlink(
 		dispatch := vConn.downDispatchSeq
 		if vConn.isClosed() && remoteAck < dispatch {
 			dispatch = remoteAck
-			vConn.downDispatchSeq = remoteAck
+			vConn.setDownDispatchSeqLocked(remoteAck)
 		}
 		data, seq, pooled := vConn.writeBuf.GetSlice(remoteAck, dispatch, maxPayload)
 		if len(data) > 0 {
-			vConn.downDispatchSeq = seq + uint64(len(data))
+			vConn.setDownDispatchSeqLocked(seq + uint64(len(data)))
 		} else if dispatch < seq {
-			vConn.downDispatchSeq = seq
+			vConn.setDownDispatchSeqLocked(seq)
 		}
 		vConn.downWindowMu.Unlock()
 

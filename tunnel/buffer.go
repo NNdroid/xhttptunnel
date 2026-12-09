@@ -709,6 +709,7 @@ type meekVirtualConn struct {
 	// uplink ingestion path.
 	upConsumed      atomic.Uint64
 	downDispatchSeq uint64     // server->client dispatch cursor
+	downDispatchGeneration uint64 // changes whenever the dispatch cursor changes; guarded by downWindowMu
 	downWindowMu    sync.Mutex // guards concurrent access to the dispatch cursor
 	// downWriter is the exclusive owner of the downlink dispatch cursor. A
 	// streaming downlink response holds it for the session's lifetime; poll
@@ -784,13 +785,23 @@ func (c *meekVirtualConn) holdsStreamUplink(t *streamUplinkTicket) bool {
 	return c.streamUplink.Load() == t
 }
 
+// setDownDispatchSeqLocked updates the dispatch cursor and invalidates snapshots
+// held by parked Poll handlers. The caller must hold downWindowMu.
+func (c *meekVirtualConn) setDownDispatchSeqLocked(seq uint64) {
+	if c.downDispatchSeq == seq {
+		return
+	}
+	c.setDownDispatchSeqLocked(seq)
+	c.downDispatchGeneration++
+}
+
 // AcquireDownWriter evicts any previous downlink writer and takes ownership.
 // The cursor is rewound to the peer's acknowledged byte so bytes the evicted
 // writer had dispatched-but-unacknowledged are re-sent by the new owner.
 func (c *meekVirtualConn) AcquireDownWriter(t *downWriterTicket) {
 	c.downWindowMu.Lock()
 	if ack := c.downPeerAck.Load(); ack < c.downDispatchSeq {
-		c.downDispatchSeq = ack
+		c.setDownDispatchSeqLocked(ack)
 	}
 	c.downWriter.Store(t)
 	c.downWindowMu.Unlock()

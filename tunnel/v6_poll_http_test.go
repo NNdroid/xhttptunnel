@@ -24,6 +24,43 @@ func v6TestRouteQuery(t *testing.T, psk [pskSize]byte, method, endpoint string, 
 	return saltParam + "=" + capsule
 }
 
+func TestV6PollDispatchGenerationPreventsSiblingRewindABA(t *testing.T) {
+	conn := newMeekVirtualConn("poll-dispatch-generation", stringAddr("local"), stringAddr("remote"), nil)
+	conn.downWindowMu.Lock()
+	conn.setDownDispatchSeqLocked(64)
+	dispatch := conn.downDispatchSeq
+	generation := conn.downDispatchGeneration
+	conn.downWindowMu.Unlock()
+
+	// A timeout rewinds, then a one-chunk redispatch returns the numeric
+	// cursor to its original value. Generation distinguishes the new state
+	// from the snapshot held by a sibling handler.
+	conn.downWindowMu.Lock()
+	conn.setDownDispatchSeqLocked(0)
+	conn.setDownDispatchSeqLocked(dispatch)
+	if conn.downDispatchSeq != dispatch {
+		t.Fatalf("dispatch cursor = %d, want ABA value %d", conn.downDispatchSeq, dispatch)
+	}
+	if conn.downDispatchGeneration == generation {
+		t.Fatal("dispatch generation did not change across rewind and redispatch")
+	}
+	peerAck := uint64(0)
+	if conn.downDispatchSeq == dispatch &&
+		conn.downDispatchGeneration == generation &&
+		peerAck < dispatch {
+		conn.setDownDispatchSeqLocked(peerAck)
+	}
+	if conn.downDispatchSeq != dispatch {
+		t.Fatalf("stale sibling rewound redispatched cursor to %d, want %d", conn.downDispatchSeq, dispatch)
+	}
+	before := conn.downDispatchGeneration
+	conn.setDownDispatchSeqLocked(dispatch)
+	if conn.downDispatchGeneration != before {
+		t.Fatalf("setting unchanged cursor advanced generation: got %d want %d", conn.downDispatchGeneration, before)
+	}
+	conn.downWindowMu.Unlock()
+}
+
 func TestV6ReceiveRejectsConflictingRetransmissionsInRetainedWindow(t *testing.T) {
 	conn := newMeekVirtualConn("v6-conflicting-retry", stringAddr("local"), stringAddr("remote"), nil)
 	conn.maxReadBytes = 4

@@ -174,9 +174,10 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		// every additional empty Poll return immediately.
 		vConn.downWindowMu.Lock()
 		if envelope.Retry || vConn.downDispatchSeq < envelope.Ack {
-			vConn.downDispatchSeq = envelope.Ack
+			vConn.setDownDispatchSeqLocked(envelope.Ack)
 		}
 		dispatch := vConn.downDispatchSeq
+		dispatchGeneration := vConn.downDispatchGeneration
 		vConn.downWindowMu.Unlock()
 		vConn.writeBuf.waitDispatchable(requestCtx, active.config.LongPollTimeout, dispatch)
 		if requestCtx.Err() != nil {
@@ -197,21 +198,23 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		// same old cursor will see that change and continue from the new one.
 		vConn.downWindowMu.Lock()
 		peerAck := vConn.downPeerAck.Load()
-		if vConn.downDispatchSeq == dispatch && peerAck < dispatch {
-			vConn.downDispatchSeq = peerAck
+		if vConn.downDispatchSeq == dispatch &&
+			vConn.downDispatchGeneration == dispatchGeneration &&
+			peerAck < dispatch {
+			vConn.setDownDispatchSeqLocked(peerAck)
 		}
 		vConn.downWindowMu.Unlock()
 	}
 
 	vConn.downWindowMu.Lock()
 	if envelope.Retry || vConn.downDispatchSeq < envelope.Ack {
-		vConn.downDispatchSeq = envelope.Ack
+		vConn.setDownDispatchSeqLocked(envelope.Ack)
 	}
 	remoteAck := vConn.downPeerAck.Load()
 	if vConn.isClosed() && remoteAck < vConn.downDispatchSeq {
 		// The target has closed, so no newer bytes can arrive. Rewind all
 		// dispatched-but-unacknowledged bytes before signalling EOF.
-		vConn.downDispatchSeq = remoteAck
+		vConn.setDownDispatchSeqLocked(remoteAck)
 	}
 	dispatch := vConn.downDispatchSeq
 	maxPayload := active.config.ChunkSizeBytes
@@ -220,9 +223,9 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	}
 	downData, downSeq, downBuf := vConn.writeBuf.GetSlice(remoteAck, dispatch, maxPayload)
 	if len(downData) > 0 {
-		vConn.downDispatchSeq = downSeq + uint64(len(downData))
+		vConn.setDownDispatchSeqLocked(downSeq + uint64(len(downData)))
 	} else if dispatch < downSeq {
-		vConn.downDispatchSeq = downSeq
+		vConn.setDownDispatchSeqLocked(downSeq)
 	}
 	vConn.downWindowMu.Unlock()
 	if downBuf != nil {
