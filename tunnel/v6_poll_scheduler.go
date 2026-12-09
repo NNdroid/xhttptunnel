@@ -180,6 +180,28 @@ type v6ConcurrentPollDownlinkResult struct {
 	err   error
 }
 
+type v6PollSchedulerSnapshot struct {
+	Acked                uint64
+	DispatchSeq          uint64
+	WriteBufLen          int
+	UndispatchedBytes    int
+	Retries              int
+	RetryBytes           int
+	InFlight             int
+	IdleJobs             int
+	DataInFlight         int
+	ActiveWorkers        int
+	DownlinkPending      int
+	DownlinkPendingBytes int
+	ClosePending         bool
+	CloseReceived        bool
+	RetryNext            bool
+}
+
+type v6PollSchedulerStateObserver interface {
+	observePollSchedulerState(snapshot v6PollSchedulerSnapshot)
+}
+
 type v6PollSchedulerTimingObserver interface {
 	pollSchedulerTimingEnabled() bool
 	observePollScheduler(stage string, elapsed time.Duration)
@@ -273,6 +295,34 @@ func runV6ConcurrentPollPump(
 	// already carry downlink bytes. Stop dispatching new work, but drain every
 	// admitted response and its receive-buffer write before closing the stream.
 	closeReceived := false
+
+	observeState := func() {
+		observer, ok := session.(v6PollSchedulerStateObserver)
+		if !ok {
+			return
+		}
+		retryBytes := 0
+		for _, job := range retries {
+			retryBytes += len(job.payload)
+		}
+		observer.observePollSchedulerState(v6PollSchedulerSnapshot{
+			Acked:                acked,
+			DispatchSeq:          dispatchSeq,
+			WriteBufLen:          vc.writeBuf.Len(),
+			UndispatchedBytes:    vc.writeBuf.undispatched(dispatchSeq),
+			Retries:              len(retries),
+			RetryBytes:           retryBytes,
+			InFlight:             len(inFlight),
+			IdleJobs:             len(idleJobs),
+			DataInFlight:         len(inFlight) - len(idleJobs),
+			ActiveWorkers:        activeWorkers,
+			DownlinkPending:      downlinkPending,
+			DownlinkPendingBytes: downlinkPendingBytes,
+			ClosePending:         vc.closePending(),
+			CloseReceived:        closeReceived,
+			RetryNext:            retryNext,
+		})
+	}
 
 	launch := func(job *v6ConcurrentPollJob) {
 		requestCtx, cancel := context.WithTimeout(ctx, pollRequestTimeout(info.LongPollTimeout))
@@ -464,6 +514,7 @@ func runV6ConcurrentPollPump(
 				timer.Stop()
 			}
 		}
+		observeState()
 		waitStarted := time.Now()
 		select {
 		case completed := <-results:
