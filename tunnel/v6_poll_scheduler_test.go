@@ -652,3 +652,145 @@ func TestV6ConcurrentPollResendsUnacknowledgedSuffix(t *testing.T) {
 		})
 	}
 }
+
+type v6AckedFailureRetryCall struct {
+	seq     uint64
+	payload string
+	retry   bool
+}
+
+type v6AckedFailureRetrySession struct {
+	info          V6SessionInfo
+	calls         chan v6AckedFailureRetryCall
+	snapshots     chan v6PollSchedulerSnapshot
+	firstFailure  chan struct{}
+	firstStarted  chan struct{}
+	secondStarted chan struct{}
+	mu            sync.Mutex
+	dataCalls     int
+}
+
+func (s *v6AckedFailureRetrySession) Info() V6SessionInfo { return s.info }
+
+func (s *v6AckedFailureRetrySession) observePollSchedulerState(snapshot v6PollSchedulerSnapshot) {
+	select {
+	case s.snapshots <- snapshot:
+	default:
+	}
+}
+
+func (s *v6AckedFailureRetrySession) poll(ctx context.Context, seq uint64, payload []byte, retry bool) (V6PollEnvelope, error) {
+	s.calls <- v6AckedFailureRetryCall{seq: seq, payload: string(payload), retry: retry}
+	if len(payload) == 0 {
+		<-ctx.Done()
+		return V6PollEnvelope{}, ctx.Err()
+	}
+
+	s.mu.Lock()
+	s.dataCalls++
+	call := s.dataCalls
+	s.mu.Unlock()
+	if call == 1 {
+		close(s.firstStarted)
+		<-s.firstFailure
+		return V6PollEnvelope{}, errors.New("simulated response reset after peer accepted range")
+	}
+	if call == 2 {
+		close(s.secondStarted)
+		return V6PollEnvelope{Ack: seq + uint64(len(payload))}, nil
+	}
+	return V6PollEnvelope{}, fmt.Errorf("unexpected data Poll call %d", call)
+}
+
+func (s *v6AckedFailureRetrySession) Poll(ctx context.Context, seq, _ uint64, payload []byte) (V6PollEnvelope, error) {
+	return s.poll(ctx, seq, payload, false)
+}
+
+func (s *v6AckedFailureRetrySession) PollRetry(ctx context.Context, seq, _ uint64, payload []byte) (V6PollEnvelope, error) {
+	return s.poll(ctx, seq, payload, true)
+}
+
+func (s *v6AckedFailureRetrySession) CloseContext(context.Context) error { return nil }
+
+func TestV6ConcurrentPollFailureAfterCumulativeAckPreservesRetryNext(t *testing.T) {
+	session := &v6AckedFailureRetrySession{
+		info: V6SessionInfo{
+			SessionID:                 "v6-acked-failed-poll-retry",
+			ChunkSizeBytes:            4,
+			WindowSizeBytes:           8,
+			MaxConcurrentPollRequests: 2,
+			MaxPollWorkers:            2,
+			LongPollTimeout:           time.Second,
+		},
+		calls:         make(chan v6AckedFailureRetryCall, 8),
+		snapshots:     make(chan v6PollSchedulerSnapshot, 32),
+		firstFailure:  make(chan struct{}),
+		firstStarted:  make(chan struct{}),
+		secondStarted: make(chan struct{}),
+	}
+	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := conn.Write([]byte("abcdefgh"))
+		writeDone <- err
+	}()
+
+	var first, second v6AckedFailureRetryCall
+	for received := 0; received < 2; {
+		select {
+		case call := <-session.calls:
+			if call.payload == "" {
+				continue
+			}
+			if received == 0 {
+				first = call
+			} else {
+				second = call
+			}
+			received++
+		case <-time.After(2 * time.Second):
+			t.Fatal("concurrent data Polls did not both start")
+		}
+	}
+	if first.seq != 0 || first.payload != "abcd" || second.seq != 4 || second.payload != "efgh" {
+		t.Fatalf("data Polls = %+v and %+v, want ranges [0,4) and [4,8)", first, second)
+	}
+
+	// Wait until the scheduler has processed the second response's cumulative
+	// ACK before allowing the first, now-fully-ACKed request to fail.
+	acked := false
+	deadline := time.After(2 * time.Second)
+	for !acked {
+		select {
+		case snapshot := <-session.snapshots:
+			acked = snapshot.Acked == 8
+		case <-deadline:
+			t.Fatal("scheduler did not observe cumulative ACK covering both ranges")
+		}
+	}
+	close(session.firstFailure)
+
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("uplink write after cumulative ACK: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("uplink write did not complete after cumulative ACK")
+	}
+
+	for {
+		select {
+		case call := <-session.calls:
+			if call.payload == "" {
+				if !call.retry {
+					t.Fatal("next empty Poll did not carry PollRetry after an ACKed request failed")
+				}
+				_ = conn.Close()
+				return
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("scheduler did not issue a recovery Poll")
+		}
+	}
+}
