@@ -791,7 +791,7 @@ func (c *meekVirtualConn) setDownDispatchSeqLocked(seq uint64) {
 	if c.downDispatchSeq == seq {
 		return
 	}
-	c.setDownDispatchSeqLocked(seq)
+	c.downDispatchSeq = seq
 	c.downDispatchGeneration++
 }
 
