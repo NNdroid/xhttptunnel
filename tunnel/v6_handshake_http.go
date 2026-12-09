@@ -127,6 +127,20 @@ func (l *v6HandshakeLimiter) acquire(source string, now time.Time) bool {
 	}
 }
 
+// acquireConcurrent bounds authenticated follow-up work without consuming the
+// per-source quota reserved for new Noise handshakes.
+func (l *v6HandshakeLimiter) acquireConcurrent() bool {
+	if l == nil {
+		return false
+	}
+	select {
+	case l.active <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
 func (l *v6HandshakeLimiter) release() {
 	<-l.active
 }
@@ -473,7 +487,7 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	id := hex.EncodeToString(sessionID[:])
 	source := ipOnly(st.getClientIP(r))
-	if st.v6HandshakeLimiter == nil || !st.v6HandshakeLimiter.acquire(source, time.Now()) {
+	if st.v6HandshakeLimiter == nil || !st.v6HandshakeLimiter.acquireConcurrent() {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
@@ -573,7 +587,7 @@ func (st *serverState) handleV6CloseHTTP(w http.ResponseWriter, r *http.Request,
 	}
 	id := hex.EncodeToString(sessionID[:])
 	source := ipOnly(st.getClientIP(r))
-	if st.v6HandshakeLimiter == nil || !st.v6HandshakeLimiter.acquire(source, time.Now()) {
+	if st.v6HandshakeLimiter == nil || !st.v6HandshakeLimiter.acquireConcurrent() {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
