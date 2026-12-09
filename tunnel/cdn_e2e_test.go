@@ -172,7 +172,14 @@ func startTCPEchoServer(t testing.TB) (addr string, closeFn func()) {
 			}
 			go func() {
 				defer conn.Close()
-				_, _ = io.Copy(conn, conn)
+				// Hide TCPConn's WriterTo/ReaderFrom fast paths here: copying a
+				// connection onto itself must use an ordinary read/write loop,
+				// not splice(2) between the same socket descriptor.
+				_, _ = io.CopyBuffer(
+					struct{ io.Writer }{conn},
+					struct{ io.Reader }{conn},
+					make([]byte, 64*1024),
+				)
 			}()
 		}
 	}()
