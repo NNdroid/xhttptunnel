@@ -573,7 +573,6 @@ func TestMeekVirtualConnReadReturnsRecordedCloseError(t *testing.T) {
 	}
 }
 
-
 func TestV6PollHTTPConcurrentSiblingTimeoutDoesNotRewindRedispatch(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	sessionID := [16]byte{0x51, 0x52, 0x53}
