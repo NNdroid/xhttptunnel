@@ -707,7 +707,7 @@ type meekVirtualConn struct {
 	// (under readCond.L) whenever nextReadSeq advances, so the stream
 	// downlink dispatch loop can read it without contending with the
 	// uplink ingestion path.
-	upConsumed      atomic.Uint64
+	upConsumed             atomic.Uint64
 	downDispatchSeq        uint64     // server->client dispatch cursor
 	downDispatchGeneration uint64     // changes whenever the dispatch cursor changes; guarded by downWindowMu
 	downWindowMu           sync.Mutex // guards concurrent access to the dispatch cursor
