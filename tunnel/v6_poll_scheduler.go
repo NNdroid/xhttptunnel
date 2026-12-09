@@ -59,10 +59,9 @@ func pollConcurrencyLimit(n int) int {
 }
 
 // v6PollConcurrencyController adapts the active Poll request count between
-// one and the authenticated negotiated ceiling. It starts at the client's
-// requested/server-negotiated ceiling; successful low-latency responses
-// recover slots additively after a failure or RTT spike halves the active
-// limit. A 20ms floor avoids treating small scheduling jitter as congestion.
+// one and the authenticated negotiated ceiling. It starts at the negotiated
+// ceiling, recovers additively after failures, and requires three consecutive
+// RTT inflation samples before reducing the active request count.
 type v6PollConcurrencyController struct {
 	current           int
 	ceiling           int
@@ -360,6 +359,17 @@ func runV6ConcurrentPollPump(
 				}
 				if prefetchLimit > maxDownlinkPrefetch {
 					prefetchLimit = maxDownlinkPrefetch
+				}
+				// Bound the number of outstanding chunk-sized responses by the
+				// receive-side OOO budget as well as the worker count.
+				if oooBudget > 0 && chunkSize > 0 {
+					budgetLimit := oooBudget / chunkSize
+					if budgetLimit < 1 {
+						budgetLimit = 1
+					}
+					if prefetchLimit > budgetLimit {
+						prefetchLimit = budgetLimit
+					}
 				}
 				if downlinkPrefetchTarget > prefetchLimit {
 					downlinkPrefetchTarget = prefetchLimit

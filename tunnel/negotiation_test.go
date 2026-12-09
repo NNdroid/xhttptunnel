@@ -234,8 +234,16 @@ func TestV6PollConcurrencyControllerAIMDAndRTT(t *testing.T) {
 		t.Fatalf("successful requests exceeded/changed the ceiling: got %d", controller.current)
 	}
 	controller.observeSuccess(100 * time.Millisecond)
+	if controller.current != 8 {
+		t.Fatalf("single RTT spike reduced concurrency: got %d, want 8", controller.current)
+	}
+	controller.observeSuccess(100 * time.Millisecond)
+	if controller.current != 8 {
+		t.Fatalf("two RTT spikes reduced concurrency: got %d, want 8", controller.current)
+	}
+	controller.observeSuccess(100 * time.Millisecond)
 	if controller.current != 4 {
-		t.Fatalf("RTT spike did not halve concurrency: got %d, want 4", controller.current)
+		t.Fatalf("three sustained RTT spikes did not halve concurrency: got %d, want 4", controller.current)
 	}
 	controller.observeFailure()
 	if controller.current != 2 {
