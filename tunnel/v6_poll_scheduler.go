@@ -421,9 +421,9 @@ func runV6ConcurrentPollPump(
 					continue
 				}
 				launch(job)
-				if retryNext {
-					// This retry already rewinds the server's downlink dispatch
-					// offset, so it consumes the pending cancellation recovery.
+				if retryNext && job.retry {
+					// Only a PollRetry request rewinds the server's downlink
+					// dispatch offset and consumes this recovery signal.
 					retryNext = false
 				}
 				continue
