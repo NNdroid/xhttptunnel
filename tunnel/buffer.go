@@ -878,6 +878,13 @@ func (c *meekVirtualConn) Read(p []byte) (int, error) {
 		c.readCond.Wait()
 	}
 	if (c.isClosed() || c.readClosed.Load() || c.closeRequested.Load()) && c.readBuf.Len() == 0 {
+		// Preserve abnormal session termination for callers. A clean close
+		// and half-close still surface as EOF.
+		if c.isClosed() {
+			if closeErr := c.getCloseErr(); closeErr != nil {
+				return 0, closeErr
+			}
+		}
 		return 0, io.EOF
 	}
 	if deadlineExpired(c.readDeadline) {
