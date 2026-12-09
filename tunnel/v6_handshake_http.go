@@ -486,7 +486,6 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	id := hex.EncodeToString(sessionID[:])
-	source := ipOnly(st.getClientIP(r))
 	if st.v6HandshakeLimiter == nil || !st.v6HandshakeLimiter.acquireConcurrent() {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
@@ -586,7 +585,6 @@ func (st *serverState) handleV6CloseHTTP(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	id := hex.EncodeToString(sessionID[:])
-	source := ipOnly(st.getClientIP(r))
 	if st.v6HandshakeLimiter == nil || !st.v6HandshakeLimiter.acquireConcurrent() {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
