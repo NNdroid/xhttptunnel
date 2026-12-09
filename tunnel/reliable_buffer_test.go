@@ -348,7 +348,6 @@ func TestMeekVirtualConnCloseReadDrainsQueuedUplinkBeforeEOF(t *testing.T) {
 	_ = conn.Close()
 }
 
-
 func TestMeekVirtualConnReadReturnsRecordedCloseError(t *testing.T) {
 	conn := newMeekVirtualConn("close-error-read", stringAddr("local"), stringAddr("remote"), nil)
 	want := errors.New("poll scheduler failed")
