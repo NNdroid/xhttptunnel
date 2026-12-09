@@ -93,71 +93,71 @@ type FileConfig struct {
 	MaxSessions               int                 `json:"max_sessions"`                  // Server max concurrent sessions
 	// MaxSessionsPerIP bounds concurrent sessions from a single client address,
 	// limiting one PSK holder's blast radius. 0 (default) disables.
-	MaxSessionsPerIP          int                 `json:"max_sessions_per_ip"`          
+	MaxSessionsPerIP          int                 `json:"max_sessions_per_ip"`
 	// HealthPath, when set (e.g. "/healthz"), exposes an unauthenticated JSON
 	// stats endpoint on the tunnel listener. Empty disables it.
-	HealthPath                string              `json:"health_path"`                  
+	HealthPath                string              `json:"health_path"`
 	// MinProtoVersion rejects (HTTP 426) clients advertising an older
 	// X-Ver than this, to force a fleet off a retired wire format. 0
 	// (default) accepts all clients including header-less legacy ones.
-	MinProtoVersion           int                 `json:"min_proto_version"`            
+	MinProtoVersion           int                 `json:"min_proto_version"`
 	MaxConns                  int                 `json:"max_conns"`                     // Client max concurrent connections
 	// ChunkSizeKB is the client's requested per-request payload size. On old
 	// server configs chunk_size_kb remains a compatibility alias for the cap.
-	ChunkSizeKB               int                 `json:"chunk_size_kb"`                
+	ChunkSizeKB               int                 `json:"chunk_size_kb"`
 	// MaxChunkSizeKB is the server's maximum accepted per-request payload.
 	// 0 uses the process default (256 KB); valid explicit values are 16-900.
-	MaxChunkSizeKB            int                 `json:"max_chunk_size_kb"`            
+	MaxChunkSizeKB            int                 `json:"max_chunk_size_kb"`
 	// MaxConcurrentPollRequests is the client's desired v6 Poll request
 	// concurrency (0 = default 8, explicit 1-32). The server may cap it.
 	// On old server configs this key remains a compatibility alias for the
 	// server-side limit; new server configs use max_poll_requests_per_session.
-	MaxConcurrentPollRequests int                 `json:"max_concurrent_poll_requests"` 
+	MaxConcurrentPollRequests int                 `json:"max_concurrent_poll_requests"`
 	// MaxPollRequestsPerSession is the server's v6 Poll concurrency ceiling.
 	// 0 = default 32; the authenticated handshake negotiates the lower of
 	// this ceiling and the client's requested concurrency.
 	MaxPollRequestsPerSession int                 `json:"max_poll_requests_per_session"`
 	// MaxPollWorkers is the deprecated JSON compatibility alias.
-	MaxPollWorkers            int                 `json:"max_poll_workers"`             
+	MaxPollWorkers            int                 `json:"max_poll_workers"`
 	// MaxIdleConnsPerHost (client) overrides the shared HTTP/1.1 transport's
 	// idle keep-alive socket pool per endpoint (0 = default 512). A value
 	// below the concurrent-request peak causes connection churn and fresh
 	// TLS handshakes.
-	MaxIdleConnsPerHost       int                 `json:"max_idle_conns_per_host"`      
+	MaxIdleConnsPerHost       int                 `json:"max_idle_conns_per_host"`
 	// Padding is the frame padding rule for outgoing traffic, e.g. "400-600"
 	// (payloads under 400 bytes are padded up into 400..600, longer ones are
 	// sent as they are), "off", or an ordered band list. Each side pads only
 	// what it sends, so the peer does not have to match; an invalid rule fails
 	// startup instead of silently falling back.
-	Padding                   string              `json:"padding"`                      
+	Padding                   string              `json:"padding"`
 	// WindowSizeMB is the client's requested reliable send window. On old
 	// server configs window_size_mb remains a compatibility alias for the cap.
-	WindowSizeMB              int                 `json:"window_size_mb"`               
+	WindowSizeMB              int                 `json:"window_size_mb"`
 	// MaxWindowSizeMB is the server's per-session window ceiling (0 = 8 MiB).
-	MaxWindowSizeMB           int                 `json:"max_window_size_mb"`           
-	BufferBudgetMB            int                 `json:"buffer_budget_mb"`             
+	MaxWindowSizeMB           int                 `json:"max_window_size_mb"`
+	BufferBudgetMB            int                 `json:"buffer_budget_mb"`
 	// LongPollTimeout is the server's empty-poll wait in seconds (0 = 5s default).
-	LongPollTimeout           int                 `json:"long_poll_timeout"`            
+	LongPollTimeout           int                 `json:"long_poll_timeout"`
 	// IdleTimeout (client) drops a local connection after this many seconds
 	// without traffic. Default 900. Idle SSH sessions need keepalives below it.
-	IdleTimeout               int                 `json:"idle_timeout"`                 
+	IdleTimeout               int                 `json:"idle_timeout"`
 	// AllowedTargets (server) restricts which targets clients may request.
 	// Entries may be "host:port", ":port" or "host:". Empty = allow all.
-	AllowedTargets            []string            `json:"allowed_targets"`              
+	AllowedTargets            []string            `json:"allowed_targets"`
 	// StreamMode (client) selects the negotiated transport: "" / "auto" uses
 	// automatic selection, "poll" forces long polling, and "stream" forces
 	// continuous HTTP streaming (for v6, an authenticated GET/POST pair).
 	// Invalid values fail startup.
-	StreamMode                string              `json:"stream_mode"`                  
+	StreamMode                string              `json:"stream_mode"`
 	// TrustProxyHeaders (server) makes the client address logged via
 	// CF-Connecting-IP / X-Forwarded-For / X-Real-IP headers instead of the
 	// socket peer. Those headers are spoofable, so keep this OFF unless the
 	// server is reachable only through a trusted CDN/proxy that strips them.
-	TrustProxyHeaders         bool                `json:"trust_proxy_headers"`          
+	TrustProxyHeaders         bool                `json:"trust_proxy_headers"`
 	// Brutal configures TCP Brutal (Linux only) on the tunnel's TCP sockets.
 	// Nested object; see the "brutal" block in the sample configs. Disabled by
 	// default, so a config without this key behaves exactly as before.
-	Brutal                    tunnel.BrutalConfig `json:"brutal"`                       
+	Brutal                    tunnel.BrutalConfig `json:"brutal"`
 }
 
 func (fc *FileConfig) UnmarshalJSON(data []byte) error {
