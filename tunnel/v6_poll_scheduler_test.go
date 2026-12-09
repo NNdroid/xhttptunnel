@@ -663,8 +663,7 @@ type v6AckedFailureRetrySession struct {
 	info          V6SessionInfo
 	calls         chan v6AckedFailureRetryCall
 	snapshots     chan v6PollSchedulerSnapshot
-	firstFailure  chan struct{}
-	firstFailure  chan struct{}
+	firstFailure chan struct{}
 }
 
 func (s *v6AckedFailureRetrySession) Info() V6SessionInfo { return s.info }
