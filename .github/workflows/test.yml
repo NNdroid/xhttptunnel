@@ -20,7 +20,8 @@ permissions:
 
 concurrency:
   group: tests-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  # A newer commit supersedes older CI runs on the same branch.
+  cancel-in-progress: true
 
 jobs:
   test:
