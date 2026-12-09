@@ -163,11 +163,11 @@ func TestV6PollConnDispatchesConcurrentRequests(t *testing.T) {
 			MaxPollWorkers:            4,
 			LongPollTimeout:           time.Second,
 		},
-		ranges:       make(map[uint64]uint64),
+		ranges:      make(map[uint64]uint64),
 		started:     make(chan struct{}, 8),
 		idleStarted: make(chan struct{}, 1),
 		release:     make(chan struct{}),
-		closed:       make(chan struct{}),
+		closed:      make(chan struct{}),
 	}
 	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
 	// The scheduler reserves one of four negotiated slots for downlink
