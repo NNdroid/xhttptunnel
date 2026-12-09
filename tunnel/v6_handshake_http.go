@@ -64,6 +64,7 @@ type activeV6Session struct {
 	// maxPollInFlight records the observed peak of admitted Poll handlers.
 	// It is useful for internal diagnostics and benchmark verification.
 	maxPollInFlight atomic.Int32
+	pollStageCounts [6]atomic.Int32 // body, crypto, bridge, long-poll, response-build, response-write
 }
 
 type v6HandshakeRateBucket struct {
