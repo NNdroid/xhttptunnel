@@ -3,6 +3,7 @@ package tunnel
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -193,6 +194,22 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		server.state.sessionsMu.RUnlock()
 		return peak
 	}
+	serverPollSnapshot := func() string {
+		server.state.sessionsMu.RLock()
+		active := server.state.activeV6Sessions[session.Info().SessionID]
+		if active == nil {
+			server.state.sessionsMu.RUnlock()
+			return "session=missing"
+		}
+		current := len(active.pollSlots)
+		stages := [6]int32{}
+		for i := range stages {
+			stages[i] = active.pollStageCounts[i].Load()
+		}
+		server.state.sessionsMu.RUnlock()
+		return fmt.Sprintf("current=%d body=%d crypto=%d uplink=%d longpoll=%d response_build=%d response_write=%d",
+			current, stages[0], stages[1], stages[2], stages[3], stages[4], stages[5])
+	}
 	conn := newV6PollXHTTPConn(ctx, session, stringAddr("v6-poll-bench-local"), stringAddr(server.Addr().String()), client.lg())
 	defer conn.Close()
 	progressConn := newV6PollProgressConn(conn)
@@ -213,8 +230,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 				}
 				stack := make([]byte, 1<<20)
 				stackLen := runtime.Stack(stack, true)
-				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d\\ngoroutine dump at live Poll stall:\\n%s",
-					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), stack[:stackLen])
+				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s}\\ngoroutine dump at live Poll stall:\\n%s",
+					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), stack[:stackLen])
 			}
 		}
 	}()
