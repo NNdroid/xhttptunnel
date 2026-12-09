@@ -124,6 +124,8 @@ jobs:
           if [[ -n "${unformatted}" ]]; then
             echo "The following files need gofmt:" >&2
             echo "${unformatted}" >&2
+            echo "gofmt diff:" >&2
+            gofmt -d "${go_files[@]}" >&2
             exit 1
           fi
 
