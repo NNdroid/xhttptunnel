@@ -660,9 +660,9 @@ type v6AckedFailureRetryCall struct {
 }
 
 type v6AckedFailureRetrySession struct {
-	info          V6SessionInfo
-	calls         chan v6AckedFailureRetryCall
-	snapshots     chan v6PollSchedulerSnapshot
+	info         V6SessionInfo
+	calls        chan v6AckedFailureRetryCall
+	snapshots    chan v6PollSchedulerSnapshot
 	firstFailure chan struct{}
 }
 
@@ -716,9 +716,9 @@ func TestV6ConcurrentPollFailureAfterCumulativeAckPreservesRetryNext(t *testing.
 			MaxPollWorkers:            2,
 			LongPollTimeout:           time.Second,
 		},
-		calls:         make(chan v6AckedFailureRetryCall, 8),
-		snapshots:     make(chan v6PollSchedulerSnapshot, 32),
-		firstFailure:  make(chan struct{}),
+		calls:        make(chan v6AckedFailureRetryCall, 8),
+		snapshots:    make(chan v6PollSchedulerSnapshot, 32),
+		firstFailure: make(chan struct{}),
 	}
 	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
 	defer func() { _ = conn.Close() }()
