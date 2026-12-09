@@ -143,6 +143,19 @@ func v6CloseEndpointPath(basePath string) string {
 	return strings.TrimRight(basePath, "/") + "/.well-known/v6/close"
 }
 
+// v6PollHandlerSlotLimit allows a small response-tail overlap beyond the
+// client's negotiated worker count. A client can receive a response and
+// issue its next Poll before net/http has fully unwound the previous handler;
+// without this headroom that harmless overlap can be rejected as HTTP 429.
+func v6PollHandlerSlotLimit(workers int) int {
+	limit := pollConcurrencyLimit(workers)
+	extra := limit
+	if extra > 4 {
+		extra = 4
+	}
+	return limit + extra
+}
+
 func decodeV6SessionID(value string) ([16]byte, error) {
 	var sessionID [16]byte
 	if len(value) != 32 || strings.ToLower(value) != value {
@@ -524,7 +537,7 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 		network:        pending.network,
 		remoteIP:       pending.remoteIP,
 		config:         pending.config,
-		pollSlots:      make(chan struct{}, pollConcurrencyLimit(pending.config.MaxPollWorkers)),
+		pollSlots:      make(chan struct{}, v6PollHandlerSlotLimit(pending.config.MaxPollWorkers)),
 	}
 	active.lastActive.Store(now.Unix())
 	st.activeV6Sessions[id] = active
