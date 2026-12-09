@@ -664,10 +664,7 @@ type v6AckedFailureRetrySession struct {
 	calls         chan v6AckedFailureRetryCall
 	snapshots     chan v6PollSchedulerSnapshot
 	firstFailure  chan struct{}
-	firstStarted  chan struct{}
-	secondStarted chan struct{}
-	mu            sync.Mutex
-	dataCalls     int
+	firstFailure  chan struct{}
 }
 
 func (s *v6AckedFailureRetrySession) Info() V6SessionInfo { return s.info }
@@ -686,20 +683,14 @@ func (s *v6AckedFailureRetrySession) poll(ctx context.Context, seq uint64, paylo
 		return V6PollEnvelope{}, ctx.Err()
 	}
 
-	s.mu.Lock()
-	s.dataCalls++
-	call := s.dataCalls
-	s.mu.Unlock()
-	if call == 1 {
-		close(s.firstStarted)
+	if seq == 0 {
 		<-s.firstFailure
 		return V6PollEnvelope{}, errors.New("simulated response reset after peer accepted range")
 	}
-	if call == 2 {
-		close(s.secondStarted)
+	if seq == 4 {
 		return V6PollEnvelope{Ack: seq + uint64(len(payload))}, nil
 	}
-	return V6PollEnvelope{}, fmt.Errorf("unexpected data Poll call %d", call)
+	return V6PollEnvelope{}, fmt.Errorf("unexpected data Poll sequence %d", seq)
 }
 
 func (s *v6AckedFailureRetrySession) Poll(ctx context.Context, seq, _ uint64, payload []byte) (V6PollEnvelope, error) {
@@ -725,8 +716,6 @@ func TestV6ConcurrentPollFailureAfterCumulativeAckPreservesRetryNext(t *testing.
 		calls:         make(chan v6AckedFailureRetryCall, 8),
 		snapshots:     make(chan v6PollSchedulerSnapshot, 32),
 		firstFailure:  make(chan struct{}),
-		firstStarted:  make(chan struct{}),
-		secondStarted: make(chan struct{}),
 	}
 	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
 	writeDone := make(chan error, 1)
@@ -751,6 +740,9 @@ func TestV6ConcurrentPollFailureAfterCumulativeAckPreservesRetryNext(t *testing.
 		case <-time.After(2 * time.Second):
 			t.Fatal("concurrent data Polls did not both start")
 		}
+	}
+	if first.seq > second.seq {
+		first, second = second, first
 	}
 	if first.seq != 0 || first.payload != "abcd" || second.seq != 4 || second.payload != "efgh" {
 		t.Fatalf("data Polls = %+v and %+v, want ranges [0,4) and [4,8)", first, second)
