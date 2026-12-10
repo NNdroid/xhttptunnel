@@ -65,6 +65,8 @@ type activeV6Session struct {
 	// It is useful for internal diagnostics and benchmark verification.
 	maxPollInFlight atomic.Int32
 	pollStageCounts [6]atomic.Int32 // body, crypto, bridge, long-poll, response-build, response-write
+	// pollHTTPObserver is nil in production and enabled only by Poll benchmarks.
+	pollHTTPObserver func(requestID, stage string, requestBytes, responseBytes int64, elapsed time.Duration, err error, proto, remoteAddr string)
 }
 
 type v6HandshakeRateBucket struct {

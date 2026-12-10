@@ -170,6 +170,8 @@ func postV6HandshakeBody(ctx context.Context, client *http.Client, endpointURL s
 	return postV6HandshakeBodyWithHost(ctx, client, endpointURL, body, "")
 }
 
+type v6PollRequestIDContextKey struct{}
+
 func postV6HandshakeBodyWithHost(ctx context.Context, client *http.Client, endpointURL string, body []byte, hostOverride string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(body))
 	if err != nil {
@@ -177,6 +179,9 @@ func postV6HandshakeBodyWithHost(ctx context.Context, client *http.Client, endpo
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Cache-Control", "no-store")
+	if requestID, _ := ctx.Value(v6PollRequestIDContextKey{}).(string); requestID != "" {
+		req.Header.Set("X-V6-Poll-Debug-ID", requestID)
+	}
 	if hostOverride != "" {
 		req.Host = hostOverride
 	}

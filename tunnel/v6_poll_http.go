@@ -2,16 +2,29 @@ package tunnel
 
 import (
 	"encoding/hex"
+	"io"
 	"mime"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // v6PollMaxConcurrent is the server-wide ceiling, independent of the
 // per-session worker limit. The previous 128-slot ceiling saturated with
 // only a small number of high-concurrency sessions.
 const v6PollMaxConcurrent = 512
+
+type v6PollCountingReader struct {
+	io.Reader
+	read int64
+}
+
+func (r *v6PollCountingReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.read += int64(n)
+	return n, err
+}
 
 func v6PollEndpointPath(basePath string) string {
 	return strings.TrimRight(basePath, "/") + "/.well-known/v6/poll"
@@ -52,6 +65,8 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		w.WriteHeader(http.StatusUpgradeRequired)
 		return
 	}
+	observeHTTP := active.pollHTTPObserver
+	requestID := r.Header.Get("X-V6-Poll-Debug-ID")
 	active.mu.RLock()
 	if active.closed || active.pollSlots == nil || !active.touch() {
 		active.mu.RUnlock()
@@ -97,7 +112,15 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	active.mu.RUnlock()
 	locked = false
 	active.pollStageCounts[0].Add(1)
-	body, err := readV6HTTPBody(r.Body, r.ContentLength, v6RecordHeaderSize+v6MaxRecordSize)
+	countedBody := &v6PollCountingReader{Reader: r.Body}
+	bodyReadStarted := time.Now()
+	if observeHTTP != nil {
+		observeHTTP(requestID, "body_read_start", r.ContentLength, 0, 0, nil, r.Proto, r.RemoteAddr)
+	}
+	body, err := readV6HTTPBody(countedBody, r.ContentLength, v6RecordHeaderSize+v6MaxRecordSize)
+	if observeHTTP != nil {
+		observeHTTP(requestID, "body_read_done", r.ContentLength, countedBody.read, time.Since(bodyReadStarted), err, r.Proto, r.RemoteAddr)
+	}
 	active.pollStageCounts[0].Add(-1)
 	if err != nil || len(body) < v6RecordHeaderSize+v6RecordTagSize ||
 		len(body) > v6RecordHeaderSize+v6MaxRecordSize {
@@ -263,13 +286,29 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	w.WriteHeader(http.StatusOK)
 	active.pollStageCounts[5].Add(1)
 	defer active.pollStageCounts[5].Add(-1)
-	if _, err := w.Write(responseRecord); err != nil {
+	if observeHTTP != nil {
+		observeHTTP(requestID, "response_write_start", r.ContentLength, int64(len(responseRecord)), 0, nil, r.Proto, r.RemoteAddr)
+	}
+	writeStarted := time.Now()
+	_, writeErr := w.Write(responseRecord)
+	if observeHTTP != nil {
+		observeHTTP(requestID, "response_write_done", r.ContentLength, int64(len(responseRecord)), time.Since(writeStarted), writeErr, r.Proto, r.RemoteAddr)
+	}
+	if writeErr != nil {
 		return
 	}
 	// Poll responses are complete records and must become visible immediately.
 	// Flush here, while response_write instrumentation is still active, rather
 	// than relying on net/http's handlerDone flush after this handler returns.
-	if err := http.NewResponseController(w).Flush(); err != nil {
+	if observeHTTP != nil {
+		observeHTTP(requestID, "response_flush_start", r.ContentLength, int64(len(responseRecord)), 0, nil, r.Proto, r.RemoteAddr)
+	}
+	flushStarted := time.Now()
+	flushErr := http.NewResponseController(w).Flush()
+	if observeHTTP != nil {
+		observeHTTP(requestID, "response_flush_done", r.ContentLength, int64(len(responseRecord)), time.Since(flushStarted), flushErr, r.Proto, r.RemoteAddr)
+	}
+	if flushErr != nil {
 		return
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -128,7 +129,17 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	var pollInFlight, pollPeak atomic.Int32
 	var pollHTTPTrace [5]atomic.Int32
 	var pollConnReused, pollConnFresh, pollConnWasIdle, pollRequestWriteErrors atomic.Int32
-	session.pollHTTPEventObserver = func(stage string, err error, reused, wasIdle bool, idleTime time.Duration) {
+	var pollHTTPEventsMu sync.Mutex
+	var pollHTTPEvents []string
+	session.pollHTTPEventObserver = func(requestID, stage string, err error, reused, wasIdle bool, idleTime time.Duration) {
+		event := fmt.Sprintf("client id=%s stage=%s reused=%t idle=%t idle_time=%s err=%v", requestID, stage, reused, wasIdle, idleTime, err)
+		pollHTTPEventsMu.Lock()
+		if len(pollHTTPEvents) == 64 {
+			copy(pollHTTPEvents, pollHTTPEvents[1:])
+			pollHTTPEvents = pollHTTPEvents[:63]
+		}
+		pollHTTPEvents = append(pollHTTPEvents, event)
+		pollHTTPEventsMu.Unlock()
 		switch stage {
 		case "got_conn":
 			if reused {
@@ -144,6 +155,27 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 				pollRequestWriteErrors.Add(1)
 			}
 		}
+	}
+	server.state.sessionsMu.RLock()
+	activePollSession := server.state.activeV6Sessions[session.Info().SessionID]
+	server.state.sessionsMu.RUnlock()
+	if activePollSession == nil {
+		b.Fatal("v6 benchmark active session missing after handshake")
+	}
+	activePollSession.pollHTTPObserver = func(requestID, stage string, requestBytes, responseBytes int64, elapsed time.Duration, err error, proto, remoteAddr string) {
+		event := fmt.Sprintf("server id=%s stage=%s proto=%s remote=%s req_bytes=%d resp_bytes=%d elapsed=%s err=%v", requestID, stage, proto, remoteAddr, requestBytes, responseBytes, elapsed, err)
+		pollHTTPEventsMu.Lock()
+		if len(pollHTTPEvents) == 64 {
+			copy(pollHTTPEvents, pollHTTPEvents[1:])
+			pollHTTPEvents = pollHTTPEvents[:63]
+		}
+		pollHTTPEvents = append(pollHTTPEvents, event)
+		pollHTTPEventsMu.Unlock()
+	}
+	pollHTTPEventsSnapshot := func() string {
+		pollHTTPEventsMu.Lock()
+		defer pollHTTPEventsMu.Unlock()
+		return fmt.Sprint(pollHTTPEvents)
 	}
 	session.pollHTTPTraceObserver = func(stage string, delta int32) {
 		var index int
@@ -249,8 +281,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 			stages[i] = active.pollStageCounts[i].Load()
 		}
 		server.state.sessionsMu.RUnlock()
-		return fmt.Sprintf("current=%d body=%d crypto=%d uplink=%d longpoll=%d response_build=%d response_write=%d",
-			current, stages[0], stages[1], stages[2], stages[3], stages[4], stages[5])
+		return fmt.Sprintf("current=%d body=%d crypto=%d uplink=%d longpoll=%d response_build=%d response_write=%d http_events=%s",
+			current, stages[0], stages[1], stages[2], stages[3], stages[4], stages[5], pollHTTPEventsSnapshot())
 	}
 	conn := newV6PollXHTTPConn(ctx, session, stringAddr("v6-poll-bench-local"), stringAddr(server.Addr().String()), client.lg())
 	defer conn.Close()
