@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -550,5 +551,116 @@ func TestV6SingleConcurrentPollResendsUnacknowledgedSuffix(t *testing.T) {
 	}
 	if err := conn.Close(); err != nil {
 		t.Fatalf("close v6 Poll conn: %v", err)
+	}
+}
+
+type v6ConcurrentPartialAckCall struct {
+	seq     uint64
+	payload string
+	retry   bool
+}
+
+type v6ConcurrentPartialAckSession struct {
+	info        V6SessionInfo
+	idleStarted chan struct{}
+	dataCalls   chan v6ConcurrentPartialAckCall
+	mu          sync.Mutex
+	dataCount   int
+}
+
+func (s *v6ConcurrentPartialAckSession) Info() V6SessionInfo { return s.info }
+
+func (s *v6ConcurrentPartialAckSession) poll(ctx context.Context, seq uint64, payload []byte, retry bool) (V6PollEnvelope, error) {
+	if len(payload) == 0 {
+		select {
+		case s.idleStarted <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return V6PollEnvelope{}, ctx.Err()
+	}
+	s.mu.Lock()
+	s.dataCount++
+	call := s.dataCount
+	s.mu.Unlock()
+	s.dataCalls <- v6ConcurrentPartialAckCall{seq: seq, payload: string(payload), retry: retry}
+	if call == 1 {
+		// Model a receiver that has not accepted this range yet. The HTTP
+		// request succeeds, but its cumulative ACK remains at the range start.
+		return V6PollEnvelope{Ack: seq}, nil
+	}
+	return V6PollEnvelope{Ack: seq + uint64(len(payload))}, nil
+}
+
+func (s *v6ConcurrentPartialAckSession) Poll(ctx context.Context, seq, _ uint64, payload []byte) (V6PollEnvelope, error) {
+	return s.poll(ctx, seq, payload, false)
+}
+
+func (s *v6ConcurrentPartialAckSession) PollRetry(ctx context.Context, seq, _ uint64, payload []byte) (V6PollEnvelope, error) {
+	return s.poll(ctx, seq, payload, true)
+}
+
+func (s *v6ConcurrentPartialAckSession) CloseContext(context.Context) error { return nil }
+
+func TestV6ConcurrentPollResendsUnacknowledgedSuffix(t *testing.T) {
+	for _, concurrency := range []int{2, 4, 8} {
+		t.Run(fmt.Sprintf("concurrency_%d", concurrency), func(t *testing.T) {
+			session := &v6ConcurrentPartialAckSession{
+				info: V6SessionInfo{
+					SessionID:      fmt.Sprintf("v6-concurrent-partial-ack-%d", concurrency),
+					ChunkSizeBytes: 4,
+					// Keep the flight window to one range so a later range
+					// cannot accidentally advance the cumulative ACK over
+					// the deliberately partial response.
+					WindowSizeBytes:           4,
+					MaxConcurrentPollRequests: concurrency,
+					MaxPollWorkers:            concurrency,
+					LongPollTimeout:           5 * time.Second,
+				},
+				idleStarted: make(chan struct{}, concurrency),
+				dataCalls:   make(chan v6ConcurrentPartialAckCall, 4),
+			}
+			conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+			select {
+			case <-session.idleStarted:
+			case <-time.After(2 * time.Second):
+				t.Fatal("initial idle Poll did not start")
+			}
+
+			writeDone := make(chan error, 1)
+			go func() {
+				_, err := conn.Write([]byte("data"))
+				writeDone <- err
+			}()
+
+			var first, second v6ConcurrentPartialAckCall
+			select {
+			case first = <-session.dataCalls:
+			case <-time.After(2 * time.Second):
+				t.Fatal("first data Poll did not start")
+			}
+			select {
+			case second = <-session.dataCalls:
+			case <-time.After(2 * time.Second):
+				t.Fatal("partially acknowledged range was not retransmitted")
+			}
+			if first.seq != 0 || first.payload != "data" {
+				t.Fatalf("first Poll = %+v, want sequence 0 payload data", first)
+			}
+			if second.seq != first.seq || second.payload != first.payload || second.retry {
+				t.Fatalf("second Poll = %+v, want immediate normal resend of %q at sequence %d", second, first.payload, first.seq)
+			}
+			select {
+			case err := <-writeDone:
+				if err != nil {
+					t.Fatalf("write after cumulative ACK: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("write did not complete after retransmission was acknowledged")
+			}
+			if err := conn.Close(); err != nil {
+				t.Fatalf("close v6 Poll conn: %v", err)
+			}
+		})
 	}
 }
