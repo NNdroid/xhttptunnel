@@ -280,6 +280,7 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	// separates connection-pool acquisition, request transmission and server/
 	// network time-to-first-byte without adding callbacks to production Polls.
 	var clearHTTPTraceState func()
+	var setHTTPTraceState func(int32)
 	if observeStage != nil {
 		var traceMu sync.Mutex
 		var traceState atomic.Int32
@@ -294,6 +295,8 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 				return "request_written"
 			case 4:
 				return "response_first_byte"
+			case 5:
+				return "response_body_read"
 			default:
 				return ""
 			}
@@ -350,19 +353,20 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 			},
 		}
 		ctx = httptrace.WithClientTrace(ctx, trace)
+		setHTTPTraceState = setTraceState
 		clearHTTPTraceState = func() { setTraceState(0) }
 		defer clearHTTPTraceState()
 	}
 	started = time.Now()
 	response, err := postV6HandshakeBodyWithHost(ctx, s.httpClient, endpoint, record, s.hostOverride)
-	if clearHTTPTraceState != nil {
-		clearHTTPTraceState()
-	}
 	if observeStage != nil {
 		observeStage("http_roundtrip_headers", time.Since(started))
 	}
 	if err != nil {
 		return V6PollEnvelope{}, err
+	}
+	if setHTTPTraceState != nil {
+		setHTTPTraceState(5)
 	}
 	started = time.Now()
 	responseRecord, err := readV6HandshakeResponse(
@@ -376,6 +380,9 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	}
 	if observeStage != nil {
 		observeStage("response_body_read", time.Since(started))
+	}
+	if clearHTTPTraceState != nil {
+		clearHTTPTraceState()
 	}
 	started = time.Now()
 	result, err := s.OpenPoll(responseRecord)
