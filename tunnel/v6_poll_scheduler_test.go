@@ -595,8 +595,8 @@ func TestV6ConcurrentPollResendsUnacknowledgedSuffix(t *testing.T) {
 		t.Run(fmt.Sprintf("concurrency_%d", concurrency), func(t *testing.T) {
 			session := &v6ConcurrentPartialAckSession{
 				info: V6SessionInfo{
-					SessionID:                 fmt.Sprintf("v6-concurrent-partial-ack-%d", concurrency),
-					ChunkSizeBytes:            4,
+					SessionID:      fmt.Sprintf("v6-concurrent-partial-ack-%d", concurrency),
+					ChunkSizeBytes: 4,
 					// Keep the flight window to one range so a later range
 					// cannot accidentally advance the cumulative ACK over
 					// the deliberately partial response.
