@@ -175,6 +175,14 @@ func releaseV6PollJobPayload(job *v6ConcurrentPollJob) {
 	job.payload = nil
 }
 
+// v6PollFailureNeedsDownlinkReplay reports whether a failed response must
+// force the next Poll to rewind the server's downlink dispatch cursor. An
+// idle Poll always needs this recovery; a data Poll needs it when another
+// concurrent response has already cumulatively ACKed its uplink range.
+func v6PollFailureNeedsDownlinkReplay(job *v6ConcurrentPollJob, acked uint64) bool {
+	return job != nil && (job.idle || job.end <= acked)
+}
+
 type v6ConcurrentPollDownlinkResult struct {
 	bytes int
 	err   error
@@ -487,7 +495,9 @@ func runV6ConcurrentPollPump(
 					if vc.closePending() && vc.writeBuf.Len() == 0 {
 						continue
 					}
-					retryNext = true
+					if v6PollFailureNeedsDownlinkReplay(job, acked) {
+						retryNext = true
+					}
 					if job.interruptedForUplink {
 						idleRetryAt = time.Time{}
 					} else {
@@ -512,6 +522,13 @@ func runV6ConcurrentPollPump(
 					retries = append(retries, job)
 					retryAt = time.Now().Add(delay)
 				} else {
+					// Another concurrent response already ACKed this uplink
+					// range, so retransmitting its payload is unnecessary. The
+					// failed response may still have carried downlink bytes;
+					// force the next Poll to replay from the current peer ACK.
+					if v6PollFailureNeedsDownlinkReplay(job, acked) {
+						retryNext = true
+					}
 					releaseV6PollJobPayload(job)
 				}
 				continue
