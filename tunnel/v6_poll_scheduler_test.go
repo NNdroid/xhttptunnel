@@ -9,6 +9,18 @@ import (
 	"time"
 )
 
+func TestV6PollFailureReplaysDownlinkWhenUplinkWasAlreadyAcked(t *testing.T) {
+	if !v6PollFailureNeedsDownlinkReplay(&v6ConcurrentPollJob{seq: 0, end: 64}, 64) {
+		t.Fatal("failed data Poll whose range was cumulatively ACKed must replay downlink")
+	}
+	if v6PollFailureNeedsDownlinkReplay(&v6ConcurrentPollJob{seq: 64, end: 128}, 64) {
+		t.Fatal("failed data Poll with an unacknowledged range must retry its payload, not only replay downlink")
+	}
+	if !v6PollFailureNeedsDownlinkReplay(&v6ConcurrentPollJob{idle: true}, 0) {
+		t.Fatal("failed empty Poll must replay downlink")
+	}
+}
+
 func TestV6PollConcurrencyControllerRequiresSustainedRTTInflation(t *testing.T) {
 	controller := newV6PollConcurrencyController(8)
 	controller.srtt = 100 * time.Millisecond
