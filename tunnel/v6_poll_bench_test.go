@@ -126,7 +126,7 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		b.Fatalf("negotiated Poll concurrency = %d, want %d", got, concurrency)
 	}
 	var pollInFlight, pollPeak atomic.Int32
-	var pollHTTPTrace [4]atomic.Int32
+	var pollHTTPTrace [5]atomic.Int32
 	session.pollHTTPTraceObserver = func(stage string, delta int32) {
 		var index int
 		switch stage {
@@ -138,14 +138,16 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 			index = 2
 		case "response_first_byte":
 			index = 3
+		case "response_body_read":
+			index = 4
 		default:
 			return
 		}
 		pollHTTPTrace[index].Add(delta)
 	}
 	clientHTTPTraceSnapshot := func() string {
-		return fmt.Sprintf("get_conn_wait=%d connection_acquired=%d request_written=%d response_first_byte=%d",
-			pollHTTPTrace[0].Load(), pollHTTPTrace[1].Load(), pollHTTPTrace[2].Load(), pollHTTPTrace[3].Load())
+		return fmt.Sprintf("get_conn_wait=%d connection_acquired=%d request_written=%d response_first_byte=%d response_body_read=%d",
+			pollHTTPTrace[0].Load(), pollHTTPTrace[1].Load(), pollHTTPTrace[2].Load(), pollHTTPTrace[3].Load(), pollHTTPTrace[4].Load())
 	}
 	var sealNS, httpNS, bodyNS, openNS atomic.Int64
 	var connWaitNS, requestWriteNS, firstByteNS atomic.Int64
