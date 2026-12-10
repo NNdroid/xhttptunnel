@@ -350,6 +350,7 @@ type serverState struct {
 	pendingSessionConfigs map[string]pendingSessionConfig
 	pendingV6Sessions     map[string]pendingV6Session
 	activeV6Sessions      map[string]*activeV6Session
+	pollHTTPObserver      func(requestID, stage string, requestBytes, responseBytes int64, elapsed time.Duration, err error, proto, remoteAddr string)
 	v6HandshakeLimiter    *v6HandshakeLimiter
 	v6PollActive          chan struct{}
 	routeKeyringMu        sync.Mutex

@@ -68,12 +68,13 @@ type V6Session struct {
 
 	// pollObserver is an optional internal observation hook. Production sessions
 	// leave it nil, keeping the hot Poll path free of measurement atomics.
-	pollObserver          func(delta int32)
-	pollStageObserver     func(stage string, elapsed time.Duration)
-	pollSchedulerObserver func(stage string, elapsed time.Duration)
-	pollHTTPTraceObserver func(stage string, delta int32)
-	pollHTTPEventObserver func(requestID, stage string, err error, reused, wasIdle bool, idleTime time.Duration)
-	pollRequestSeq        atomic.Uint64
+	pollObserver               func(delta int32)
+	pollStageObserver          func(stage string, elapsed time.Duration)
+	pollSchedulerObserver      func(stage string, elapsed time.Duration)
+	pollSchedulerStateObserver func(state string)
+	pollHTTPTraceObserver      func(stage string, delta int32)
+	pollHTTPEventObserver      func(requestID, stage string, err error, reused, wasIdle bool, idleTime time.Duration)
+	pollRequestSeq             atomic.Uint64
 }
 
 // observePollScheduler records optional scheduler-side timings. It is nil for
@@ -86,6 +87,18 @@ func (s *V6Session) observePollScheduler(stage string, elapsed time.Duration) {
 	if s != nil {
 		if observe := s.pollSchedulerObserver; observe != nil {
 			observe(stage, elapsed)
+		}
+	}
+}
+
+func (s *V6Session) pollSchedulerStateEnabled() bool {
+	return s != nil && s.pollSchedulerStateObserver != nil
+}
+
+func (s *V6Session) observePollSchedulerState(state string) {
+	if s != nil {
+		if observe := s.pollSchedulerStateObserver; observe != nil {
+			observe(state)
 		}
 	}
 }
@@ -321,7 +334,10 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 			}
 		}
 		trace := &httptrace.ClientTrace{
-			GetConn: func(string) {
+			GetConn: func(hostPort string) {
+				if observe := s.pollHTTPEventObserver; observe != nil {
+					observe(requestID, "get_conn:"+hostPort, nil, false, false, 0)
+				}
 				setTraceState(1)
 				traceMu.Lock()
 				getConnAt = time.Now()
@@ -341,6 +357,21 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 					observeStage("http_connection_wait", now.Sub(started))
 				}
 			},
+			ConnectStart: func(network, addr string) {
+				if observe := s.pollHTTPEventObserver; observe != nil {
+					observe(requestID, "connect_start:"+network+":"+addr, nil, false, false, 0)
+				}
+			},
+			ConnectDone: func(network, addr string, connectErr error) {
+				if observe := s.pollHTTPEventObserver; observe != nil {
+					observe(requestID, "connect_done:"+network+":"+addr, connectErr, false, false, 0)
+				}
+			},
+			PutIdleConn: func(idleErr error) {
+				if observe := s.pollHTTPEventObserver; observe != nil {
+					observe(requestID, "put_idle_conn", idleErr, false, false, 0)
+				}
+			},
 			WroteRequest: func(info httptrace.WroteRequestInfo) {
 				if observe := s.pollHTTPEventObserver; observe != nil {
 					observe(requestID, "wrote_request", info.Err, false, false, 0)
@@ -356,6 +387,9 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 				}
 			},
 			GotFirstResponseByte: func() {
+				if observe := s.pollHTTPEventObserver; observe != nil {
+					observe(requestID, "first_response_byte", nil, false, false, 0)
+				}
 				now := time.Now()
 				setTraceState(4)
 				traceMu.Lock()
@@ -373,6 +407,15 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	}
 	started = time.Now()
 	response, err := postV6HandshakeBodyWithHost(ctx, s.httpClient, endpoint, record, s.hostOverride)
+	if observe := s.pollHTTPEventObserver; observe != nil {
+		stage := "roundtrip_headers_done"
+		if err != nil {
+			stage = "roundtrip_headers_error"
+		} else if response != nil {
+			stage = fmt.Sprintf("roundtrip_headers_done_status=%d_content_length=%d", response.StatusCode, response.ContentLength)
+		}
+		observe(requestID, stage, err, false, false, 0)
+	}
 	if observeStage != nil {
 		observeStage("http_roundtrip_headers", time.Since(started))
 	}
@@ -386,6 +429,13 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	responseRecord, err := readV6HandshakeResponse(
 		response, http.StatusOK, v6RecordHeaderSize+v6MaxRecordSize, true,
 	)
+	if observe := s.pollHTTPEventObserver; observe != nil {
+		stage := fmt.Sprintf("response_body_read_done_bytes=%d", len(responseRecord))
+		if err != nil {
+			stage = "response_body_read_error"
+		}
+		observe(requestID, stage, err, false, false, 0)
+	}
 	if err != nil {
 		if observeStage != nil {
 			observeStage("response_body_read", time.Since(started))

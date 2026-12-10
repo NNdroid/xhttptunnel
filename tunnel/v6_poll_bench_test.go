@@ -131,6 +131,10 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	var pollConnReused, pollConnFresh, pollConnWasIdle, pollRequestWriteErrors atomic.Int32
 	var pollHTTPEventsMu sync.Mutex
 	var pollHTTPEvents []string
+	var serverDataRequestCount, serverDataRequestBytes atomic.Int64
+	var serverDataResponseCount, serverDataResponseBytes atomic.Int64
+	var schedulerState atomic.Value
+	schedulerState.Store("not_sampled")
 	session.pollHTTPEventObserver = func(requestID, stage string, err error, reused, wasIdle bool, idleTime time.Duration) {
 		event := fmt.Sprintf("client id=%s stage=%s reused=%t idle=%t idle_time=%s err=%v", requestID, stage, reused, wasIdle, idleTime, err)
 		pollHTTPEventsMu.Lock()
@@ -163,6 +167,14 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		b.Fatal("v6 benchmark active session missing after handshake")
 	}
 	activePollSession.pollHTTPObserver = func(requestID, stage string, requestBytes, responseBytes int64, elapsed time.Duration, err error, proto, remoteAddr string) {
+		if stage == "body_read_done" && requestBytes > 64 {
+			serverDataRequestCount.Add(1)
+			serverDataRequestBytes.Add(requestBytes - 64)
+		}
+		if stage == "response_write_done" && responseBytes > 64 {
+			serverDataResponseCount.Add(1)
+			serverDataResponseBytes.Add(responseBytes - 64)
+		}
 		event := fmt.Sprintf("server id=%s stage=%s proto=%s remote=%s req_bytes=%d resp_bytes=%d elapsed=%s err=%v", requestID, stage, proto, remoteAddr, requestBytes, responseBytes, elapsed, err)
 		pollHTTPEventsMu.Lock()
 		if len(pollHTTPEvents) == 64 {
@@ -172,10 +184,18 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		pollHTTPEvents = append(pollHTTPEvents, event)
 		pollHTTPEventsMu.Unlock()
 	}
+	server.state.pollHTTPObserver = activePollSession.pollHTTPObserver
 	pollHTTPEventsSnapshot := func() string {
 		pollHTTPEventsMu.Lock()
 		defer pollHTTPEventsMu.Unlock()
 		return fmt.Sprint(pollHTTPEvents)
+	}
+	clientPollSchedulerSnapshot := func() string {
+		value := schedulerState.Load()
+		if value == nil {
+			return "not_sampled"
+		}
+		return value.(string)
 	}
 	session.pollHTTPTraceObserver = func(stage string, delta int32) {
 		var index int
@@ -206,6 +226,9 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	var sealN, httpN, bodyN, openN atomic.Int64
 	var workerStartNS, ackNS, downAdmissionNS, upBufferWaitNS atomic.Int64
 	var workerStartN, ackN, downAdmissionN, upBufferWaitN atomic.Int64
+	session.pollSchedulerStateObserver = func(state string) {
+		schedulerState.Store(state)
+	}
 	session.pollStageObserver = func(stage string, elapsed time.Duration) {
 		switch stage {
 		case "seal_envelope_aead":
@@ -281,8 +304,9 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 			stages[i] = active.pollStageCounts[i].Load()
 		}
 		server.state.sessionsMu.RUnlock()
-		return fmt.Sprintf("current=%d body=%d crypto=%d uplink=%d longpoll=%d response_build=%d response_write=%d http_events=%s",
-			current, stages[0], stages[1], stages[2], stages[3], stages[4], stages[5], pollHTTPEventsSnapshot())
+		return fmt.Sprintf("current=%d body=%d crypto=%d uplink=%d longpoll=%d response_build=%d response_write=%d data_io={uplink_requests=%d uplink_body_extra_bytes=%d downlink_responses=%d downlink_body_extra_bytes=%d} http_events=%s",
+			current, stages[0], stages[1], stages[2], stages[3], stages[4], stages[5],
+			serverDataRequestCount.Load(), serverDataRequestBytes.Load(), serverDataResponseCount.Load(), serverDataResponseBytes.Load(), pollHTTPEventsSnapshot())
 	}
 	conn := newV6PollXHTTPConn(ctx, session, stringAddr("v6-poll-bench-local"), stringAddr(server.Addr().String()), client.lg())
 	defer conn.Close()
@@ -304,8 +328,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 				}
 				stack := make([]byte, 1<<20)
 				stackLen := runtime.Stack(stack, true)
-				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s} client_http_trace={%s}\\ngoroutine dump at live Poll stall:\\n%s",
-					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), clientHTTPTraceSnapshot(), stack[:stackLen])
+				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s} client_http_trace={%s} client_poll_scheduler={%s}\\ngoroutine dump at live Poll stall:\\n%s",
+					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), clientHTTPTraceSnapshot(), clientPollSchedulerSnapshot(), stack[:stackLen])
 			}
 		}
 	}()
@@ -342,8 +366,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 			case pendingWrite = <-writeDone:
 			default:
 			}
-			b.Logf("Poll benchmark read failed: err=%v context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s} client_http_trace={%s} pending_write=%v",
-				err, ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), clientHTTPTraceSnapshot(), pendingWrite)
+			b.Logf("Poll benchmark read failed: err=%v context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s} client_http_trace={%s} client_poll_scheduler={%s} pending_write=%v",
+				err, ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), clientHTTPTraceSnapshot(), clientPollSchedulerSnapshot(), pendingWrite)
 			b.Logf("goroutine dump at Poll benchmark failure:\\n%s", stack[:stackLen])
 			_ = conn.Close()
 			b.Fatal(err)

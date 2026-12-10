@@ -193,6 +193,11 @@ type v6PollSchedulerTimingObserver interface {
 	observePollScheduler(stage string, elapsed time.Duration)
 }
 
+type v6PollSchedulerStateObserver interface {
+	pollSchedulerStateEnabled() bool
+	observePollSchedulerState(state string)
+}
+
 func observeV6PollScheduler(session v6PollSession, stage string, started time.Time) {
 	if observer, ok := session.(v6PollSchedulerTimingObserver); ok && observer.pollSchedulerTimingEnabled() {
 		observer.observePollScheduler(stage, time.Since(started))
@@ -281,6 +286,30 @@ func runV6ConcurrentPollPump(
 	// already carry downlink bytes. Stop dispatching new work, but drain every
 	// admitted response and its receive-buffer write before closing the stream.
 	closeReceived := false
+
+	publishState := func() {}
+	if observer, ok := session.(v6PollSchedulerStateObserver); ok && observer.pollSchedulerStateEnabled() {
+		publishState = func() {
+			var outstanding uint64
+			if dispatchSeq > acked {
+				outstanding = dispatchSeq - acked
+			}
+			retryBytes := uint64(0)
+			for _, job := range retries {
+				if job != nil && job.end > job.seq {
+					retryBytes += job.end - job.seq
+				}
+			}
+			dataInFlight := len(inFlight) - len(idleJobs)
+			state := fmt.Sprintf(
+				"dispatch=%d acked=%d outstanding=%d write_buf=%d undispatched=%d max_flight=%d active=%d ceiling=%d in_flight=%d data_in_flight=%d idle=%d retries=%d retry_bytes=%d downlink_pending=%d downlink_pending_bytes=%d retry_next=%t failures=%d",
+				dispatchSeq, acked, outstanding, vc.writeBuf.Len(), vc.writeBuf.undispatched(dispatchSeq),
+				maxInFlightBytes, activeWorkers, workers, len(inFlight), dataInFlight, len(idleJobs),
+				len(retries), retryBytes, downlinkPending, downlinkPendingBytes, retryNext, failures,
+			)
+			observer.observePollSchedulerState(state)
+		}
+	}
 
 	launch := func(job *v6ConcurrentPollJob) {
 		requestCtx, cancel := context.WithTimeout(ctx, pollRequestTimeout(info.LongPollTimeout))
@@ -472,6 +501,7 @@ func runV6ConcurrentPollPump(
 				timer.Stop()
 			}
 		}
+		publishState()
 		waitStarted := time.Now()
 		select {
 		case completed := <-results:
@@ -538,18 +568,17 @@ func runV6ConcurrentPollPump(
 				vc.setCloseErr(fmt.Errorf("tunnel: invalid v6 uplink acknowledgement %d (dispatched through %d)", completed.result.Ack, dispatchSeq))
 				return
 			}
-			keepJobForSerialAck := false
+			keepJobForAck := false
 			if !job.idle {
 				concurrency.observeSuccess(time.Since(job.dispatchedAt))
 				activeWorkers = concurrency.current
-				// The former single-flight pump re-read from the cumulative ACK
-				// after every response. Preserve that behavior when only one
-				// request slot is available: if the peer accepted only part of
-				// this range, immediately send the unacknowledged suffix again
-				// instead of parking an empty long poll while bytes remain in
-				// the uplink flight window. Sequence-based server deduplication
-				// makes this retransmission safe.
-				if workers == 1 && completed.result.Ack < job.end {
+				// A successful HTTP response does not imply that the peer has
+				// cumulatively accepted the entire uplink range. This can happen
+				// when an earlier range is delayed and the receive side reports
+				// the first missing sequence. Retain and resend the unacknowledged
+				// suffix for every concurrency level; otherwise dispatchSeq can
+				// move beyond a permanent hole and no later request can fill it.
+				if completed.result.Ack < job.end {
 					retrySeq := completed.result.Ack
 					if retrySeq < acked {
 						retrySeq = acked
@@ -563,7 +592,7 @@ func runV6ConcurrentPollPump(
 						job.retry = false
 						retries = append(retries, job)
 						retryAt = time.Time{}
-						keepJobForSerialAck = true
+						keepJobForAck = true
 					}
 				}
 			} else if len(completed.result.Payload) >= chunkSize/2 {
@@ -608,7 +637,7 @@ func runV6ConcurrentPollPump(
 					}
 				}()
 			}
-			if !keepJobForSerialAck {
+			if !keepJobForAck {
 				releaseV6PollJobPayload(job)
 			}
 			if completed.result.Closed {

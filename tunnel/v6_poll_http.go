@@ -35,6 +35,17 @@ func v6PollEndpointPath(basePath string) string {
 func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, endpointPath, token string, xl *XHTTPListener) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	observeHandler := st.pollHTTPObserver
+	requestID := r.Header.Get("X-V6-Poll-Debug-ID")
+	handlerStarted := time.Now()
+	if observeHandler != nil {
+		observeHandler(requestID, "handler_start", r.ContentLength, 0, 0, nil, r.Proto, r.RemoteAddr)
+	}
+	defer func() {
+		if observeHandler != nil {
+			observeHandler(requestID, "handler_done", r.ContentLength, 0, time.Since(handlerStarted), nil, r.Proto, r.RemoteAddr)
+		}
+	}()
 	if r.Method != http.MethodPost || r.URL.Path != endpointPath || r.URL.RawPath != "" {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -48,7 +59,14 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
+	routeStarted := time.Now()
+	if observeHandler != nil {
+		observeHandler(requestID, "route_parse_start", r.ContentLength, 0, 0, nil, r.Proto, r.RemoteAddr)
+	}
 	sessionID, err := st.v6RouteSessionIDFromRequest(r, endpointPath, token)
+	if observeHandler != nil {
+		observeHandler(requestID, "route_parse_done", r.ContentLength, 0, time.Since(routeStarted), err, r.Proto, r.RemoteAddr)
+	}
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -66,7 +84,6 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	observeHTTP := active.pollHTTPObserver
-	requestID := r.Header.Get("X-V6-Poll-Debug-ID")
 	active.mu.RLock()
 	if active.closed || active.pollSlots == nil || !active.touch() {
 		active.mu.RUnlock()
