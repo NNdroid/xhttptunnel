@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -69,6 +70,7 @@ type V6Session struct {
 	pollObserver          func(delta int32)
 	pollStageObserver     func(stage string, elapsed time.Duration)
 	pollSchedulerObserver func(stage string, elapsed time.Duration)
+	pollHTTPTraceObserver func(stage string, delta int32)
 }
 
 // observePollScheduler records optional scheduler-side timings. It is nil for
@@ -279,15 +281,43 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	// network time-to-first-byte without adding callbacks to production Polls.
 	if observeStage != nil {
 		var traceMu sync.Mutex
+		var traceState atomic.Int32
 		var getConnAt, gotConnAt, wroteRequestAt time.Time
+		traceStageName := func(stage int32) string {
+			switch stage {
+			case 1:
+				return "get_conn_wait"
+			case 2:
+				return "connection_acquired"
+			case 3:
+				return "request_written"
+			case 4:
+				return "response_first_byte"
+			default:
+				return ""
+			}
+		}
+		setTraceState := func(next int32) {
+			previous := traceState.Swap(next)
+			if observe := s.pollHTTPTraceObserver; observe != nil {
+				if previous > 0 {
+					observe(traceStageName(previous), -1)
+				}
+				if next > 0 {
+					observe(traceStageName(next), 1)
+				}
+			}
+		}
 		trace := &httptrace.ClientTrace{
 			GetConn: func(string) {
+				setTraceState(1)
 				traceMu.Lock()
 				getConnAt = time.Now()
 				traceMu.Unlock()
 			},
 			GotConn: func(httptrace.GotConnInfo) {
 				now := time.Now()
+				setTraceState(2)
 				traceMu.Lock()
 				started := getConnAt
 				gotConnAt = now
@@ -298,6 +328,7 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 			},
 			WroteRequest: func(httptrace.WroteRequestInfo) {
 				now := time.Now()
+				setTraceState(3)
 				traceMu.Lock()
 				started := gotConnAt
 				wroteRequestAt = now
@@ -308,6 +339,7 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 			},
 			GotFirstResponseByte: func() {
 				now := time.Now()
+				setTraceState(4)
 				traceMu.Lock()
 				started := wroteRequestAt
 				traceMu.Unlock()
@@ -317,6 +349,7 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 			},
 		}
 		ctx = httptrace.WithClientTrace(ctx, trace)
+		defer setTraceState(0)
 	}
 	started = time.Now()
 	response, err := postV6HandshakeBodyWithHost(ctx, s.httpClient, endpoint, record, s.hostOverride)
