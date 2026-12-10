@@ -279,6 +279,7 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 	// httptrace is installed only for instrumented benchmarks/tests. It
 	// separates connection-pool acquisition, request transmission and server/
 	// network time-to-first-byte without adding callbacks to production Polls.
+	var clearHTTPTraceState func()
 	if observeStage != nil {
 		var traceMu sync.Mutex
 		var traceState atomic.Int32
@@ -349,10 +350,14 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 			},
 		}
 		ctx = httptrace.WithClientTrace(ctx, trace)
-		defer setTraceState(0)
+		clearHTTPTraceState = func() { setTraceState(0) }
+		defer clearHTTPTraceState()
 	}
 	started = time.Now()
 	response, err := postV6HandshakeBodyWithHost(ctx, s.httpClient, endpoint, record, s.hostOverride)
+	if clearHTTPTraceState != nil {
+		clearHTTPTraceState()
+	}
 	if observeStage != nil {
 		observeStage("http_roundtrip_headers", time.Since(started))
 	}
