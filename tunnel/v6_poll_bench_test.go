@@ -126,6 +126,27 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		b.Fatalf("negotiated Poll concurrency = %d, want %d", got, concurrency)
 	}
 	var pollInFlight, pollPeak atomic.Int32
+	var pollHTTPTrace [4]atomic.Int32
+	session.pollHTTPTraceObserver = func(stage string, delta int32) {
+		var index int
+		switch stage {
+		case "get_conn_wait":
+			index = 0
+		case "connection_acquired":
+			index = 1
+		case "request_written":
+			index = 2
+		case "response_first_byte":
+			index = 3
+		default:
+			return
+		}
+		pollHTTPTrace[index].Add(delta)
+	}
+	clientHTTPTraceSnapshot := func() string {
+		return fmt.Sprintf("get_conn_wait=%d connection_acquired=%d request_written=%d response_first_byte=%d",
+			pollHTTPTrace[0].Load(), pollHTTPTrace[1].Load(), pollHTTPTrace[2].Load(), pollHTTPTrace[3].Load())
+	}
 	var sealNS, httpNS, bodyNS, openNS atomic.Int64
 	var connWaitNS, requestWriteNS, firstByteNS atomic.Int64
 	var connWaitN, requestWriteN, firstByteN atomic.Int64
@@ -230,8 +251,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 				}
 				stack := make([]byte, 1<<20)
 				stackLen := runtime.Stack(stack, true)
-				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s}\\ngoroutine dump at live Poll stall:\\n%s",
-					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), stack[:stackLen])
+				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s} client_http_trace={%s}\\ngoroutine dump at live Poll stall:\\n%s",
+					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), clientHTTPTraceSnapshot(), stack[:stackLen])
 			}
 		}
 	}()
@@ -268,8 +289,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 			case pendingWrite = <-writeDone:
 			default:
 			}
-			b.Logf("Poll benchmark read failed: err=%v context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s} pending_write=%v",
-				err, ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), pendingWrite)
+			b.Logf("Poll benchmark read failed: err=%v context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s} client_http_trace={%s} pending_write=%v",
+				err, ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), clientHTTPTraceSnapshot(), pendingWrite)
 			b.Logf("goroutine dump at Poll benchmark failure:\\n%s", stack[:stackLen])
 			_ = conn.Close()
 			b.Fatal(err)
