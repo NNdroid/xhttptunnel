@@ -71,6 +71,7 @@ type V6Session struct {
 	pollStageObserver     func(stage string, elapsed time.Duration)
 	pollSchedulerObserver func(stage string, elapsed time.Duration)
 	pollHTTPTraceObserver func(stage string, delta int32)
+	pollHTTPEventObserver func(stage string, err error, reused, wasIdle bool, idleTime time.Duration)
 }
 
 // observePollScheduler records optional scheduler-side timings. It is nil for
@@ -319,7 +320,10 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 				getConnAt = time.Now()
 				traceMu.Unlock()
 			},
-			GotConn: func(httptrace.GotConnInfo) {
+			GotConn: func(info httptrace.GotConnInfo) {
+				if observe := s.pollHTTPEventObserver; observe != nil {
+					observe("got_conn", nil, info.Reused, info.WasIdle, info.IdleTime)
+				}
 				now := time.Now()
 				setTraceState(2)
 				traceMu.Lock()
@@ -330,7 +334,10 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 					observeStage("http_connection_wait", now.Sub(started))
 				}
 			},
-			WroteRequest: func(httptrace.WroteRequestInfo) {
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if observe := s.pollHTTPEventObserver; observe != nil {
+					observe("wrote_request", info.Err, false, false, 0)
+				}
 				now := time.Now()
 				setTraceState(3)
 				traceMu.Lock()
