@@ -119,10 +119,12 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	active.pollStageCounts[1].Add(1)
 	recordType, plaintext, err := active.recordLayer.Open(body)
 	if err != nil {
+		active.pollStageCounts[1].Add(-1)
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 	if recordType != v6RecordTypeData {
+		active.pollStageCounts[1].Add(-1)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
