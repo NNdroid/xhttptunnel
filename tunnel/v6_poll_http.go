@@ -262,6 +262,14 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Access-Control-Allow-Origin", st.corsAllowOrigin())
 	w.WriteHeader(http.StatusOK)
 	active.pollStageCounts[5].Add(1)
-	_, _ = w.Write(responseRecord)
-	active.pollStageCounts[5].Add(-1)
+	defer active.pollStageCounts[5].Add(-1)
+	if _, err := w.Write(responseRecord); err != nil {
+		return
+	}
+	// Poll responses are complete records and must become visible immediately.
+	// Flush here, while response_write instrumentation is still active, rather
+	// than relying on net/http's handlerDone flush after this handler returns.
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		return
+	}
 }
