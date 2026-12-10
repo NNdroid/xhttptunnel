@@ -127,6 +127,24 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	}
 	var pollInFlight, pollPeak atomic.Int32
 	var pollHTTPTrace [5]atomic.Int32
+	var pollConnReused, pollConnFresh, pollConnWasIdle, pollRequestWriteErrors atomic.Int32
+	session.pollHTTPEventObserver = func(stage string, err error, reused, wasIdle bool, idleTime time.Duration) {
+		switch stage {
+		case "got_conn":
+			if reused {
+				pollConnReused.Add(1)
+			} else {
+				pollConnFresh.Add(1)
+			}
+			if wasIdle {
+				pollConnWasIdle.Add(1)
+			}
+		case "wrote_request":
+			if err != nil {
+				pollRequestWriteErrors.Add(1)
+			}
+		}
+	}
 	session.pollHTTPTraceObserver = func(stage string, delta int32) {
 		var index int
 		switch stage {
@@ -146,8 +164,9 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		pollHTTPTrace[index].Add(delta)
 	}
 	clientHTTPTraceSnapshot := func() string {
-		return fmt.Sprintf("get_conn_wait=%d connection_acquired=%d request_written=%d response_first_byte=%d response_body_read=%d",
-			pollHTTPTrace[0].Load(), pollHTTPTrace[1].Load(), pollHTTPTrace[2].Load(), pollHTTPTrace[3].Load(), pollHTTPTrace[4].Load())
+		return fmt.Sprintf("get_conn_wait=%d connection_acquired=%d request_written=%d response_first_byte=%d response_body_read=%d conn_reused=%d conn_fresh=%d conn_was_idle=%d request_write_errors=%d",
+			pollHTTPTrace[0].Load(), pollHTTPTrace[1].Load(), pollHTTPTrace[2].Load(), pollHTTPTrace[3].Load(), pollHTTPTrace[4].Load(),
+			pollConnReused.Load(), pollConnFresh.Load(), pollConnWasIdle.Load(), pollRequestWriteErrors.Load())
 	}
 	var sealNS, httpNS, bodyNS, openNS atomic.Int64
 	var connWaitNS, requestWriteNS, firstByteNS atomic.Int64
