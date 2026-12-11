@@ -69,7 +69,6 @@ func (c *v6PollProgressConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-
 // snapshotV6PollBenchBuffers captures the receive reassembly and reliable-send
 // ring cursors without holding both locks at once. It is called only by the
 // benchmark's stall watcher, never on the production data path.
