@@ -69,6 +69,36 @@ func (c *v6PollProgressConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+
+// snapshotV6PollBenchBuffers captures the receive reassembly and reliable-send
+// ring cursors without holding both locks at once. It is called only by the
+// benchmark's stall watcher, never on the production data path.
+func snapshotV6PollBenchBuffers(vc *meekVirtualConn) string {
+	if vc == nil {
+		return "virtual_conn=nil"
+	}
+	vc.readCond.L.Lock()
+	readLen, readCap := vc.readBuf.Len(), vc.readBuf.Cap()
+	nextRead, oooBytes, oooChunks := vc.nextReadSeq, vc.oooBytes, len(vc.oooBuf)
+	var oooMin uint64
+	if vc.oooMinValid {
+		oooMin = vc.oooMinSeq
+	}
+	readClosed := vc.readClosed.Load()
+	closed := vc.isClosed()
+	vc.readCond.L.Unlock()
+
+	writeState := "write_buf=nil"
+	if rb := vc.writeBuf; rb != nil {
+		rb.mu.Lock()
+		writeState = fmt.Sprintf("write_count=%d write_base=%d write_head=%d write_tail=%d write_max=%d write_closed=%t",
+			rb.count, rb.baseOffset, rb.head, rb.tail, rb.maxSize, rb.closed)
+		rb.mu.Unlock()
+	}
+	return fmt.Sprintf("read_len=%d read_cap=%d next_read_seq=%d ooo_bytes=%d ooo_chunks=%d ooo_min_seq=%d read_closed=%t closed=%t %s",
+		readLen, readCap, nextRead, oooBytes, oooChunks, oooMin, readClosed, closed, writeState)
+}
+
 // benchV6Poll creates a real v6 Noise/AEAD Poll session. The benchmark keeps
 // the tunnel alive across iterations so handshake cost is excluded.
 func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Duration) {
@@ -372,8 +402,10 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 			current, stages[0], stages[1], stages[2], stages[3], stages[4], stages[5],
 			serverDataRequestCount.Load(), serverDataRequestBytes.Load(), serverDataResponseCount.Load(), serverDataResponseBytes.Load(), pollHTTPEventsSnapshot())
 	}
-	conn := newV6PollXHTTPConn(ctx, session, stringAddr("v6-poll-bench-local"), stringAddr(server.Addr().String()), client.lg())
+	pollConn := newV6PollXHTTPConn(ctx, session, stringAddr("v6-poll-bench-local"), stringAddr(server.Addr().String()), client.lg())
+	conn := net.Conn(pollConn)
 	defer conn.Close()
+	clientBufferSnapshot := func() string { return snapshotV6PollBenchBuffers(pollConn.vc) }
 	progressConn := newV6PollProgressConn(conn)
 	watchStop := make(chan struct{})
 	watchDone := make(chan struct{})
@@ -392,8 +424,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 				}
 				stack := make([]byte, 1<<20)
 				stackLen := runtime.Stack(stack, true)
-				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s} client_http_trace={%s} client_poll_scheduler={%s} client_tcp_io={%s}\\ngoroutine dump at live Poll stall:\\n%s",
-					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), clientHTTPTraceSnapshot(), clientPollSchedulerSnapshot(), clientConnIOSnapshot(), stack[:stackLen])
+				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s} client_http_trace={%s} client_poll_scheduler={%s} client_buffers={%s} client_tcp_io={%s}\\ngoroutine dump at live Poll stall:\\n%s",
+					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), clientHTTPTraceSnapshot(), clientPollSchedulerSnapshot(), clientBufferSnapshot(), clientConnIOSnapshot(), stack[:stackLen])
 			}
 		}
 	}()
@@ -430,8 +462,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 			case pendingWrite = <-writeDone:
 			default:
 			}
-			b.Logf("Poll benchmark read failed: err=%v context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s} client_http_trace={%s} client_poll_scheduler={%s} client_tcp_io={%s} pending_write=%v",
-				err, ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), clientHTTPTraceSnapshot(), clientPollSchedulerSnapshot(), clientConnIOSnapshot(), pendingWrite)
+			b.Logf("Poll benchmark read failed: err=%v context_err=%v client_poll_in_flight=%d client_poll_peak=%d server_poll_peak=%d server_poll_stages={%s} client_http_trace={%s} client_poll_scheduler={%s} client_buffers={%s} client_tcp_io={%s} pending_write=%v",
+				err, ctx.Err(), pollInFlight.Load(), pollPeak.Load(), serverPollPeak(), serverPollSnapshot(), clientHTTPTraceSnapshot(), clientPollSchedulerSnapshot(), clientBufferSnapshot(), clientConnIOSnapshot(), pendingWrite)
 			b.Logf("goroutine dump at Poll benchmark failure:\\n%s", stack[:stackLen])
 			_ = conn.Close()
 			b.Fatal(err)
