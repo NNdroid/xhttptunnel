@@ -125,6 +125,11 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		b.Fatalf("negotiated Poll concurrency = %d, want %d", got, concurrency)
 	}
 	var pollInFlight, pollPeak atomic.Int32
+	var schedulerSnapshot atomic.Pointer[v6PollSchedulerSnapshot]
+	session.pollSchedulerStateObserver = func(snapshot v6PollSchedulerSnapshot) {
+		current := snapshot
+		schedulerSnapshot.Store(&current)
+	}
 	var sealNS, httpNS, bodyNS, openNS atomic.Int64
 	var connWaitNS, requestWriteNS, firstByteNS atomic.Int64
 	var connWaitN, requestWriteN, firstByteN atomic.Int64
@@ -203,8 +208,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 				}
 				stack := make([]byte, 1<<20)
 				stackLen := runtime.Stack(stack, true)
-				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v poll_in_flight=%d poll_peak=%d\\ngoroutine dump at live Poll stall:\\n%s",
-					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), stack[:stackLen])
+				b.Logf("Poll benchmark stalled before context deadline: idle=%s context_err=%v poll_in_flight=%d poll_peak=%d scheduler=%+v\\ngoroutine dump at live Poll stall:\\n%s",
+					now.Sub(last), ctx.Err(), pollInFlight.Load(), pollPeak.Load(), schedulerSnapshot.Load(), stack[:stackLen])
 			}
 		}
 	}()
@@ -241,8 +246,8 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 			case pendingWrite = <-writeDone:
 			default:
 			}
-			b.Logf("Poll benchmark read failed: err=%v context_err=%v poll_in_flight=%d poll_peak=%d pending_write=%v",
-				err, ctx.Err(), pollInFlight.Load(), pollPeak.Load(), pendingWrite)
+			b.Logf("Poll benchmark read failed: err=%v context_err=%v poll_in_flight=%d poll_peak=%d scheduler=%+v pending_write=%v",
+				err, ctx.Err(), pollInFlight.Load(), pollPeak.Load(), schedulerSnapshot.Load(), pendingWrite)
 			b.Logf("goroutine dump at Poll benchmark failure:\\n%s", stack[:stackLen])
 			_ = conn.Close()
 			b.Fatal(err)
