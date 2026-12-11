@@ -154,6 +154,8 @@ type v6ConcurrentPollJob struct {
 	retry                bool
 	idle                 bool
 	interruptedForUplink bool
+	interruptedForGap    bool
+	gapRepair            bool
 	cancel               context.CancelFunc
 	dispatchedAt         time.Time
 }
@@ -278,6 +280,7 @@ func runV6ConcurrentPollPump(
 	}()
 	downlinkPrefetchTarget := 1
 	retryNext := false
+	gapRepairActive := false
 	var acked, dispatchSeq uint64
 	ackStarted := make(map[uint64]time.Time, workers*2)
 	var retryAt, idleRetryAt time.Time
@@ -360,6 +363,25 @@ func runV6ConcurrentPollPump(
 	}
 
 	for ctx.Err() == nil && !vc.isClosed() {
+		// A later downlink range can be buffered while the earliest range is
+		// permanently missing. Once all data Polls and receive-buffer writes
+		// have drained, cancel parked idle Polls so one PollRetry can rewind
+		// the server to the client's contiguous receive ACK.
+		vc.readCond.L.Lock()
+		downlinkGap := vc.oooMinValid && vc.oooMinSeq > vc.nextReadSeq
+		vc.readCond.L.Unlock()
+		dataInFlight := len(inFlight) - len(idleJobs)
+		if downlinkGap && downlinkPending == 0 && dataInFlight == 0 && !gapRepairActive && !closeReceived {
+			gapRepairActive = true
+			if len(idleJobs) == 0 && len(inFlight) == 0 {
+				retryNext = true
+			} else {
+				for job := range idleJobs {
+					job.interruptedForGap = true
+					job.cancel()
+				}
+			}
+		}
 		if closeReceived && len(inFlight) == 0 && downlinkPending == 0 {
 			return
 		}
@@ -419,6 +441,7 @@ func runV6ConcurrentPollPump(
 						dispatchSeq = seq + uint64(len(payload))
 						launch(&v6ConcurrentPollJob{
 							seq: seq, end: seq + uint64(len(payload)), payload: payload, payloadBuf: buf, retry: retryNext,
+							gapRepair: gapRepairActive && retryNext,
 						})
 						retryNext = false
 						continue
@@ -461,9 +484,9 @@ func runV6ConcurrentPollPump(
 				if effectivePrefetchTarget > prefetchLimit {
 					effectivePrefetchTarget = prefetchLimit
 				}
-				if idleRetryAt.IsZero() || !now.Before(idleRetryAt) {
+				if (idleRetryAt.IsZero() || !now.Before(idleRetryAt)) && (!gapRepairActive || len(inFlight) == 0) {
 					for len(idleJobs) < effectivePrefetchTarget && len(inFlight) < activeWorkers {
-						launch(&v6ConcurrentPollJob{seq: dispatchSeq, idle: true, retry: retryNext})
+						launch(&v6ConcurrentPollJob{seq: dispatchSeq, idle: true, retry: retryNext, gapRepair: gapRepairActive && retryNext})
 						retryNext = false
 					}
 				}
@@ -513,6 +536,9 @@ func runV6ConcurrentPollPump(
 				job.cancel()
 			}
 			if completed.err != nil {
+				if job.gapRepair {
+					gapRepairActive = false
+				}
 				if ctx.Err() != nil {
 					releaseV6PollJobPayload(job)
 					return
@@ -528,7 +554,7 @@ func runV6ConcurrentPollPump(
 					if v6PollFailureNeedsDownlinkReplay(job, acked) {
 						retryNext = true
 					}
-					if job.interruptedForUplink {
+					if job.interruptedForUplink || job.interruptedForGap {
 						idleRetryAt = time.Time{}
 					} else {
 						failures++
@@ -567,6 +593,9 @@ func runV6ConcurrentPollPump(
 				releaseV6PollJobPayload(job)
 				vc.setCloseErr(fmt.Errorf("tunnel: invalid v6 uplink acknowledgement %d (dispatched through %d)", completed.result.Ack, dispatchSeq))
 				return
+			}
+			if job.gapRepair {
+				gapRepairActive = false
 			}
 			keepJobForAck := false
 			if !job.idle {
