@@ -309,6 +309,12 @@ func runV6ConcurrentPollPump(
 		kept := retries[:0]
 		for _, job := range retries {
 			if job.end <= acked {
+				// The uplink range is now cumulatively acknowledged, but a
+				// failed retry may already have advanced the server's downlink
+				// dispatch cursor. Preserve the rewind signal for the next Poll.
+				if job.retry {
+					retryNext = true
+				}
 				releaseV6PollJobPayload(job)
 				continue
 			}
@@ -353,6 +359,10 @@ func runV6ConcurrentPollPump(
 				job := retries[0]
 				retries = retries[1:]
 				if job.end <= acked {
+					if job.retry {
+						retryNext = true
+					}
+					releaseV6PollJobPayload(job)
 					continue
 				}
 				launch(job)
@@ -512,6 +522,11 @@ func runV6ConcurrentPollPump(
 					retries = append(retries, job)
 					retryAt = time.Now().Add(delay)
 				} else {
+					// The request may have dispatched downlink bytes before its
+					// response was lost. Another Poll can acknowledge this uplink
+					// range, but cannot restore that downlink dispatch cursor.
+					// Force the next request through PollRetry to rewind it.
+					retryNext = true
 					releaseV6PollJobPayload(job)
 				}
 				continue

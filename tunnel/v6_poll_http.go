@@ -169,7 +169,12 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	// A closed target must not leave its final Poll parked for the long-poll
 	// timeout; the response below will drain or retransmit pending downlink.
 	if !vConn.isClosed() && len(envelope.Payload) == 0 {
-		vConn.writeBuf.waitLongPoll(requestCtx, active.config.LongPollTimeout)
+		// Buffered bytes may already have been dispatched by another
+		// concurrent Poll and still be awaiting the peer's ACK. Waiting only
+		// for a non-empty ring buffer would return immediately in that state
+		// and create an empty-Poll busy loop. Wait for bytes beyond this
+		// session's current dispatch cursor instead.
+		vConn.waitDownlinkDispatchable(requestCtx, active.config.LongPollTimeout)
 		if requestCtx.Err() != nil {
 			if r.Context().Err() == nil {
 				w.WriteHeader(http.StatusGone)

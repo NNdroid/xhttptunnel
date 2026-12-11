@@ -524,13 +524,28 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 		network:        pending.network,
 		remoteIP:       pending.remoteIP,
 		config:         pending.config,
-		pollSlots:      make(chan struct{}, pollConcurrencyLimit(pending.config.MaxPollWorkers)),
+		// Allow a bounded handoff margin: the client can receive the complete
+		// response and launch its replacement Poll before the previous HTTP
+		// handler has returned and run its deferred slot release.
+		pollSlots: make(chan struct{}, v6PollHandlerSlotCapacity(pending.config.MaxPollWorkers)),
 	}
 	active.lastActive.Store(now.Unix())
 	st.activeV6Sessions[id] = active
 	st.sessionsMu.Unlock()
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// v6PollHandlerSlotCapacity adds a small per-session handoff margin above
+// the negotiated worker ceiling. A response can reach the client just before
+// its server handler executes the deferred slot release.
+func v6PollHandlerSlotCapacity(workers int) int {
+	limit := pollConcurrencyLimit(workers)
+	margin := limit
+	if margin > 4 {
+		margin = 4
+	}
+	return limit + margin
 }
 
 const v6CloseRecordBytes = v6RecordHeaderSize + v6RecordTagSize

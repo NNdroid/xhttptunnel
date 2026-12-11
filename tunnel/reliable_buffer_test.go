@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
 	"testing"
@@ -345,4 +346,52 @@ func TestMeekVirtualConnCloseReadDrainsQueuedUplinkBeforeEOF(t *testing.T) {
 		t.Fatalf("PutReadData after CloseRead = %v, want io.ErrClosedPipe", err)
 	}
 	_ = conn.Close()
+}
+
+func TestMeekVirtualConnReadReturnsRecordedCloseError(t *testing.T) {
+	conn := newMeekVirtualConn("close-error-read", stringAddr("local"), stringAddr("remote"), nil)
+	want := errors.New("poll scheduler failed")
+	conn.setCloseErr(want)
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close virtual connection: %v", err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, want) {
+		t.Fatalf("Read error = %v, want recorded close error %v", err, want)
+	}
+}
+
+func TestMeekVirtualConnWaitDownlinkDispatchableIgnoresDispatchedBytes(t *testing.T) {
+	conn := newMeekVirtualConn("dispatchable-wait", stringAddr("local"), stringAddr("remote"), nil)
+	defer conn.Close()
+
+	const dispatched = "already-sent"
+	if _, err := conn.Write([]byte(dispatched)); err != nil {
+		t.Fatalf("write initial downlink: %v", err)
+	}
+	conn.downWindowMu.Lock()
+	conn.downDispatchSeq = uint64(len(dispatched))
+	conn.downWindowMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	waitDone := make(chan struct{})
+	go func() {
+		conn.waitDownlinkDispatchable(ctx, time.Second)
+		close(waitDone)
+	}()
+
+	select {
+	case <-waitDone:
+		t.Fatal("wait returned while the buffer contained only already-dispatched bytes")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	if _, err := conn.Write([]byte("new")); err != nil {
+		t.Fatalf("write undispatched downlink: %v", err)
+	}
+	select {
+	case <-waitDone:
+	case <-time.After(time.Second):
+		t.Fatal("wait did not wake after new undispatched bytes arrived")
+	}
 }

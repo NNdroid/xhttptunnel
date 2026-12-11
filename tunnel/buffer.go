@@ -562,6 +562,12 @@ func (rb *reliableBuffer) waitLongPoll(ctx context.Context, timeout time.Duratio
 // waking on it would busy-loop a streaming writer.
 func (rb *reliableBuffer) waitDispatchable(ctx context.Context, timeout time.Duration, dispatchSeq uint64) {
 	rb.mu.Lock()
+	rb.waitDispatchableLocked(ctx, timeout, dispatchSeq)
+}
+
+// waitDispatchableLocked is waitDispatchable with rb.mu already held. It
+// always releases rb.mu before returning.
+func (rb *reliableBuffer) waitDispatchableLocked(ctx context.Context, timeout time.Duration, dispatchSeq uint64) {
 	defer rb.mu.Unlock()
 	if rb.pendingBeyond(dispatchSeq) || rb.closed || ctx.Err() != nil {
 		return
@@ -571,6 +577,18 @@ func (rb *reliableBuffer) waitDispatchable(ctx context.Context, timeout time.Dur
 	rb.cond.Wait()
 	timer.Stop()
 	stopCtx()
+}
+
+// waitDownlinkDispatchable atomically snapshots the Poll dispatch cursor and
+// registers the ring-buffer wait. Taking downWindowMu before writeBuf.mu
+// matches the dispatch path's lock order and prevents another Poll from
+// advancing the cursor between the snapshot and waiter registration.
+func (c *meekVirtualConn) waitDownlinkDispatchable(ctx context.Context, timeout time.Duration) {
+	c.downWindowMu.Lock()
+	dispatchSeq := c.downDispatchSeq
+	c.writeBuf.mu.Lock()
+	c.downWindowMu.Unlock()
+	c.writeBuf.waitDispatchableLocked(ctx, timeout, dispatchSeq)
 }
 
 // pendingBeyond reports whether bytes exist beyond dispatchSeq. Caller must
@@ -878,6 +896,9 @@ func (c *meekVirtualConn) Read(p []byte) (int, error) {
 		c.readCond.Wait()
 	}
 	if (c.isClosed() || c.readClosed.Load() || c.closeRequested.Load()) && c.readBuf.Len() == 0 {
+		if closeErr := c.getCloseErr(); closeErr != nil {
+			return 0, closeErr
+		}
 		return 0, io.EOF
 	}
 	if deadlineExpired(c.readDeadline) {

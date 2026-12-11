@@ -84,7 +84,7 @@ func (s *v6DownlinkPrefetchSession) Poll(ctx context.Context, seq, ack uint64, p
 		s.mu.Lock()
 		s.activeIdle--
 		s.mu.Unlock()
-		return V6PollEnvelope{Seq: 0, Payload: bytes.Repeat([]byte("d"), 1024)}, nil
+		return V6PollEnvelope{Seq: 0, Payload: bytes.Repeat([]byte("d"), defaultChunkSize/2)}, nil
 	}
 	<-ctx.Done()
 	s.mu.Lock()
