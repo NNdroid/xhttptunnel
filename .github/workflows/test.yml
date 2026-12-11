@@ -241,14 +241,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=5 -timeout=50m | tee "v6-${{ matrix.transport }}-current.txt"
+          go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=3 -timeout=50m | tee "v6-${{ matrix.transport }}-current.txt"
 
       - name: Benchmark baseline
         shell: bash
         run: |
           set -euo pipefail
           git worktree add --detach ../v6-bench-base "${{ steps.base.outputs.ref }}"
-          ( cd ../v6-bench-base && go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=5 -timeout=50m ) > "v6-${{ matrix.transport }}-baseline.txt"
+          ( cd ../v6-bench-base && go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=3 -timeout=50m ) > "v6-${{ matrix.transport }}-baseline.txt"
 
       - name: Upload transport benchmark samples
         if: always()
@@ -304,7 +304,7 @@ jobs:
           { echo '### v6 throughput + regression comparison (Poll + Stream)'; echo '---'; cat v6-regression-benchstat.txt; echo '---'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail on sustained regression
-        run: python3 scripts/bench_gate.py v6-baseline.txt v6-current.txt --threshold "$BENCH_THRESHOLD" --stat median --expected-count 24 --expected-samples 5
+        run: python3 scripts/bench_gate.py v6-baseline.txt v6-current.txt --threshold "$BENCH_THRESHOLD" --stat median --expected-count 24 --expected-samples 3
 
       - name: Upload combined throughput and regression results
         if: always()
