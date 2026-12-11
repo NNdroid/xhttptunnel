@@ -414,6 +414,7 @@ func runV6ConcurrentPollPump(
 				if job.end <= acked {
 					continue
 				}
+				job.gapRepair = gapRepairActive && retryNext
 				launch(job)
 				if retryNext {
 					// This retry already rewinds the server's downlink dispatch
