@@ -136,7 +136,19 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	var schedulerState atomic.Value
 	schedulerState.Store("not_sampled")
 	session.pollHTTPEventObserver = func(requestID, stage string, err error, reused, wasIdle bool, idleTime time.Duration) {
-		event := fmt.Sprintf("client id=%s stage=%s reused=%t idle=%t idle_time=%s err=%v", requestID, stage, reused, wasIdle, idleTime, err)
+		event := "client id=" + requestID + " stage=" + stage
+		if reused {
+			event += " reused"
+		}
+		if wasIdle {
+			event += " idle"
+		}
+		if idleTime > 0 {
+			event += " idle_time=" + idleTime.String()
+		}
+		if err != nil {
+			event += " err=" + err.Error()
+		}
 		pollHTTPEventsMu.Lock()
 		if len(pollHTTPEvents) == 64 {
 			copy(pollHTTPEvents, pollHTTPEvents[1:])
@@ -175,7 +187,16 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 			serverDataResponseCount.Add(1)
 			serverDataResponseBytes.Add(responseBytes - 64)
 		}
-		event := fmt.Sprintf("server id=%s stage=%s proto=%s remote=%s req_bytes=%d resp_bytes=%d elapsed=%s err=%v", requestID, stage, proto, remoteAddr, requestBytes, responseBytes, elapsed, err)
+		event := "server id=" + requestID + " stage=" + stage + " proto=" + proto + " remote=" + remoteAddr
+		if requestBytes > 0 || responseBytes > 0 {
+			event += " bytes_recorded"
+		}
+		if elapsed > 0 {
+			event += " elapsed=" + elapsed.String()
+		}
+		if err != nil {
+			event += " err=" + err.Error()
+		}
 		pollHTTPEventsMu.Lock()
 		if len(pollHTTPEvents) == 64 {
 			copy(pollHTTPEvents, pollHTTPEvents[1:])
@@ -187,8 +208,9 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	server.state.pollHTTPObserver = activePollSession.pollHTTPObserver
 	pollHTTPEventsSnapshot := func() string {
 		pollHTTPEventsMu.Lock()
-		defer pollHTTPEventsMu.Unlock()
-		return fmt.Sprint(pollHTTPEvents)
+		events := append([]string(nil), pollHTTPEvents...)
+		pollHTTPEventsMu.Unlock()
+		return fmt.Sprint(events)
 	}
 	clientPollSchedulerSnapshot := func() string {
 		value := schedulerState.Load()
