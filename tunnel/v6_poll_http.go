@@ -17,12 +17,16 @@ const v6PollMaxConcurrent = 512
 
 type v6PollCountingReader struct {
 	io.Reader
-	read int64
+	read   int64
+	onRead func(int64)
 }
 
 func (r *v6PollCountingReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	r.read += int64(n)
+	if n > 0 && r.onRead != nil {
+		r.onRead(r.read)
+	}
 	return n, err
 }
 
@@ -130,6 +134,11 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	locked = false
 	active.pollStageCounts[0].Add(1)
 	countedBody := &v6PollCountingReader{Reader: r.Body}
+	if observeHTTP != nil {
+		countedBody.onRead = func(read int64) {
+			observeHTTP(requestID, "body_read_progress", r.ContentLength, read, 0, nil, r.Proto, r.RemoteAddr)
+		}
+	}
 	bodyReadStarted := time.Now()
 	if observeHTTP != nil {
 		observeHTTP(requestID, "body_read_start", r.ContentLength, 0, 0, nil, r.Proto, r.RemoteAddr)
