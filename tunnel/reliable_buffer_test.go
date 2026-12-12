@@ -346,3 +346,36 @@ func TestMeekVirtualConnCloseReadDrainsQueuedUplinkBeforeEOF(t *testing.T) {
 	}
 	_ = conn.Close()
 }
+
+
+// TestReliableBuffer_WaitDispatchableIgnoresDispatchedBytes verifies that
+// bytes already handed to a Poll do not wake another empty Poll. New bytes
+// beyond the dispatch cursor must still wake it promptly.
+func TestReliableBuffer_WaitDispatchableIgnoresDispatchedBytes(t *testing.T) {
+	rb := newReliableBuffer(64)
+	if _, err := rb.Write([]byte("already-dispatched")); err != nil {
+		t.Fatal(err)
+	}
+	cursor := uint64(len("already-dispatched"))
+	started := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		close(started)
+		rb.waitDispatchable(context.Background(), time.Second, cursor)
+		close(done)
+	}()
+	<-started
+	select {
+	case <-done:
+		t.Fatal("waitDispatchable returned for bytes already dispatched")
+	case <-time.After(25 * time.Millisecond):
+	}
+	if _, err := rb.Write([]byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("waitDispatchable did not wake for newly dispatchable bytes")
+	}
+}
