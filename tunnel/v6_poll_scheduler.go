@@ -392,14 +392,31 @@ func runV6ConcurrentPollPump(
 				job.interruptedForUplink = true
 				job.cancel()
 			}
-		} else if vc.writeBuf.Len() > 0 && len(inFlight) >= activeWorkers && len(idleJobs) > 0 {
-			// Do not sacrifice a long poll while a worker slot is available.
-			// If every slot is occupied, interrupt only one idle request to
-			// make room for uplink and retry the downlink dispatch offset.
+		} else if len(inFlight) >= activeWorkers && len(idleJobs) > 0 {
+			// Len() includes bytes already dispatched and awaiting ACK. Only
+			// interrupt a parked downlink Poll when there is actual uplink work
+			// that can enter the current byte flight window (or a ready retry).
+			effectiveDispatch := dispatchSeq
+			if effectiveDispatch < acked {
+				effectiveDispatch = acked
+			}
+			outstanding := effectiveDispatch - acked
+			uplinkReady := outstanding < uint64(maxInFlightBytes) &&
+				vc.writeBuf.undispatched(effectiveDispatch) > 0
+			retryReady := len(retries) > 0 && (retryAt.IsZero() || !time.Now().Before(retryAt))
+			alreadyInterrupting := false
 			for job := range idleJobs {
-				job.interruptedForUplink = true
-				job.cancel()
-				break
+				if job.interruptedForUplink {
+					alreadyInterrupting = true
+					break
+				}
+			}
+			if (uplinkReady || retryReady) && !alreadyInterrupting {
+				for job := range idleJobs {
+					job.interruptedForUplink = true
+					job.cancel()
+					break
+				}
 			}
 		}
 
