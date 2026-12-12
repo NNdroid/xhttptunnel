@@ -14,6 +14,37 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
+// waitForV6HandshakeBudget keeps this integration test within the same
+// per-source handshake/confirm/close budget enforced in production. HTTP/3
+// completes the setup quickly enough that all cancellation sessions can
+// otherwise hit the fixed-window limit in one burst.
+func waitForV6HandshakeBudget(ctx context.Context, t *testing.T, server *Server, source string, cost int) {
+	t.Helper()
+	for {
+		limiter := server.v6HandshakeLimiter
+		if limiter == nil {
+			return
+		}
+		limiter.mu.Lock()
+		bucket, ok := limiter.buckets[source]
+		var wait time.Duration
+		if ok && bucket.count+cost > v6HandshakeRateLimit {
+			wait = time.Until(bucket.start.Add(v6HandshakeRateWindow))
+		}
+		limiter.mu.Unlock()
+		if wait <= 0 {
+			return
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			t.Fatalf("waiting for v6 handshake rate-limit window: %v", ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
 func TestV6StreamE2E_H1H2H3(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -151,6 +182,7 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 			const cancelFanout = 4
 			cases := make([]cancelCase, 0, cancelFanout)
 			for i := 0; i < cancelFanout; i++ {
+				waitForV6HandshakeBudget(ctx, t, server, "127.0.0.1", 2)
 				cancelCtx, cancelSession := context.WithCancel(ctx)
 				cancelConn, dialErr := client.DialV6Context(cancelCtx, "tcp", echoAddr)
 				if dialErr != nil {
