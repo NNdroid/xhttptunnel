@@ -70,26 +70,27 @@ func initLogger(levelStr string) {
 }
 
 type FileConfig struct {
-	Mode          string `json:"mode"`           // "server" or "client"
-	Listen        string `json:"listen"`         // Server or client listen address
-	Path          string `json:"path"`           // Custom XHTTP path
-	ServerURL     string `json:"server"`         // Client upstream server URL
-	Target        string `json:"target"`         // Forwarding target (server default or client target)
-	DefaultTarget string `json:"default_target"` // Server default target (alias)
-	Forward       string `json:"forward"`        // Client forward target (alias)
-	PSK           string `json:"psk"`            // Pre-shared key / token
-	Cert          string `json:"cert"`           // TLS certificate file
-	Key           string `json:"key"`            // TLS private key file
-	SelfSign      bool   `json:"selfsign"`       // Auto self-signed cert
-	SelfSignCN    string `json:"selfsign_cn"`    // Common name for self-signed cert
-	Fallback      string `json:"fallback"`       // Fallback URL for unauthorized requests
-	SNI           string `json:"sni"`            // TLS SNI disguise
-	Host          string `json:"host"`           // HTTP Host header disguise
-	ALPN          string `json:"alpn"`           // ALPN selection (h3, h2, h1, auto)
-	Fingerprint   string `json:"fingerprint"`    // Expected certificate SHA256 fingerprint
-	LogLevel      string `json:"log_level"`      // debug, info, warn, error
-	Dump          bool   `json:"dump"`           // Dump hex traffic
-	MaxSessions   int    `json:"max_sessions"`   // Server max concurrent sessions
+	Mode            string `json:"mode"`             // "server" or "client"
+	Listen          string `json:"listen"`           // Server or client listen address
+	Path            string `json:"path"`             // Custom XHTTP path
+	ServerURL       string `json:"server"`           // Client upstream server URL
+	Target          string `json:"target"`           // Forwarding target (server default or client target)
+	DefaultTarget   string `json:"default_target"`   // Server default target (alias)
+	Forward         string `json:"forward"`          // Client forward target (alias)
+	PSK             string `json:"psk"`              // Pre-shared key / token
+	ProtocolVersion int    `json:"protocol_version"` // Client wire protocol: 0 = legacy, 6 = Noise/AEAD
+	Cert            string `json:"cert"`             // TLS certificate file
+	Key             string `json:"key"`              // TLS private key file
+	SelfSign        bool   `json:"selfsign"`         // Auto self-signed cert
+	SelfSignCN      string `json:"selfsign_cn"`      // Common name for self-signed cert
+	Fallback        string `json:"fallback"`         // Fallback URL for unauthorized requests
+	SNI             string `json:"sni"`              // TLS SNI disguise
+	Host            string `json:"host"`             // HTTP Host header disguise
+	ALPN            string `json:"alpn"`             // ALPN selection (h3, h2, h1, auto)
+	Fingerprint     string `json:"fingerprint"`      // Expected certificate SHA256 fingerprint
+	LogLevel        string `json:"log_level"`        // debug, info, warn, error
+	Dump            bool   `json:"dump"`             // Dump hex traffic
+	MaxSessions     int    `json:"max_sessions"`     // Server max concurrent sessions
 	// MaxSessionsPerIP bounds concurrent sessions from a single client address,
 	// limiting one PSK holder's blast radius. 0 (default) disables.
 	MaxSessionsPerIP int `json:"max_sessions_per_ip"`
@@ -101,16 +102,22 @@ type FileConfig struct {
 	// (default) accepts all clients including header-less legacy ones.
 	MinProtoVersion int `json:"min_proto_version"`
 	MaxConns        int `json:"max_conns"` // Client max concurrent connections
-	// ChunkSizeKB caps the upstream payload carried by one poll request. The
-	// default (256) leaves headroom under the 1MB body limit that nginx and
-	// many CDN/WAF tiers enforce. Must be raised on BOTH ends together.
+	// ChunkSizeKB is the client's requested per-request payload size. On old
+	// server configs chunk_size_kb remains a compatibility alias for the cap.
 	ChunkSizeKB int `json:"chunk_size_kb"`
-	// MaxPollWorkers caps the concurrent poll requests one session keeps in
-	// flight in long-poll mode (0 = default 8, clamped 2-32). Each worker is
-	// one in-flight POST, so the ceiling × chunk_size_kb is the per-session
-	// bandwidth-delay product in poll mode. On the client it is how many the
-	// pump may spawn; on the server it is how many per session are admitted.
-	// Raise on BOTH ends together.
+	// MaxChunkSizeKB is the server's maximum accepted per-request payload.
+	// 0 uses the process default (256 KB); valid explicit values are 16-900.
+	MaxChunkSizeKB int `json:"max_chunk_size_kb"`
+	// MaxConcurrentPollRequests is the client's desired v6 Poll request
+	// concurrency (0 = default 8, explicit 1-32). The server may cap it.
+	// On old server configs this key remains a compatibility alias for the
+	// server-side limit; new server configs use max_poll_requests_per_session.
+	MaxConcurrentPollRequests int `json:"max_concurrent_poll_requests"`
+	// MaxPollRequestsPerSession is the server's v6 Poll concurrency ceiling.
+	// 0 = default 32; the authenticated handshake negotiates the lower of
+	// this ceiling and the client's requested concurrency.
+	MaxPollRequestsPerSession int `json:"max_poll_requests_per_session"`
+	// MaxPollWorkers is the deprecated JSON compatibility alias.
 	MaxPollWorkers int `json:"max_poll_workers"`
 	// MaxIdleConnsPerHost (client) overrides the shared HTTP/1.1 transport's
 	// idle keep-alive socket pool per endpoint (0 = default 512). A value
@@ -122,9 +129,13 @@ type FileConfig struct {
 	// sent as they are), "off", or an ordered band list. Each side pads only
 	// what it sends, so the peer does not have to match; an invalid rule fails
 	// startup instead of silently falling back.
-	Padding        string `json:"padding"`
-	WindowSizeMB   int    `json:"window_size_mb"`
-	BufferBudgetMB int    `json:"buffer_budget_mb"`
+	Padding string `json:"padding"`
+	// WindowSizeMB is the client's requested reliable send window. On old
+	// server configs window_size_mb remains a compatibility alias for the cap.
+	WindowSizeMB int `json:"window_size_mb"`
+	// MaxWindowSizeMB is the server's per-session window ceiling (0 = 8 MiB).
+	MaxWindowSizeMB int `json:"max_window_size_mb"`
+	BufferBudgetMB  int `json:"buffer_budget_mb"`
 	// LongPollTimeout is the server's empty-poll wait in seconds (0 = 5s default).
 	LongPollTimeout int `json:"long_poll_timeout"`
 	// IdleTimeout (client) drops a local connection after this many seconds
@@ -133,9 +144,10 @@ type FileConfig struct {
 	// AllowedTargets (server) restricts which targets clients may request.
 	// Entries may be "host:port", ":port" or "host:". Empty = allow all.
 	AllowedTargets []string `json:"allowed_targets"`
-	// StreamMode (client) selects the downlink transport: "" / "auto" runs
-	// the automatic negotiation, "poll" forces the legacy long-poll mode,
-	// "stream" forces the streaming downlink. Invalid values fail startup.
+	// StreamMode (client) selects the negotiated transport: "" / "auto" uses
+	// automatic selection, "poll" forces long polling, and "stream" forces
+	// continuous HTTP streaming (for v6, an authenticated GET/POST pair).
+	// Invalid values fail startup.
 	StreamMode string `json:"stream_mode"`
 	// TrustProxyHeaders (server) makes the client address logged via
 	// CF-Connecting-IP / X-Forwarded-For / X-Real-IP headers instead of the
@@ -216,8 +228,14 @@ func applyEnvOverrides(cfg *FileConfig) {
 	if v := getEnv("XHTTPTUNNEL_PATH", "TUNNEL_PATH", "PROXY_PATH"); v != "" {
 		cfg.Path = v
 	}
-	if v := getEnv("XHTTPTUNNEL_PSK", "XHTTPTUNNEL_TOKEN", "PSK", "TOKEN"); v != "" {
-		cfg.PSK = v
+	// PSKs are secrets, not ordinary text settings: preserve every byte so
+	// v6 canonical decoding can reject surrounding whitespace instead of
+	// silently normalising a malformed key into a valid one.
+	for _, key := range []string{"XHTTPTUNNEL_PSK", "XHTTPTUNNEL_TOKEN", "PSK", "TOKEN"} {
+		if value := os.Getenv(key); value != "" {
+			cfg.PSK = value
+			break
+		}
 	}
 	if v := getEnv("XHTTPTUNNEL_FALLBACK", "FALLBACK"); v != "" {
 		cfg.Fallback = v
@@ -225,6 +243,33 @@ func applyEnvOverrides(cfg *FileConfig) {
 	if v := getEnv("XHTTPTUNNEL_LOG_LEVEL", "LOG_LEVEL", "LOGLEVEL"); v != "" {
 		cfg.LogLevel = v
 	}
+}
+
+// validateGenURIProtocolCompatibility prevents a v6 client config from being
+// silently converted into a Stun share profile that cannot represent the
+// Noise/AEAD protocol selection. The Stun profile schema has no
+// protocol_version field, so a QR import cannot preserve this setting.
+func validateGenURIProtocolCompatibility(cfg *FileConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(cfg.Mode), "client") && cfg.ProtocolVersion == 6 {
+		return fmt.Errorf("cannot generate a Stun share URI from a protocol_version 6 client config: the Stun profile format has no protocol_version field and cannot preserve the Noise/AEAD selection; share a compatible legacy profile or use a version-aware import format")
+	}
+	return nil
+}
+
+// genURIProtocolCompatibilityWarning explains the limitation for server-side
+// configs: the generated Stun profile cannot communicate which xhttptunnel
+// wire protocol a future client should select.
+func genURIProtocolCompatibilityWarning(cfg *FileConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(cfg.Mode), "server") {
+		return "the Stun share profile has no protocol_version field; this QR code cannot force an xhttptunnel client to use v6 (Noise/AEAD)"
+	}
+	return ""
 }
 
 func runGenURI(args []string) {
@@ -248,6 +293,13 @@ func runGenURI(args []string) {
 	var selfSigned bool
 	if *cfgPath != "" {
 		if fileCfg, err := loadConfigFile(*cfgPath); err == nil {
+			if err := validateGenURIProtocolCompatibility(fileCfg); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(2)
+			}
+			if warning := genURIProtocolCompatibilityWarning(fileCfg); warning != "" {
+				fmt.Fprintf(os.Stderr, "Warning: %s\n\n", warning)
+			}
 			// Prefer deriving the public host/port from the client config's server URL
 			if *host == "" && fileCfg.ServerURL != "" {
 				if u, err := url.Parse(fileCfg.ServerURL); err == nil && u.Host != "" {
@@ -487,10 +539,28 @@ func loadConfigFile(path string) (*FileConfig, error) {
 	if err := tunnel.ValidateChunkSizeKB(cfg.ChunkSizeKB); err != nil {
 		return nil, err
 	}
+	if err := tunnel.ValidateChunkSizeKB(cfg.MaxChunkSizeKB); err != nil {
+		return nil, fmt.Errorf("max_chunk_size_kb: %w", err)
+	}
+	if cfg.Mode == "server" {
+		if cfg.MaxChunkSizeKB != 0 && cfg.ChunkSizeKB != 0 {
+			return nil, fmt.Errorf("set only max_chunk_size_kb; chunk_size_kb is a deprecated server alias")
+		}
+		if cfg.MaxWindowSizeMB != 0 && cfg.WindowSizeMB != 0 {
+			return nil, fmt.Errorf("set only max_window_size_mb; window_size_mb is a deprecated server alias")
+		}
+	}
 	if cfg.LongPollTimeout < 0 || cfg.LongPollTimeout > 60 {
 		return nil, fmt.Errorf("long_poll_timeout must be 0-60 seconds")
 	}
 	if err := tunnel.ValidatePadding(cfg.Padding); err != nil {
+		return nil, err
+	}
+	windowMB := cfg.WindowSizeMB
+	if cfg.Mode == "server" && cfg.MaxWindowSizeMB != 0 {
+		windowMB = cfg.MaxWindowSizeMB
+	}
+	if err := tunnel.ValidateBufferLimits(windowMB, cfg.BufferBudgetMB); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
@@ -559,7 +629,7 @@ func main() {
 	case "help", "-h", "--help":
 		printUsage()
 	case "server":
-		cfg, cfgPath := resolveConfig(os.Args[2:])
+		cfg, cfgPath := resolveConfigForMode(os.Args[2:], "server")
 		initLogger(cfg.LogLevel)
 		defer logger.Sync()
 		applyEngineTuning(cfg)
@@ -567,7 +637,7 @@ func main() {
 			logger.Fatal("❌ server failed to start", zap.Error(err))
 		}
 		if cfg.PSK == "" {
-			logger.Fatal("❌ PSK not configured; the server subcommand will not use a public default password. Set a strong random PSK explicitly, or opt into open mode via the config file")
+			logger.Fatal("❌ PSK not configured; the server requires an explicit non-empty PSK")
 		}
 		if isPlaceholderPSK(cfg.PSK) {
 			logger.Fatal("❌ refusing an example PSK; configure a deployment-specific strong random password")
@@ -581,7 +651,7 @@ func main() {
 		applyEngineTuning(cfg)
 		applyClientDefaults(cfg)
 		if cfg.PSK == "" {
-			logger.Fatal("❌ PSK not configured; the client subcommand will not use a public default password. Set the server's PSK explicitly, or opt into unauthenticated mode via the config file")
+			logger.Fatal("❌ PSK not configured; the client requires the server's non-empty PSK")
 		}
 		if isPlaceholderPSK(cfg.PSK) {
 			logger.Fatal("❌ refusing an example PSK; set the password the server actually uses")
@@ -600,10 +670,30 @@ func main() {
 // configuration file is now the single source of truth, and built-in defaults
 // are applied per subcommand so the program still runs with zero configuration.
 func resolveConfig(args []string) (*FileConfig, string) {
+	return resolveConfigForMode(args, "")
+}
+
+// resolveConfigForMode also receives the subcommand because a server command
+// may omit mode from its config file. The protocol-version override is client
+// only, so relying solely on cfg.Mode would let server -protocol-version 6
+// slip through when the config has no explicit mode.
+func resolveConfigForMode(args []string, commandMode string) (*FileConfig, string) {
 	fs := flag.NewFlagSet("xhttptunnel", flag.ExitOnError)
 	cfgPath := fs.String("c", "", "Path to configuration file")
 	confPath := fs.String("config", "", "Path to configuration file")
+	protocolVersion := fs.Int("protocol-version", 0, "Client wire protocol: 0 = legacy compatibility, 6 = Noise/AEAD")
 	_ = fs.Parse(args)
+
+	protocolVersionSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "protocol-version" {
+			protocolVersionSet = true
+		}
+	})
+	if protocolVersionSet && *protocolVersion != 0 && *protocolVersion != 6 {
+		fmt.Fprintf(os.Stderr, "invalid -protocol-version %d: expected 0 or 6\n", *protocolVersion)
+		os.Exit(2)
+	}
 
 	cp := *cfgPath
 	if cp == "" {
@@ -619,28 +709,51 @@ func resolveConfig(args []string) (*FileConfig, string) {
 		cfg = fileCfg
 	}
 	applyEnvOverrides(cfg)
+	if protocolVersionSet {
+		mode := strings.TrimSpace(commandMode)
+		if mode == "" {
+			mode = cfg.Mode
+		}
+		if err := validateProtocolVersionMode(mode, true); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		cfg.ProtocolVersion = *protocolVersion
+	}
 	return cfg, cp
+}
+
+// validateProtocolVersionMode keeps the CLI's client-only wire-version
+// override out of server startup, including server subcommands whose config
+// omits the optional mode field.
+func validateProtocolVersionMode(mode string, explicitlySet bool) error {
+	if explicitlySet && strings.EqualFold(strings.TrimSpace(mode), "server") {
+		return fmt.Errorf("-protocol-version is a client-only option")
+	}
+	return nil
 }
 
 // startClient builds a tunnel.Client from the resolved configuration and runs
 // the blocking local forwarder. It exits the process on startup failure.
 func startClient(ctx context.Context, cfg *FileConfig) {
 	c, err := tunnel.NewClient(tunnel.ClientConfig{
-		ServerURL:           cfg.ServerURL,
-		PSK:                 cfg.PSK,
-		SNI:                 cfg.SNI,
-		Host:                cfg.Host,
-		ALPN:                cfg.ALPN,
-		Fingerprint:         cfg.Fingerprint,
-		Target:              cfg.Target,
-		MaxConns:            cfg.MaxConns,
-		IdleTimeout:         time.Duration(cfg.IdleTimeout) * time.Second,
-		StreamMode:          cfg.StreamMode,
-		WindowSizeMB:        cfg.WindowSizeMB,
-		MaxPollWorkers:      cfg.MaxPollWorkers,
-		MaxIdleConnsPerHost: cfg.MaxIdleConnsPerHost,
-		Dump:                cfg.Dump,
-		Brutal:              cfg.Brutal,
+		ServerURL:                 cfg.ServerURL,
+		PSK:                       cfg.PSK,
+		ProtocolVersion:           cfg.ProtocolVersion,
+		SNI:                       cfg.SNI,
+		Host:                      cfg.Host,
+		ALPN:                      cfg.ALPN,
+		Fingerprint:               cfg.Fingerprint,
+		Target:                    cfg.Target,
+		MaxConns:                  cfg.MaxConns,
+		IdleTimeout:               time.Duration(cfg.IdleTimeout) * time.Second,
+		StreamMode:                cfg.StreamMode,
+		WindowSizeMB:              cfg.WindowSizeMB,
+		MaxConcurrentPollRequests: cfg.MaxConcurrentPollRequests,
+		MaxPollWorkers:            cfg.MaxPollWorkers,
+		MaxIdleConnsPerHost:       cfg.MaxIdleConnsPerHost,
+		Dump:                      cfg.Dump,
+		Brutal:                    cfg.Brutal,
 	})
 	if err != nil {
 		logger.Fatal("❌ client failed to start", zap.Error(err))
@@ -652,27 +765,50 @@ func startClient(ctx context.Context, cfg *FileConfig) {
 
 // startServer builds a tunnel.Server from the resolved configuration and runs
 // the blocking accept/bridge loop. It exits the process on startup failure.
+func effectiveServerWindowMB(cfg *FileConfig) int {
+	if cfg == nil {
+		return 0
+	}
+	if cfg.MaxWindowSizeMB > 0 {
+		return cfg.MaxWindowSizeMB
+	}
+	return cfg.WindowSizeMB
+}
+
+func effectiveServerChunkKB(cfg *FileConfig) int {
+	if cfg == nil {
+		return 0
+	}
+	if cfg.MaxChunkSizeKB > 0 {
+		return cfg.MaxChunkSizeKB
+	}
+	return cfg.ChunkSizeKB
+}
+
 func startServer(ctx context.Context, cfg *FileConfig) {
 	s, err := tunnel.NewServer(tunnel.ServerConfig{
-		Listen:               cfg.Listen,
-		Path:                 cfg.Path,
-		PSK:                  cfg.PSK,
-		CertFile:             cfg.Cert,
-		KeyFile:              cfg.Key,
-		Fallback:             cfg.Fallback,
-		DefaultTarget:        cfg.Target,
-		AllowedTargets:       cfg.AllowedTargets,
-		TrustProxyHeaders:    cfg.TrustProxyHeaders,
-		MaxSessions:          cfg.MaxSessions,
-		WindowSizeMB:         cfg.WindowSizeMB,
-		BufferBudgetMB:       cfg.BufferBudgetMB,
-		MaxSessionsPerIP:     cfg.MaxSessionsPerIP,
-		HealthPath:           cfg.HealthPath,
-		MinProtoVersion:      cfg.MinProtoVersion,
-		MaxUploadsPerSession: cfg.MaxPollWorkers,
-		LongPollTimeout:      time.Duration(cfg.LongPollTimeout) * time.Second,
-		Dump:                 cfg.Dump,
-		Brutal:               cfg.Brutal,
+		Listen:                    cfg.Listen,
+		Path:                      cfg.Path,
+		PSK:                       cfg.PSK,
+		CertFile:                  cfg.Cert,
+		KeyFile:                   cfg.Key,
+		Fallback:                  cfg.Fallback,
+		DefaultTarget:             cfg.Target,
+		AllowedTargets:            cfg.AllowedTargets,
+		TrustProxyHeaders:         cfg.TrustProxyHeaders,
+		MaxSessions:               cfg.MaxSessions,
+		MaxWindowSizeMB:           effectiveServerWindowMB(cfg),
+		MaxChunkSizeKB:            effectiveServerChunkKB(cfg),
+		BufferBudgetMB:            cfg.BufferBudgetMB,
+		MaxSessionsPerIP:          cfg.MaxSessionsPerIP,
+		HealthPath:                cfg.HealthPath,
+		MinProtoVersion:           cfg.MinProtoVersion,
+		MaxPollRequestsPerSession: cfg.MaxPollRequestsPerSession,
+		MaxConcurrentPollRequests: cfg.MaxConcurrentPollRequests, // legacy server-config alias
+		MaxUploadsPerSession:      cfg.MaxPollWorkers,
+		LongPollTimeout:           time.Duration(cfg.LongPollTimeout) * time.Second,
+		Dump:                      cfg.Dump,
+		Brutal:                    cfg.Brutal,
 	})
 	if err != nil {
 		logger.Fatal("❌ server failed to start", zap.Error(err))

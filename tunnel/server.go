@@ -303,10 +303,10 @@ func scrubTunnelRequest(req *http.Request, psk string) {
 			req.Header.Del(h)
 		}
 	}
-	// The session salt (?s=) goes too. It is not a secret — the session id is
-	// public by design — but it is a per-session correlation token, and the
-	// disguise site has no business seeing it on a request that missed the
-	// tunnel.
+	// The legacy session salt (?s=) goes too. On v6, s is an opaque,
+	// per-request AEAD route capsule rather than a plaintext session ID; on
+	// either protocol path it is a routing/correlation token that the disguise
+	// site has no business seeing on a request that missed the tunnel.
 	if req.URL.Query().Get(saltParam) != "" {
 		q := req.URL.Query()
 		q.Del(saltParam)
@@ -558,8 +558,43 @@ func buildSessionHandler(xl *XHTTPListener, st *serverState, path, token, fallba
 		})
 	}
 	sessionConfigPath := strings.TrimRight(path, "/") + "/.well-known/session-config"
+	v6HandshakePath := v6HandshakeEndpointPath(path)
+	v6ConfirmPath := v6ConfirmEndpointPath(path)
+	v6ClosePath := v6CloseEndpointPath(path)
+	v6PollPath := v6PollEndpointPath(path)
+	v6StreamPath := v6StreamEndpointPath(path)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == v6StreamPath {
+			xl.RequestCount.Add(1)
+			st.stats.requests.Add(1)
+			st.handleV6StreamHTTP(w, r, v6StreamPath, token, xl)
+			return
+		}
+		if r.URL.Path == v6PollPath {
+			xl.RequestCount.Add(1)
+			st.stats.requests.Add(1)
+			st.handleV6PollHTTP(w, r, v6PollPath, token, xl)
+			return
+		}
 		clientIP := st.getClientIP(r)
+		if r.URL.Path == v6ClosePath {
+			xl.RequestCount.Add(1)
+			st.stats.requests.Add(1)
+			st.handleV6CloseHTTP(w, r, v6ClosePath, token)
+			return
+		}
+		if r.URL.Path == v6ConfirmPath {
+			xl.RequestCount.Add(1)
+			st.stats.requests.Add(1)
+			st.handleV6ConfirmHTTP(w, r, v6ConfirmPath, token)
+			return
+		}
+		if r.URL.Path == v6HandshakePath {
+			xl.RequestCount.Add(1)
+			st.stats.requests.Add(1)
+			st.handleV6HandshakeHTTP(w, r, v6HandshakePath, token)
+			return
+		}
 		if r.URL.Path == sessionConfigPath {
 			xl.RequestCount.Add(1)
 			st.stats.requests.Add(1)
@@ -1242,8 +1277,19 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 		rNetwork = NetTCP
 	}
 
-	if rNetwork == NetTCP || rNetwork == NetBoth {
-		ln, err := net.Listen("tcp", rListenAddr)
+	// Windows and some managed environments reserve portions of the TCP
+	// ephemeral range for UDP. For a dynamic HTTP/3 listener, selecting TCP
+	// first and then trying to claim the same UDP port can therefore fail
+	// repeatedly even though usable UDP ports are available. Select UDP's
+	// ephemeral port first, then claim the matching TCP port.
+	const maxEphemeralPortRetries = 256
+	ephemeralPair := false
+	if rNetwork == NetBoth {
+		_, port, splitErr := net.SplitHostPort(rListenAddr)
+		ephemeralPair = splitErr == nil && port == "0"
+	}
+	listenTCP := func(addr string) (net.Listener, error) {
+		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			return nil, err
 		}
@@ -1254,25 +1300,58 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 		if apply := st.newBrutalServerApplier(); apply != nil {
 			ln = newBrutalListener(ln, apply)
 		}
+		return ln, nil
+	}
+	if rNetwork == NetTCP || (rNetwork == NetBoth && !ephemeralPair) {
+		ln, err := listenTCP(rListenAddr)
+		if err != nil {
+			return nil, err
+		}
 		xl.ln = ln
 		xl.srvTCP = true
 	}
 	if rNetwork == NetUDP || rNetwork == NetBoth {
-		udpListenAddr := rListenAddr
-		// Independent TCP and UDP :0 binds choose unrelated ports. H3 has to
-		// use the same externally advertised port as HTTPS.
-		if xl.ln != nil {
-			udpListenAddr = xl.ln.Addr().String()
-		}
-		ln, err := net.ListenPacket("udp", udpListenAddr)
-		if err != nil {
-			if xl.ln != nil {
-				_ = xl.ln.Close()
+		var (
+			udpLn net.PacketConn
+			err   error
+		)
+		if ephemeralPair {
+			// Bind UDP first so the OS chooses a port from its usable UDP
+			// ephemeral range. Then bind TCP to exactly that port. If TCP
+			// cannot claim it, release UDP and retry with another UDP port.
+			for attempt := 0; attempt < maxEphemeralPortRetries; attempt++ {
+				udpLn, err = net.ListenPacket("udp", rListenAddr)
+				if err != nil {
+					break
+				}
+				ln, tcpErr := listenTCP(udpLn.LocalAddr().String())
+				if tcpErr == nil {
+					xl.ln, xl.uln = ln, udpLn
+					xl.srvTCP, xl.srvUDP = true, true
+					break
+				}
+				_ = udpLn.Close()
+				udpLn = nil
+				err = tcpErr
 			}
-			return nil, err
+			if xl.ln == nil || xl.uln == nil {
+				return nil, fmt.Errorf("bind matching TCP/UDP ephemeral port after %d attempts: %w", maxEphemeralPortRetries, err)
+			}
+		} else {
+			udpListenAddr := rListenAddr
+			if xl.ln != nil {
+				udpListenAddr = xl.ln.Addr().String()
+			}
+			udpLn, err = net.ListenPacket("udp", udpListenAddr)
+			if err != nil {
+				if xl.ln != nil {
+					_ = xl.ln.Close()
+				}
+				return nil, err
+			}
+			xl.uln = udpLn
+			xl.srvUDP = true
 		}
-		xl.uln = ln
-		xl.srvUDP = true
 	}
 
 	// The session registry lives in the state; the reaper itself is started
@@ -1451,9 +1530,15 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 // least Listen and a PSK — NewServer rejects an empty PSK rather than
 // running an unauthenticated open mode, and there is no way to opt into one.
 type ServerConfig struct {
-	// WindowSizeMB sets the per-session reliable send window in MiB.
-	// 0 preserves the 8 MiB default; valid explicit sizes are 1-64.
+	// MaxWindowSizeMB is the server-side per-session reliable send-window
+	// ceiling in MiB. 0 selects the 8 MiB default; valid explicit sizes are 1-64.
+	MaxWindowSizeMB int
+	// WindowSizeMB is deprecated; it remains an alias for MaxWindowSizeMB.
+	// Do not set both fields.
 	WindowSizeMB int
+	// MaxChunkSizeKB is the server-side maximum payload in one Poll request.
+	// 0 uses the process default (normally 256 KB); valid explicit sizes are 16-900.
+	MaxChunkSizeKB int
 	// BufferBudgetMB caps reserved active tunnel buffer capacity per server.
 	// 0 preserves admission by MaxSessions alone. Excludes HTTP/TLS/QUIC,
 	// goroutine stacks and buffers retained by callers after session close.
@@ -1472,8 +1557,10 @@ type ServerConfig struct {
 	// <token>" or "X-Auth-Token"; that path is still accepted so a fleet can
 	// be upgraded in place (servers first, clients after), and it is closed to
 	// any client that advertises protocol version 2. Comma-separated values
-	// accept multiple keys. Required: NewServer rejects an empty value —
-	// there is no open/unauthenticated mode to fall back to.
+	// accept multiple keys. The v6 route-capsule path additionally requires
+	// one to eight unique canonical 32-byte keys with no whitespace; legacy
+	// authentication retains its historical token parsing during migration.
+	// Required: NewServer rejects an empty value — there is no open mode.
 	PSK string
 	// CertFile/KeyFile enable TLS when both are set. Leave both empty for a
 	// cleartext origin (typically behind a TLS-terminating CDN).
@@ -1532,13 +1619,16 @@ type ServerConfig struct {
 	// generation. 0 (default) accepts every client, including legacy ones that
 	// send no header.
 	MinProtoVersion int
-	// MaxUploadsPerSession caps the concurrent poll requests one session may
-	// keep in flight (each is an admitted request handler with a bounded
-	// body). 0 selects the default (8); explicit values are clamped to 2-32.
-	// Raise it together with the client's max_poll_workers, which produces
-	// them — workers × chunk_size_kb is the per-session uplink's
-	// bandwidth-delay product in poll mode.
+	// MaxUploadsPerSession is the legacy Poll handler concurrency limit.
+	// It does not control v6 Poll scheduling. 0 selects the legacy default (8).
 	MaxUploadsPerSession int
+	// MaxPollRequestsPerSession is the v6 server-side per-session ceiling.
+	// 0 allows the protocol maximum (32); the client's requested value is
+	// negotiated against this ceiling during the authenticated Noise handshake.
+	MaxPollRequestsPerSession int
+	// MaxConcurrentPollRequests is a deprecated compatibility alias for
+	// MaxPollRequestsPerSession. Do not set both fields.
+	MaxConcurrentPollRequests int
 	// Padding sets the frame padding rule for traffic this process emits, in
 	// the syntax documented on SetPadding ("400-600", "23:120-200,400:400-600",
 	// "off"). Empty leaves the process policy alone, and restating the rule in
@@ -1627,8 +1717,18 @@ type Server struct {
 // socket; call [Server.ListenAndServe] to start serving. Self-signed
 // certificate generation (ServerConfig.SelfSign) happens here.
 func NewServer(cfg ServerConfig) (*Server, error) {
-	if err := ValidateBufferLimits(cfg.WindowSizeMB, cfg.BufferBudgetMB); err != nil {
+	windowSizeMB := cfg.MaxWindowSizeMB
+	if cfg.WindowSizeMB != 0 {
+		if windowSizeMB > 0 {
+			return nil, fmt.Errorf("tunnel: set only MaxWindowSizeMB; WindowSizeMB is a deprecated alias")
+		}
+		windowSizeMB = cfg.WindowSizeMB
+	}
+	if err := ValidateBufferLimits(windowSizeMB, cfg.BufferBudgetMB); err != nil {
 		return nil, err
+	}
+	if err := ValidateChunkSizeKB(cfg.MaxChunkSizeKB); err != nil {
+		return nil, fmt.Errorf("tunnel: MaxChunkSizeKB: %w", err)
 	}
 	if cfg.LongPollTimeout < 0 || cfg.LongPollTimeout > 60*time.Second {
 		return nil, fmt.Errorf("tunnel: LongPollTimeout must be between 0 and 60 seconds")
@@ -1639,7 +1739,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.PSK == "" {
 		return nil, fmt.Errorf("tunnel: a PSK is required (open/unauthenticated mode is not allowed)")
 	}
-	window, _ := windowBytes(cfg.WindowSizeMB)
+	window, _ := windowBytes(windowSizeMB)
 	if cfg.Path == "" {
 		cfg.Path = "/stream"
 	}
@@ -1657,6 +1757,27 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, err
 	}
 	if err := ValidatePollWorkers(cfg.MaxUploadsPerSession); err != nil {
+		return nil, err
+	}
+	legacyPollLimit := pollWorkerLimit(cfg.MaxUploadsPerSession)
+	if cfg.MaxConcurrentPollRequests != 0 {
+		if err := ValidateConcurrentPollRequests(cfg.MaxConcurrentPollRequests); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.MaxPollRequestsPerSession > 0 && cfg.MaxConcurrentPollRequests > 0 {
+		return nil, fmt.Errorf("tunnel: set only MaxPollRequestsPerSession; MaxConcurrentPollRequests is a deprecated alias")
+	}
+	v6PollLimit := cfg.MaxPollRequestsPerSession
+	if v6PollLimit == 0 {
+		v6PollLimit = cfg.MaxConcurrentPollRequests
+	}
+	if v6PollLimit == 0 {
+		// Do not inherit the legacy 8-worker setting: the v6 server field is
+		// an admission ceiling, while the client chooses its own target.
+		v6PollLimit = maxPollWorkersLimit
+	}
+	if err := ValidateConcurrentPollRequests(v6PollLimit); err != nil {
 		return nil, err
 	}
 
@@ -1682,6 +1803,10 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 
 	state := newServerState(cfg.MaxSessions)
 	state.windowSize = window
+	state.maxChunkSizeBytes = currentMaxSendBufSize()
+	if cfg.MaxChunkSizeKB > 0 {
+		state.maxChunkSizeBytes = chunkSizeBytes(cfg.MaxChunkSizeKB)
+	}
 	if cfg.LongPollTimeout > 0 {
 		state.longPollTimeout = cfg.LongPollTimeout
 	} else {
@@ -1696,7 +1821,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	state.trustProxy.Store(cfg.TrustProxyHeaders)
 	state.maxPerIP = cfg.MaxSessionsPerIP
 	state.minProto = cfg.MinProtoVersion
-	state.maxUploadsPerSession = pollWorkerLimit(cfg.MaxUploadsPerSession)
+	state.maxUploadsPerSession = legacyPollLimit
+	state.maxV6PollRequestsPerSession = pollConcurrencyLimit(v6PollLimit)
 	state.healthPath = cfg.HealthPath
 	state.corsOrigin = cfg.CORSOrigin
 	state.brutalCfg = cfg.Brutal

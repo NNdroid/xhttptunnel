@@ -949,6 +949,9 @@ func serverEndpoint(u *url.URL, path string) (isTLS bool, hostPort, reqURL strin
 }
 
 func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetAddr, network string) (net.Conn, error) {
+	if cfg != nil && cfg.ProtocolVersion == 6 {
+		return DialV6XHTTP(ctx, serverURL, cfg, targetAddr, network)
+	}
 	// Strict mode at the low-level entry point too, matching NewClient: a
 	// password-less dial would send unsigned requests that the strict server
 	// refuses one by one, silently producing a tunnel that can never
@@ -1016,6 +1019,7 @@ func DialXHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targetA
 		dialCopy.sessionConfig = &negotiated
 		dialCopy.WindowSizeMB = int(negotiated.WindowSizeBytes >> 20)
 		dialCopy.ChunkSizeKB = negotiated.ChunkSizeBytes / 1000
+		dialCopy.MaxConcurrentPollRequests = negotiated.MaxPollWorkers
 		dialCopy.MaxPollWorkers = negotiated.MaxPollWorkers
 		dialCfg = &dialCopy
 		window = int(negotiated.WindowSizeBytes)
@@ -2250,8 +2254,13 @@ type DialConfig struct {
 	SNI string
 	// Host overrides the HTTP Host header (ClientConfig.Host in the SDK path).
 	Host string
-	// Password is the pre-shared token (ClientConfig.PSK in the SDK path).
+	// Password is the pre-shared key (ClientConfig.PSK in the SDK path).
+	// ProtocolVersion 0 uses the legacy token format; version 6 requires a
+	// canonical encoding of exactly 32 random PSK bytes and never sends the key.
 	Password string
+	// ProtocolVersion selects the wire protocol. Zero keeps the legacy path;
+	// 6 selects the strict Noise/AEAD Poll or Stream path with no legacy fallback.
+	ProtocolVersion int
 	// ALPN selects the transport protocol: "h3", "h2", "h1" or "auto"
 	// (ClientConfig.ALPN in the SDK path).
 	ALPN string
@@ -2269,22 +2278,22 @@ type DialConfig struct {
 	// ChunkSizeKB caps each upstream HTTP request body for this session.
 	// Zero uses the package default configured by SetChunkSizeKB.
 	ChunkSizeKB int
-	// MaxPollWorkers caps the concurrent poll requests one session keeps in
-	// flight in long-poll (non-streaming) mode. 0 selects the default (8);
-	// explicit values are clamped to 2-32. Each worker is one in-flight POST
-	// against the CDN, so the ceiling times the chunk size is the per-session
-	// uplink's bandwidth-delay product; raise it together with the server's
-	// max_poll_workers, which admits them.
+	// MaxConcurrentPollRequests caps concurrent v6 Poll HTTP requests per
+	// session. 0 selects the default (8); explicit values are 1-32, and 1
+	// disables concurrency. The server must admit the negotiated value.
+	MaxConcurrentPollRequests int
+	// MaxPollWorkers is the legacy Poll concurrency setting and deprecated v6
+	// fallback. MaxConcurrentPollRequests overrides it for v6 when nonzero.
 	MaxPollWorkers int
 	// MaxIdleConnsPerHost overrides the shared HTTP/1.1 transport's idle
 	// keep-alive socket pool per endpoint. 0 selects the default (512).
 	// Sessions share one transport per endpoint, so a value below the
 	// concurrent-request peak causes connection churn and TLS handshakes.
 	MaxIdleConnsPerHost int
-	// StreamMode selects the downlink transport: "" or "auto" runs the
-	// three-layer negotiation (capability header + TTFB path probe + stall
-	// watchdog, cached per endpoint), "poll" forces the legacy long-poll mode,
-	// "stream" forces the streaming downlink. See README.
+	// StreamMode selects the transport: "" or "auto" uses the normal
+	// negotiation/default, "poll" forces long polling, and "stream" forces
+	// continuous streaming. In protocol v6, Stream is an authenticated,
+	// one-shot GET/POST pair with no reconnect/resume. See README.
 
 	// log is the per-client logger, wired from ClientConfig.Logger (or the
 	// package default). Unexported: embedders configure it via ClientConfig.
@@ -2347,14 +2356,16 @@ type ClientConfig struct {
 	// ServerURL is the xhttptunnel server endpoint, e.g.
 	// "https://cdn.example.com:8443/stream".
 	ServerURL string
-	// PSK is the pre-shared key. It is never sent: each request carries a
-	// fresh nonce plus its HMAC-SHA256 over a message that binds the nonce,
-	// the session id, the network, the target, the request metadata and a
-	// digest of the body, so a captured request leaks nothing, cannot be
-	// replayed, and cannot be rewritten in flight. Required: NewClient
-	// rejects an empty value rather than running an unauthenticated open
-	// mode.
+	// PSK is the pre-shared key. Required for every protocol version.
+	// ProtocolVersion 0 uses the legacy HMAC request authentication; version 6
+	// requires exactly 32 random bytes encoded as 64 hex or canonical unpadded
+	// Base64URL, and never sends the key or falls back to the legacy protocol.
 	PSK string
+	// ProtocolVersion selects the wire protocol. Zero keeps the legacy
+	// compatibility path; 6 selects Noise/AEAD v6 and requires a canonical
+	// encoding of exactly 32 random PSK bytes. StreamMode selects Poll or the
+	// authenticated one-shot GET/POST Stream transport.
+	ProtocolVersion int
 	// SNI overrides the TLS SNI. Empty derives it from ServerURL's host.
 	SNI string
 	// Host overrides the HTTP Host header. Empty derives it from ServerURL.
@@ -2362,11 +2373,11 @@ type ClientConfig struct {
 	// ALPN selects the transport protocol: "h3", "h2", "h1" or "auto"
 	// (default) which probes HTTP/3 and falls back gracefully.
 	ALPN string
-	// StreamMode selects the downlink transport: "" or "auto" (default) runs
-	// the three-layer negotiation (capability header + TTFB path probe +
-	// stall watchdog, cached per endpoint), "poll" forces the legacy
-	// long-poll mode, "stream" forces the streaming downlink. Invalid values
-	// are rejected by NewClient.
+	// StreamMode selects the transport: "" or "auto" (default) uses normal
+	// negotiation/default selection, "poll" forces long polling, and "stream"
+	// forces continuous streaming. Protocol v6 Stream uses an authenticated,
+	// one-shot GET/POST pair with no reconnect/resume. Invalid values are
+	// rejected by NewClient.
 	StreamMode string
 	// Fingerprint is the expected server certificate SHA-256 fingerprint for
 	// pinning (required for self-signed certificates). When empty, the client
@@ -2404,10 +2415,12 @@ type ClientConfig struct {
 	// ChunkSizeKB caps each upstream HTTP request body for this client.
 	// Zero uses the package default configured by SetChunkSizeKB.
 	ChunkSizeKB int
-	// MaxPollWorkers caps the concurrent poll requests one session keeps in
-	// flight in long-poll mode (0 = default 8, clamped 2-32). See
-	// DialConfig.MaxPollWorkers; the server's MaxUploadsPerSession must admit
-	// what this produces.
+	// MaxConcurrentPollRequests caps concurrent v6 Poll HTTP requests per
+	// session. 0 selects the default (8); explicit values are 1-32. Set to 1
+	// to disable concurrency. The server must admit the negotiated value.
+	MaxConcurrentPollRequests int
+	// MaxPollWorkers is the legacy Poll concurrency setting and deprecated v6
+	// fallback. MaxConcurrentPollRequests overrides it for v6 when nonzero.
 	MaxPollWorkers int
 	// MaxIdleConnsPerHost overrides the shared HTTP/1.1 transport's idle
 	// keep-alive socket pool per endpoint (0 = default 512). See
@@ -2493,6 +2506,14 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if cfg.PSK == "" {
 		return nil, fmt.Errorf("tunnel: a PSK is required (open/unauthenticated mode is not allowed)")
 	}
+	if cfg.ProtocolVersion != 0 && cfg.ProtocolVersion != 6 {
+		return nil, fmt.Errorf("tunnel: unsupported ProtocolVersion %d (want 0 or 6)", cfg.ProtocolVersion)
+	}
+	if cfg.ProtocolVersion == 6 {
+		if _, err := decodePSK(cfg.PSK); err != nil {
+			return nil, err
+		}
+	}
 	switch strings.ToLower(strings.TrimSpace(cfg.StreamMode)) {
 	case "", "auto", "poll", "stream":
 	default:
@@ -2504,6 +2525,9 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		return nil, err
 	}
 	if err := ValidatePollWorkers(cfg.MaxPollWorkers); err != nil {
+		return nil, err
+	}
+	if err := ValidateConcurrentPollRequests(cfg.MaxConcurrentPollRequests); err != nil {
 		return nil, err
 	}
 	if err := installDeclaredPadding("client", cfg.Padding); err != nil {
@@ -2555,25 +2579,27 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		log:         cfg.Logger,
 	}
 	c.dialCfg = &DialConfig{
-		WindowSizeMB:           cfg.WindowSizeMB,
-		Password:               cfg.PSK,
-		Path:                   serverURL.Path,
-		SNI:                    sni,
-		Host:                   host,
-		ALPN:                   alpn,
-		CertificateFingerprint: cfg.Fingerprint,
-		DialContext:            cfg.DialContext,
-		QUICDial:               cfg.QUICDial,
-		TransportKey:           transportKey,
-		ChunkSizeKB:            cfg.ChunkSizeKB,
-		MaxPollWorkers:         cfg.MaxPollWorkers,
-		MaxIdleConnsPerHost:    cfg.MaxIdleConnsPerHost,
-		StreamMode:             cfg.StreamMode,
-		Brutal:                 cfg.Brutal,
-		bwRateFn:               func() uint64 { return c.bwNegotiated.Load() },
-		brutalWarns:            newWarnGate(),
-		events:                 c.events,
-		log:                    cfg.Logger,
+		WindowSizeMB:              cfg.WindowSizeMB,
+		Password:                  cfg.PSK,
+		ProtocolVersion:           cfg.ProtocolVersion,
+		Path:                      serverURL.Path,
+		SNI:                       sni,
+		Host:                      host,
+		ALPN:                      alpn,
+		CertificateFingerprint:    cfg.Fingerprint,
+		DialContext:               cfg.DialContext,
+		QUICDial:                  cfg.QUICDial,
+		TransportKey:              transportKey,
+		ChunkSizeKB:               cfg.ChunkSizeKB,
+		MaxConcurrentPollRequests: cfg.MaxConcurrentPollRequests,
+		MaxPollWorkers:            cfg.MaxPollWorkers,
+		MaxIdleConnsPerHost:       cfg.MaxIdleConnsPerHost,
+		StreamMode:                cfg.StreamMode,
+		Brutal:                    cfg.Brutal,
+		bwRateFn:                  func() uint64 { return c.bwNegotiated.Load() },
+		brutalWarns:               newWarnGate(),
+		events:                    c.events,
+		log:                       cfg.Logger,
 	}
 
 	if cfg.Brutal.Enabled && !brutalAvailable() {
@@ -2586,6 +2612,120 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	logger.Debug("🔧 client configuration initialised", zap.String("SNI", sni), zap.String("Host", host), zap.String("Target", cfg.Target), zap.String("ALPN", alpn), zap.String("CertificateFingerprint", cfg.Fingerprint))
 
 	return c, nil
+}
+
+// OpenV6Session establishes an authenticated v6 Noise/AEAD session without
+// entering the legacy Poll or Stream handlers. It exposes low-level record
+// operations; callers wanting a byte-stream net.Conn should use DialV6Context.
+func (c *Client) OpenV6Session(ctx context.Context, network, target string) (*V6Session, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("tunnel: v6 session requires a context")
+	}
+	if c.isClosed() {
+		return nil, fmt.Errorf("tunnel: client is closed")
+	}
+	if network != "tcp" && network != "udp" {
+		return nil, fmt.Errorf("tunnel: unsupported v6 network %q", network)
+	}
+	if err := validateV6Target(target); err != nil {
+		return nil, err
+	}
+	for {
+		n := c.dialCount.Add(1)
+		if n <= int64(c.maxConns) {
+			break
+		}
+		c.dialCount.Add(-1)
+		return nil, fmt.Errorf("tunnel: %w (limit %d)", ErrSessionLimit, c.maxConns)
+	}
+	var releaseTransport func()
+	release := func() {
+		if releaseTransport != nil {
+			releaseTransport()
+		}
+		c.dialCount.Add(-1)
+	}
+	failed := true
+	defer func() {
+		if failed {
+			release()
+		}
+	}()
+
+	cfg := c.dialCfg
+	isTLS, hostPort, _ := serverEndpoint(c.serverURL, cfg.Path)
+	nextProtos := buildNextProtos(cfg.ALPN)
+	protocol, err := detectProtocol(ctx, cfg, nextProtos, isTLS, hostPort)
+	if err != nil {
+		return nil, err
+	}
+	rt, ownTransport := selectTransport(protocol, cfg, nextProtos, isTLS, hostPort)
+	if rt == nil {
+		return nil, fmt.Errorf("tunnel: could not create HTTP transport for v6 session")
+	}
+	if ownTransport {
+		if rt3, ok := rt.(*http3.Transport); ok {
+			releaseTransport = func() { _ = rt3.Close() }
+		}
+	}
+	origin := c.serverURL.Scheme + "://" + c.serverURL.Host
+	offer, err := v6ClientSessionOffer(cfg)
+	if err != nil {
+		return nil, err
+	}
+	httpClient := &http.Client{Transport: rt, Timeout: clientRequestTimeout}
+	recordLayer, negotiated, sessionID, err := performV6NoiseHandshakeHTTPWithHost(
+		ctx, httpClient, origin, cfg.Path, cfg.Password, target, network, offer, cfg.Host,
+	)
+	if err != nil {
+		return nil, err
+	}
+	session := newV6ClientSession(recordLayer, negotiated, sessionID, target, network, httpClient, origin, cfg.Path, cfg.Host, release)
+	psk, err := decodePSK(cfg.Password)
+	if err != nil {
+		session.CloseLocal()
+		return nil, err
+	}
+	session.routeKey = deriveV6RouteKey(psk)
+	if c.isClosed() {
+		failed = false
+		_ = session.Close()
+		return nil, fmt.Errorf("tunnel: client closed while v6 session was opening")
+	}
+	failed = false
+	return session, nil
+}
+
+// DialV6Context opens a v6-only Noise/AEAD tunnel and returns a raw net.Conn.
+// It never falls back to the legacy HMAC Poll or Stream paths. The configured
+// PSK must be a canonical 32-byte random key encoding accepted by decodePSK.
+// The returned connection owns the v6 session and releases its MaxConns slot
+// when it is closed or the peer closes the authenticated session.
+func (c *Client) DialV6Context(ctx context.Context, network, addr string) (net.Conn, error) {
+	session, err := c.OpenV6Session(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	local := stringAddr("tunnel-local")
+	remote := stringAddr(c.serverURL.Host)
+	if session.Info().Mode == "stream" {
+		conn, err := newV6StreamXHTTPConn(ctx, session, local, remote, c.lg())
+		if err != nil {
+			// The Stream constructor normally closes the session itself. Keep
+			// this idempotent fallback for failures that happen before setup.
+			session.CloseLocal()
+			return nil, err
+		}
+		return conn, nil
+	}
+	return newV6PollXHTTPConn(ctx, session, local, remote, c.lg()), nil
+}
+
+// DialV6UDP opens a v6-only UDP tunnel. The returned conn carries the same
+// length-prefixed datagram contract as DialUDP; use WriteUDPFrame and
+// ReadUDPFrameInto rather than treating it as a datagram socket.
+func (c *Client) DialV6UDP(ctx context.Context, addr string) (net.Conn, error) {
+	return c.DialV6Context(ctx, "udp", addr)
 }
 
 // DialContext opens a tunnelled stream to addr on the server side. network
@@ -2665,7 +2805,7 @@ func (c *Client) dialTracked(ctx context.Context, network, addr string) (net.Con
 	// client is provably alive and a socket is about to be opened, which is
 	// exactly when the value matters. Non-blocking by contract — see
 	// maybeBwExchange — so this never adds latency to the dial.
-	if c.dialCfg.Brutal.bwCapable() {
+	if c.dialCfg.ProtocolVersion != 6 && c.dialCfg.Brutal.bwCapable() {
 		c.maybeBwExchange(ctx)
 	}
 	for {

@@ -24,18 +24,22 @@ type sessionConfigOffer struct {
 	LongPollTimeout time.Duration
 	Modes           []string
 	PadBody         bool
+	// EncryptRequestMetadata requires every v6 protocol control field to be
+	// carried inside an authenticated AEAD record, never as cleartext HTTP metadata.
+	EncryptRequestMetadata bool
 }
 
 // negotiatedSessionConfig is immutable for the lifetime of one session.
 // Both peers derive the same values from the two authenticated offers.
 type negotiatedSessionConfig struct {
-	ProtocolVersion int
-	ChunkSizeBytes  int
-	WindowSizeBytes int64
-	MaxPollWorkers  int
-	LongPollTimeout time.Duration
-	Mode            string
-	PadBody         bool
+	ProtocolVersion        int
+	ChunkSizeBytes         int
+	WindowSizeBytes        int64
+	MaxPollWorkers         int
+	LongPollTimeout        time.Duration
+	Mode                   string
+	PadBody                bool
+	EncryptRequestMetadata bool
 }
 
 func normalizeSessionOffer(o sessionConfigOffer) sessionConfigOffer {
@@ -55,6 +59,9 @@ func normalizeSessionOffer(o sessionConfigOffer) sessionConfigOffer {
 }
 
 func validateSessionOffer(o sessionConfigOffer) error {
+	if o.ProtocolVersion == 6 && !o.EncryptRequestMetadata {
+		return fmt.Errorf("v6 requires encrypted request metadata")
+	}
 	if o.ProtocolVersion != offeredProtoVersion {
 		return fmt.Errorf("unsupported session protocol version %d (want %d)", o.ProtocolVersion, offeredProtoVersion)
 	}
@@ -64,8 +71,8 @@ func validateSessionOffer(o sessionConfigOffer) error {
 	if o.WindowSizeBytes < 1<<20 || o.WindowSizeBytes > 64<<20 {
 		return fmt.Errorf("window size must be between 1 and 64 MiB")
 	}
-	if o.MaxPollWorkers < minPumpWorkers || o.MaxPollWorkers > maxPollWorkersLimit {
-		return fmt.Errorf("poll workers must be between %d and %d", minPumpWorkers, maxPollWorkersLimit)
+	if o.MaxPollWorkers < 1 || o.MaxPollWorkers > maxPollWorkersLimit {
+		return fmt.Errorf("concurrent Poll requests must be between 1 and %d", maxPollWorkersLimit)
 	}
 	if o.LongPollTimeout < time.Second || o.LongPollTimeout > 60*time.Second || o.LongPollTimeout%time.Millisecond != 0 {
 		return fmt.Errorf("long-poll timeout must be between 1s and 60s in whole milliseconds")
@@ -133,13 +140,14 @@ func negotiateSessionConfig(client, server sessionConfigOffer) (negotiatedSessio
 		return b
 	}
 	return negotiatedSessionConfig{
-		ProtocolVersion: client.ProtocolVersion,
-		ChunkSizeBytes:  minInt(client.ChunkSizeBytes, server.ChunkSizeBytes),
-		WindowSizeBytes: minInt64(client.WindowSizeBytes, server.WindowSizeBytes),
-		MaxPollWorkers:  minInt(client.MaxPollWorkers, server.MaxPollWorkers),
-		LongPollTimeout: server.LongPollTimeout,
-		Mode:            mode,
-		PadBody:         client.PadBody && server.PadBody,
+		ProtocolVersion:        client.ProtocolVersion,
+		ChunkSizeBytes:         minInt(client.ChunkSizeBytes, server.ChunkSizeBytes),
+		WindowSizeBytes:        minInt64(client.WindowSizeBytes, server.WindowSizeBytes),
+		MaxPollWorkers:         minInt(client.MaxPollWorkers, server.MaxPollWorkers),
+		LongPollTimeout:        server.LongPollTimeout,
+		Mode:                   mode,
+		PadBody:                client.PadBody && server.PadBody,
+		EncryptRequestMetadata: client.EncryptRequestMetadata && server.EncryptRequestMetadata,
 	}, nil
 }
 
@@ -163,7 +171,7 @@ func (st *serverState) serverSessionOffer() sessionConfigOffer {
 	if window == 0 {
 		window = defaultWindowBytes
 	}
-	workers := st.maxUploadsPerSession
+	workers := st.maxV6PollRequestsPerSession
 	if workers == 0 {
 		workers = maxPumpWorkers
 	}
@@ -181,14 +189,19 @@ func (st *serverState) serverSessionOffer() sessionConfigOffer {
 	if remainder := timeout % time.Millisecond; remainder != 0 {
 		timeout += time.Millisecond - remainder
 	}
+	chunk := st.maxChunkSizeBytes
+	if chunk <= 0 {
+		chunk = currentMaxSendBufSize()
+	}
 	return sessionConfigOffer{
-		ProtocolVersion: offeredProtoVersion,
-		ChunkSizeBytes:  currentMaxSendBufSize(),
-		WindowSizeBytes: int64(window),
-		MaxPollWorkers:  workers,
-		LongPollTimeout: timeout,
-		Modes:           []string{"stream", "poll"},
-		PadBody:         true,
+		ProtocolVersion:        offeredProtoVersion,
+		ChunkSizeBytes:         chunk,
+		WindowSizeBytes:        int64(window),
+		MaxPollWorkers:         workers,
+		LongPollTimeout:        timeout,
+		Modes:                  []string{"stream", "poll"},
+		PadBody:                true,
+		EncryptRequestMetadata: offeredProtoVersion == 6,
 	}
 }
 
@@ -277,13 +290,14 @@ func sessionPadCapability(cfg *DialConfig) string {
 
 func configAsOffer(c negotiatedSessionConfig) sessionConfigOffer {
 	return sessionConfigOffer{
-		ProtocolVersion: c.ProtocolVersion,
-		ChunkSizeBytes:  c.ChunkSizeBytes,
-		WindowSizeBytes: c.WindowSizeBytes,
-		MaxPollWorkers:  c.MaxPollWorkers,
-		LongPollTimeout: c.LongPollTimeout,
-		Modes:           []string{c.Mode},
-		PadBody:         c.PadBody,
+		ProtocolVersion:        c.ProtocolVersion,
+		ChunkSizeBytes:         c.ChunkSizeBytes,
+		WindowSizeBytes:        c.WindowSizeBytes,
+		MaxPollWorkers:         c.MaxPollWorkers,
+		LongPollTimeout:        c.LongPollTimeout,
+		Modes:                  []string{c.Mode},
+		PadBody:                c.PadBody,
+		EncryptRequestMetadata: c.EncryptRequestMetadata,
 	}
 }
 

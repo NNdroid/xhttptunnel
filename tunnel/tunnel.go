@@ -338,15 +338,23 @@ func (st *serverState) snapshot() TunnelStats {
 // the low-level ListenXHTTP keeps using defaultServerState (its historical
 // process-global behaviour), while Server gives every instance its own state.
 type serverState struct {
-	windowSize      int
-	longPollTimeout time.Duration
-	bufferBudget    *bufferBudget
-	sessionsMu      sync.RWMutex
-	sessions        map[string]*meekVirtualConn
+	windowSize        int
+	maxChunkSizeBytes int
+	longPollTimeout   time.Duration
+	bufferBudget      *bufferBudget
+	sessionsMu        sync.RWMutex
+	sessions          map[string]*meekVirtualConn
 	// pendingSessionConfigs holds authenticated negotiation results until the
 	// first data request creates the corresponding session. Guarded by
 	// sessionsMu and bounded/expired on insertion.
 	pendingSessionConfigs map[string]pendingSessionConfig
+	pendingV6Sessions     map[string]pendingV6Session
+	activeV6Sessions      map[string]*activeV6Session
+	pollHTTPObserver      func(requestID, stage string, requestBytes, responseBytes int64, elapsed time.Duration, err error, proto, remoteAddr string)
+	v6HandshakeLimiter    *v6HandshakeLimiter
+	v6PollActive          chan struct{}
+	routeKeyringMu        sync.Mutex
+	routeKeyring          atomic.Pointer[v6RouteKeyring]
 	maxSessions           int
 	// maxPerIP bounds sessions from one client address (0 = unlimited). The
 	// global cap alone lets a single PSK holder — or one compromised machine —
@@ -357,11 +365,10 @@ type serverState struct {
 	// minProto rejects requests whose advertised X-Ver is below this
 	// (0 = accept everything, including legacy clients that send no header).
 	minProto int
-	// maxUploadsPerSession caps the concurrent poll request handlers one
-	// session may run (the admission check in buildSessionHandler). Resolved
-	// through pollWorkerLimit at construction, so the package default state —
-	// which never sees a ServerConfig — carries the default ceiling too.
-	maxUploadsPerSession int
+	// maxUploadsPerSession caps legacy Poll request handlers per session.
+	// maxV6PollRequestsPerSession separately caps authenticated v6 Polls.
+	maxUploadsPerSession        int
+	maxV6PollRequestsPerSession int
 	// nonces absorbs replayed signed requests. It is shared by every handler
 	// of this server, which is what makes the replay window a property of the
 	// server rather than of one request goroutine.
@@ -461,16 +468,21 @@ func newServerState(maxSessions int) *serverState {
 		maxSessions = defaultMaxSessions
 	}
 	return &serverState{
-		sessions:              make(map[string]*meekVirtualConn),
-		pendingSessionConfigs: make(map[string]pendingSessionConfig),
-		perIP:                 make(map[string]int),
-		maxSessions:           maxSessions,
-		maxUploadsPerSession:  maxPumpWorkers,
-		nonces:                newNonceWindow(),
-		brutalRates:           make(map[uint64]uint64),
-		brutalConns:           make(map[uint64]net.Conn),
-		brutalConnIDs:         make(map[net.Conn]uint64),
-		stopCleaner:           make(chan struct{}),
+		sessions:                    make(map[string]*meekVirtualConn),
+		pendingSessionConfigs:       make(map[string]pendingSessionConfig),
+		pendingV6Sessions:           make(map[string]pendingV6Session),
+		activeV6Sessions:            make(map[string]*activeV6Session),
+		v6HandshakeLimiter:          newV6HandshakeLimiter(),
+		v6PollActive:                make(chan struct{}, v6PollMaxConcurrent),
+		perIP:                       make(map[string]int),
+		maxSessions:                 maxSessions,
+		maxUploadsPerSession:        maxPumpWorkers,
+		maxV6PollRequestsPerSession: maxPollWorkersLimit,
+		nonces:                      newNonceWindow(),
+		brutalRates:                 make(map[uint64]uint64),
+		brutalConns:                 make(map[uint64]net.Conn),
+		brutalConnIDs:               make(map[net.Conn]uint64),
+		stopCleaner:                 make(chan struct{}),
 	}
 }
 
@@ -771,6 +783,11 @@ func (st *serverState) Kick(id string) bool {
 func (st *serverState) KickAll() int {
 	st.sessionsMu.Lock()
 	victims := make([]*meekVirtualConn, 0, len(st.sessions))
+	// Cancel v6 request contexts before detaching their registry entries so
+	// parked Poll handlers can unwind without holding up server shutdown.
+	for _, active := range st.activeV6Sessions {
+		active.beginClosing()
+	}
 	for id, v := range st.sessions {
 		victims = append(victims, v)
 		st.removeSessionLocked(id)
@@ -810,7 +827,8 @@ func (st *serverState) startSessionCleaner() {
 }
 
 func (st *serverState) sweepIdleSessions() {
-	now := time.Now().Unix()
+	wallNow := time.Now()
+	now := wallNow.Unix()
 
 	// Collect first, then act without holding sessionsMu. Closing a session
 	// takes its own locks (readCond/writeBuf) and wakes parked goroutines;
@@ -820,13 +838,65 @@ func (st *serverState) sweepIdleSessions() {
 	st.sessionsMu.Lock()
 	var victims []*meekVirtualConn
 	for id, v := range st.sessions {
+		// A v6 bridge is owned by its active v6 session and is reaped with
+		// that session below, under the v6 lifetime lock.
+		if _, isV6 := st.activeV6Sessions[id]; isV6 {
+			continue
+		}
 		if now-v.lastActive.Load() > int64(sessionIdleTimeout.Seconds()) {
 			st.lg().Debug("🧹 [Cleaner] found an idle session, reclaiming resources", zap.String("session", id))
 			st.removeSessionLocked(id)
 			victims = append(victims, v)
 		}
 	}
+
+	// Snapshot v6 candidates while holding the registry lock, but do not
+	// acquire an active-session lock here: Close takes active.mu before
+	// sessionsMu, so reversing that order would deadlock.
+	type v6ReapCandidate struct {
+		id     string
+		active *activeV6Session
+	}
+	var v6Candidates []v6ReapCandidate
+	for id, active := range st.activeV6Sessions {
+		if now-active.lastActive.Load() > int64(sessionIdleTimeout.Seconds()) {
+			v6Candidates = append(v6Candidates, v6ReapCandidate{id: id, active: active})
+		}
+	}
+	st.expirePendingV6SessionsLocked(wallNow)
 	st.sessionsMu.Unlock()
+
+	// Retire v6 sessions using the same active.mu -> sessionsMu lock order as
+	// authenticated Close. Remove the associated bridge from the legacy
+	// registry atomically with the v6 registry entry, then close it outside
+	// both locks so blocked readers and long-polls are released safely.
+	for _, candidate := range v6Candidates {
+		active := candidate.active
+		if !active.beginRetireIfIdle(now, int64(sessionIdleTimeout.Seconds())) {
+			continue
+		}
+		active.mu.Lock()
+		st.sessionsMu.Lock()
+		if st.activeV6Sessions[candidate.id] != active {
+			st.sessionsMu.Unlock()
+			active.mu.Unlock()
+			continue
+		}
+		delete(st.activeV6Sessions, candidate.id)
+		active.closed = true
+		vConn := active.vConn
+		active.vConn = nil
+		if vConn != nil {
+			st.removeSessionLocked(candidate.id)
+		}
+		st.sessionsMu.Unlock()
+		active.mu.Unlock()
+		st.events.emit(SessionClosed{SessionID: candidate.id, Reason: "reaped"})
+		st.stats.sessionsReaped.Add(1)
+		if vConn != nil {
+			_ = vConn.Close()
+		}
+	}
 
 	for _, v := range victims {
 		st.events.emit(SessionClosed{SessionID: v.sessionID, Reason: "reaped"})
@@ -860,6 +930,8 @@ func (st *serverState) sweepAllSessions() {
 		st.removeSessionLocked(id)
 		victims = append(victims, v)
 	}
+	clear(st.pendingV6Sessions)
+	clear(st.activeV6Sessions)
 	st.sessionsMu.Unlock()
 
 	for _, v := range victims {

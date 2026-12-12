@@ -146,6 +146,7 @@ var protocolHeaders = []string{
 	SessionCreatedHeader,
 	SessionConfigAnswerHeader,
 	SessionConfigAnswerMACHeader,
+	v6StreamOpenHeader,
 }
 
 // responseOnlyHeaders are the protocol headers the server sends and the client
@@ -373,5 +374,5 @@ func (n headerNamer) requestScrubNames() []string {
 		}
 		names = append(names, n.name(slot))
 	}
-	return append(names, "X-Auth-Token")
+	return append(names, "X-Auth-Token", v6StreamOpenHeader)
 }

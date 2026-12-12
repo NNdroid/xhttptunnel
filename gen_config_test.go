@@ -93,8 +93,8 @@ func TestGenConfigServerDefaults(t *testing.T) {
 	want := []string{
 		"_description", "_fields", "mode", "listen", "path", "target", "psk", "selfsign",
 		"selfsign_cn", "cert", "key", "fallback", "allowed_targets", "max_sessions",
-		"max_sessions_per_ip", "health_path", "min_proto_version", "chunk_size_kb",
-		"max_poll_workers", "padding", "window_size_mb", "buffer_budget_mb", "long_poll_timeout",
+		"max_sessions_per_ip", "health_path", "min_proto_version", "max_chunk_size_kb",
+		"max_poll_requests_per_session", "max_poll_workers", "padding", "max_window_size_mb", "buffer_budget_mb", "long_poll_timeout",
 		"trust_proxy_headers", "brutal", "dump", "log_level",
 	}
 	m := jsonKeys(t, data)
@@ -116,8 +116,11 @@ func TestGenConfigServerDefaults(t *testing.T) {
 	if len(cfg.AllowedTargets) != 2 || cfg.AllowedTargets[0] != "127.0.0.1:" || cfg.AllowedTargets[1] != "localhost:" {
 		t.Errorf("allowed_targets = %v, want the loopback policy", cfg.AllowedTargets)
 	}
-	if cfg.MaxSessions != 2000 || cfg.MaxSessionsPerIP != 50 || cfg.ChunkSizeKB != 256 {
-		t.Errorf("limits = sessions %d per-ip %d chunk %d", cfg.MaxSessions, cfg.MaxSessionsPerIP, cfg.ChunkSizeKB)
+	if cfg.MaxSessions != 2000 || cfg.MaxSessionsPerIP != 50 || cfg.MaxChunkSizeKB != 256 || cfg.MaxWindowSizeMB != 8 {
+		t.Errorf("limits = sessions %d per-ip %d chunk %d window %d", cfg.MaxSessions, cfg.MaxSessionsPerIP, cfg.MaxChunkSizeKB, cfg.MaxWindowSizeMB)
+	}
+	if cfg.MaxPollRequestsPerSession != 32 {
+		t.Errorf("server Poll ceiling = %d, want 32", cfg.MaxPollRequestsPerSession)
 	}
 	if cfg.MinProtoVersion != 0 || cfg.HealthPath != "" {
 		t.Errorf("health_path=%q min_proto_version=%d, both must default off", cfg.HealthPath, cfg.MinProtoVersion)
@@ -141,6 +144,36 @@ func TestGenConfigServerDefaults(t *testing.T) {
 	}
 }
 
+func TestGenConfigServerClientSizingContract(t *testing.T) {
+	serverSpec := mustSpec(t, "-mode", "server", "-max-chunk-size-kb", "700", "-max-window-size-mb", "24")
+	server := mustBuild(t, serverSpec)
+	if server.MaxChunkSizeKB != 700 || server.MaxWindowSizeMB != 24 || server.ChunkSizeKB != 0 || server.WindowSizeMB != 0 {
+		t.Fatalf("server ceilings not resolved independently: %+v", server)
+	}
+	serverJSON := jsonKeys(t, mustRender(t, server, true))
+	if _, ok := serverJSON["max_chunk_size_kb"]; !ok {
+		t.Fatal("server config missing max_chunk_size_kb")
+	}
+	if _, ok := serverJSON["chunk_size_kb"]; ok {
+		t.Fatal("server config must not emit client chunk_size_kb")
+	}
+	if _, ok := serverJSON["max_window_size_mb"]; !ok {
+		t.Fatal("server config missing max_window_size_mb")
+	}
+	if _, ok := serverJSON["window_size_mb"]; ok {
+		t.Fatal("server config must not emit client window_size_mb")
+	}
+
+	legacy := mustBuild(t, mustSpec(t, "-mode", "server", "-chunk-size-kb", "512", "-window-size-mb", "16"))
+	if legacy.MaxChunkSizeKB != 512 || legacy.MaxWindowSizeMB != 16 {
+		t.Fatalf("legacy server sizing flags were not migrated: %+v", legacy)
+	}
+	client := mustBuild(t, mustSpec(t, "-mode", "client", "-chunk-size-kb", "384", "-window-size-mb", "12"))
+	if client.ChunkSizeKB != 384 || client.WindowSizeMB != 12 || client.MaxChunkSizeKB != 0 || client.MaxWindowSizeMB != 0 {
+		t.Fatalf("client sizing requests were misclassified: %+v", client)
+	}
+}
+
 func TestGenConfigWindowAndBufferBudget(t *testing.T) {
 	s := mustSpec(t, "-mode", "server", "-window-size-mb", "16", "-buffer-budget-mb", "512")
 	cfg := mustBuild(t, s)
@@ -151,11 +184,11 @@ func TestGenConfigWindowAndBufferBudget(t *testing.T) {
 	if err := json.Unmarshal(mustRender(t, cfg, true), &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.WindowSizeMB != 16 || decoded.BufferBudgetMB != 512 {
-		t.Fatalf("buffer settings lost during rendering: %d / %d", decoded.WindowSizeMB, decoded.BufferBudgetMB)
+	if decoded.MaxWindowSizeMB != 16 || decoded.BufferBudgetMB != 512 {
+		t.Fatalf("buffer settings lost during rendering: %d / %d", decoded.MaxWindowSizeMB, decoded.BufferBudgetMB)
 	}
 	for _, values := range [][2]int{{-1, 0}, {65, 0}, {16, 1}, {16, 16}, {16, 65537}} {
-		cfg.WindowSizeMB, cfg.BufferBudgetMB = values[0], values[1]
+		cfg.MaxWindowSizeMB, cfg.BufferBudgetMB = values[0], values[1]
 		if err := checkConfig(cfg, s.PSKExplicit).err(); err == nil {
 			t.Fatalf("generator accepted invalid limits %v", values)
 		}
@@ -176,6 +209,9 @@ func TestGenConfigClientDefaults(t *testing.T) {
 	}
 	if cfg.ServerURL != "https://127.0.0.1:8443/stream" {
 		t.Errorf("server = %q", cfg.ServerURL)
+	}
+	if cfg.ProtocolVersion != 6 {
+		t.Errorf("default client protocol_version = %d, want v6", cfg.ProtocolVersion)
 	}
 	if cfg.ALPN != "auto" || cfg.StreamMode != "auto" || cfg.ChunkSizeKB != 256 {
 		t.Errorf("transport = alpn %q stream %q chunk %d", cfg.ALPN, cfg.StreamMode, cfg.ChunkSizeKB)
@@ -337,16 +373,33 @@ func TestPskModePlaceholderOnServer(t *testing.T) {
 func TestPskFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "secret")
-	secret := "file-secret-0123456789\n"
+	secret := " file-secret-0123456789 \n"
 	if err := os.WriteFile(path, []byte(secret), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := mustBuild(t, mustSpec(t, "-psk-file", path))
-	if cfg.PSK != strings.TrimSpace(secret) {
-		t.Errorf("psk = %q, want the trimmed file contents", cfg.PSK)
+	if cfg.PSK != " file-secret-0123456789 " {
+		t.Errorf("psk = %q, want whitespace-preserving file contents", cfg.PSK)
+	}
+
+	if err := os.WriteFile(path, []byte("key\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mustSpec(t, "-psk-file", path).build(); err == nil || !strings.Contains(err.Error(), "exactly one line") {
+		t.Fatalf("multi-line PSK file error = %v, want single-line rejection", err)
 	}
 	if _, err := mustSpec(t, "-psk-file", filepath.Join(dir, "missing")).build(); err == nil {
 		t.Error("a missing -psk-file did not fail")
+	}
+}
+
+func TestApplyEnvOverridesPreservesPSKWhitespace(t *testing.T) {
+	value := " " + strings.Repeat("a", 64) + " "
+	t.Setenv("XHTTPTUNNEL_PSK", value)
+	cfg := &FileConfig{}
+	applyEnvOverrides(cfg)
+	if cfg.PSK != value {
+		t.Fatalf("environment PSK = %q, want exact value %q", cfg.PSK, value)
 	}
 }
 
@@ -482,6 +535,48 @@ func TestClientSelfSignCNSpreadsToSNIAndHost(t *testing.T) {
 	}
 }
 
+func TestGenConfigClientCanExplicitlySelectLegacyProtocol(t *testing.T) {
+	// Generated clients default to v6, but an explicit 0 preserves the
+	// compatibility path for servers that have not yet been upgraded.
+	s := mustSpec(t, "-mode", "client", "-protocol-version", "0", "-psk", "legacy-passphrase")
+	cfg := mustBuild(t, s)
+	if cfg.ProtocolVersion != 0 {
+		t.Fatalf("explicit protocol_version = %d, want legacy 0", cfg.ProtocolVersion)
+	}
+	if err := checkConfig(cfg, s.PSKExplicit).err(); err != nil {
+		t.Fatalf("explicit legacy client config rejected: %v", err)
+	}
+	var decoded FileConfig
+	if err := json.Unmarshal(mustRender(t, cfg, true), &decoded); err != nil {
+		t.Fatalf("decode rendered legacy config: %v", err)
+	}
+	if decoded.ProtocolVersion != 0 {
+		t.Fatalf("rendered protocol_version = %d, want 0", decoded.ProtocolVersion)
+	}
+}
+
+func TestGenConfigV6ProtocolVersionRequiresCanonicalPSK(t *testing.T) {
+	validPSK := strings.Repeat("ab", 32)
+	s := mustSpec(t, "-mode", "client", "-protocol-version", "6", "-psk", validPSK)
+	cfg := mustBuild(t, s)
+	if cfg.ProtocolVersion != 6 {
+		t.Fatalf("protocol_version = %d, want 6", cfg.ProtocolVersion)
+	}
+	if err := checkConfig(cfg, s.PSKExplicit).err(); err != nil {
+		t.Fatalf("valid v6 client config rejected: %v", err)
+	}
+
+	bad := mustBuild(t, mustSpec(t, "-mode", "client", "-protocol-version", "6", "-psk", "legacy-passphrase"))
+	if err := checkConfig(bad, true).err(); err == nil || !strings.Contains(err.Error(), "canonical 32-byte PSK") {
+		t.Fatalf("non-canonical v6 PSK error = %v, want strict PSK validation", err)
+	}
+
+	server := mustBuild(t, mustSpec(t, "-mode", "server", "-protocol-version", "6"))
+	if err := checkConfig(server, false).err(); err == nil || !strings.Contains(err.Error(), "client-only") {
+		t.Fatalf("server protocol_version error = %v, want client-only rejection", err)
+	}
+}
+
 func TestRenderedConfigRoundTrips(t *testing.T) {
 	for _, mode := range []string{"server", "client"} {
 		cfg := mustBuild(t, mustSpec(t, "-mode", mode))
@@ -492,7 +587,7 @@ func TestRenderedConfigRoundTrips(t *testing.T) {
 		if err := json.Unmarshal(data, &got); err != nil {
 			t.Fatalf("%s: the engine cannot parse the generated file: %v", mode, err)
 		}
-		if got.Mode != cfg.Mode || got.Listen != cfg.Listen || got.Target != cfg.Target || got.PSK != cfg.PSK {
+		if got.Mode != cfg.Mode || got.Listen != cfg.Listen || got.Target != cfg.Target || got.PSK != cfg.PSK || got.ProtocolVersion != cfg.ProtocolVersion {
 			t.Errorf("%s: the round trip lost values: %+v", mode, got)
 		}
 	}

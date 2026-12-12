@@ -1269,8 +1269,11 @@ func TestBwExchangeEndToEnd(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && client.bwNegotiated.Load() == 0 {
+	for time.Now().Before(deadline) && (client.bwNegotiated.Load() == 0 || client.bwBusy.Load() != 0) {
 		time.Sleep(10 * time.Millisecond)
+	}
+	if client.bwBusy.Load() != 0 {
+		t.Fatal("bandwidth exchange did not finish applying the negotiated rate")
 	}
 	if got := client.bwNegotiated.Load(); got != 3_000_000 {
 		t.Fatalf("the client negotiated %d, want the server's advertised 3000000", got)
@@ -1298,7 +1301,10 @@ func TestBwExchangeEndToEnd(t *testing.T) {
 	buf := make([]byte, len(payload))
 	n := 0
 	for {
-		conn.SetReadDeadline(time.Now().Add(1 * time.Second))
+		// Use the overall test deadline for every read. A one-second per-read
+		// timeout made this test fail early on slower Windows CI runners, before
+		// the intended three-second end-to-end budget had elapsed.
+		conn.SetReadDeadline(deadline)
 		m, err := conn.Read(buf[n:])
 		n += m
 		if n == len(payload) {

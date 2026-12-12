@@ -57,28 +57,33 @@ type genSpec struct {
 	Key        string
 	Fallback   string
 
-	SNI         string
-	Host        string
-	ALPN        string
-	StreamMode  string
-	Fingerprint string
+	SNI             string
+	Host            string
+	ALPN            string
+	StreamMode      string
+	ProtocolVersion int
+	Fingerprint     string
 
 	LogLevel string
 	Dump     bool
 
-	MaxSessions      int
-	MaxSessionsPerIP int
-	HealthPath       string
-	MinProtoVersion  int
-	ChunkSizeKB      int
-	MaxPollWorkers   int
-	Padding          string
-	WindowSizeMB     int
-	BufferBudgetMB   int
-	LongPollTimeout  int
-	MaxConns         int
-	IdleTimeout      int
-	MaxIdleConns     int
+	MaxSessions               int
+	MaxSessionsPerIP          int
+	HealthPath                string
+	MinProtoVersion           int
+	ChunkSizeKB               int
+	MaxChunkSizeKB            int
+	MaxConcurrentPollRequests int
+	MaxPollRequestsPerSession int
+	MaxPollWorkers            int
+	Padding                   string
+	WindowSizeMB              int
+	MaxWindowSizeMB           int
+	BufferBudgetMB            int
+	LongPollTimeout           int
+	MaxConns                  int
+	IdleTimeout               int
+	MaxIdleConns              int
 	// "loopback", "all", or a comma-separated list of host:port / :port /
 	// host: / [host] / *, each optionally prefixed tcp:// or udp://.
 	AllowedTargets string
@@ -135,7 +140,11 @@ func (s *genSpec) resolvePSK(mode string) (string, error) {
 			return "", fmt.Errorf("read -psk-file %s: %w", s.PSKFile, err)
 		}
 		s.PSKExplicit = true
-		return strings.TrimSpace(string(b)), nil
+		value, err := stripPSKFileLineEnding(string(b))
+		if err != nil {
+			return "", fmt.Errorf("read -psk-file %s: %w", s.PSKFile, err)
+		}
+		return value, nil
 	}
 	if s.Changed["psk"] {
 		s.PSKExplicit = true
@@ -167,6 +176,24 @@ func (s *genSpec) resolvePSK(mode string) (string, error) {
 	default:
 		return "", fmt.Errorf("-psk-mode %q is not %q, %q or %q (there is no open mode; the tunnel is always authenticated)", s.PSKMode, pskModeAuto, pskModeRandom, pskModePlaceholder)
 	}
+}
+
+// stripPSKFileLineEnding accepts one conventional line terminator at the
+// end of a secret file, but preserves all other bytes. Spaces are significant
+// and must reach the strict v6 decoder unchanged.
+func stripPSKFileLineEnding(value string) (string, error) {
+	switch {
+	case strings.HasSuffix(value, "\r\n"):
+		value = strings.TrimSuffix(value, "\r\n")
+	case strings.HasSuffix(value, "\n"):
+		value = strings.TrimSuffix(value, "\n")
+	case strings.HasSuffix(value, "\r"):
+		value = strings.TrimSuffix(value, "\r")
+	}
+	if strings.ContainsAny(value, "\r\n") {
+		return "", errors.New("PSK file must contain exactly one line")
+	}
+	return value, nil
 }
 
 // brutal folds the flat -brutal-* flags into the nested config block. No
@@ -203,38 +230,43 @@ func (s *genSpec) build() (*FileConfig, error) {
 	}
 
 	cfg := &FileConfig{
-		Mode:                mode,
-		Listen:              s.Listen,
-		Path:                s.Path,
-		ServerURL:           s.Server,
-		Target:              s.Target,
-		SelfSign:            s.SelfSign,
-		SelfSignCN:          s.SelfSignCN,
-		Cert:                s.Cert,
-		Key:                 s.Key,
-		Fallback:            s.Fallback,
-		SNI:                 s.SNI,
-		Host:                s.Host,
-		ALPN:                s.ALPN,
-		StreamMode:          s.StreamMode,
-		Fingerprint:         s.Fingerprint,
-		LogLevel:            s.LogLevel,
-		Dump:                s.Dump,
-		MaxSessions:         s.MaxSessions,
-		MaxSessionsPerIP:    s.MaxSessionsPerIP,
-		HealthPath:          s.HealthPath,
-		MinProtoVersion:     s.MinProtoVersion,
-		ChunkSizeKB:         s.ChunkSizeKB,
-		MaxPollWorkers:      s.MaxPollWorkers,
-		Padding:             s.Padding,
-		WindowSizeMB:        s.WindowSizeMB,
-		BufferBudgetMB:      s.BufferBudgetMB,
-		LongPollTimeout:     s.LongPollTimeout,
-		MaxConns:            s.MaxConns,
-		IdleTimeout:         s.IdleTimeout,
-		MaxIdleConnsPerHost: s.MaxIdleConns,
-		TrustProxyHeaders:   s.TrustProxy,
-		Brutal:              s.brutal(),
+		Mode:                      mode,
+		Listen:                    s.Listen,
+		Path:                      s.Path,
+		ServerURL:                 s.Server,
+		Target:                    s.Target,
+		SelfSign:                  s.SelfSign,
+		SelfSignCN:                s.SelfSignCN,
+		Cert:                      s.Cert,
+		Key:                       s.Key,
+		Fallback:                  s.Fallback,
+		SNI:                       s.SNI,
+		Host:                      s.Host,
+		ALPN:                      s.ALPN,
+		StreamMode:                s.StreamMode,
+		ProtocolVersion:           s.ProtocolVersion,
+		Fingerprint:               s.Fingerprint,
+		LogLevel:                  s.LogLevel,
+		Dump:                      s.Dump,
+		MaxSessions:               s.MaxSessions,
+		MaxSessionsPerIP:          s.MaxSessionsPerIP,
+		HealthPath:                s.HealthPath,
+		MinProtoVersion:           s.MinProtoVersion,
+		ChunkSizeKB:               s.ChunkSizeKB,
+		MaxChunkSizeKB:            s.MaxChunkSizeKB,
+		MaxConcurrentPollRequests: s.MaxConcurrentPollRequests,
+		MaxPollRequestsPerSession: s.MaxPollRequestsPerSession,
+		MaxPollWorkers:            s.MaxPollWorkers,
+		Padding:                   s.Padding,
+		WindowSizeMB:              s.WindowSizeMB,
+		MaxWindowSizeMB:           s.MaxWindowSizeMB,
+		BufferBudgetMB:            s.BufferBudgetMB,
+		LongPollTimeout:           s.LongPollTimeout,
+		MaxConns:                  s.MaxConns,
+		IdleTimeout:               s.IdleTimeout,
+		MaxIdleConnsPerHost:       s.MaxIdleConns,
+		TrustProxyHeaders:         s.TrustProxy,
+		Brutal:                    s.brutal(),
 	}
 
 	psk, err := s.resolvePSK(mode)
@@ -245,6 +277,40 @@ func (s *genSpec) build() (*FileConfig, error) {
 
 	switch mode {
 	case "server":
+		// Migrate the old shared client/server flags to server-side ceilings.
+		if cfg.ChunkSizeKB != 0 {
+			if cfg.MaxChunkSizeKB != 0 {
+				return nil, fmt.Errorf("set only -max-chunk-size-kb; -chunk-size-kb is a deprecated server alias")
+			}
+			cfg.MaxChunkSizeKB = cfg.ChunkSizeKB
+			cfg.ChunkSizeKB = 0
+		}
+		if cfg.WindowSizeMB != 0 {
+			if cfg.MaxWindowSizeMB != 0 {
+				return nil, fmt.Errorf("set only -max-window-size-mb; -window-size-mb is a deprecated server alias")
+			}
+			cfg.MaxWindowSizeMB = cfg.WindowSizeMB
+			cfg.WindowSizeMB = 0
+		}
+		// The new server-side field is a ceiling, not a second client target.
+		// Migrate the old generator flag to it so existing automation keeps
+		// working while newly rendered configs use the unambiguous key.
+		if cfg.MaxConcurrentPollRequests > 0 {
+			if cfg.MaxPollRequestsPerSession > 0 {
+				return nil, fmt.Errorf("set only one of -max-poll-requests-per-session and the legacy -max-concurrent-poll-requests")
+			}
+			cfg.MaxPollRequestsPerSession = cfg.MaxConcurrentPollRequests
+			cfg.MaxConcurrentPollRequests = 0
+		}
+		if cfg.MaxPollRequestsPerSession == 0 {
+			cfg.MaxPollRequestsPerSession = 32
+		}
+		if cfg.MaxChunkSizeKB == 0 {
+			cfg.MaxChunkSizeKB = 256
+		}
+		if cfg.MaxWindowSizeMB == 0 {
+			cfg.MaxWindowSizeMB = 8
+		}
 		if cfg.Listen == "" {
 			cfg.Listen = ":8443"
 		}
@@ -271,6 +337,13 @@ func (s *genSpec) build() (*FileConfig, error) {
 		}
 		cfg.AllowedTargets = s.allowedTargets()
 	case "client":
+		// New generated client configs use the authenticated v6 transport by
+		// default. An explicit -protocol-version 0 remains available during
+		// the compatibility window; the inert placeholder is allowed only as
+		// a template warning until the operator provisions the real key.
+		if !s.Changed["protocol-version"] {
+			cfg.ProtocolVersion = 6
+		}
 		if cfg.Listen == "" {
 			cfg.Listen = "tcp://127.0.0.1:1080"
 		}
@@ -305,7 +378,7 @@ func (s *genSpec) build() (*FileConfig, error) {
 		}
 	}
 
-	if cfg.ChunkSizeKB == 0 {
+	if cfg.Mode == "client" && cfg.ChunkSizeKB == 0 {
 		cfg.ChunkSizeKB = 256
 	}
 	// Write the effective rule into the generated file instead of leaving the
@@ -416,6 +489,18 @@ func checkConfig(cfg *FileConfig, explicitPSK bool) *configCheck {
 		c.fail("health_path %q must differ from path %q: the exact-match health handler would shadow the tunnel endpoint (GET serves JSON stats, POST gets 405)", cfg.HealthPath, cfg.Path)
 	}
 
+	if cfg.ProtocolVersion != 0 && cfg.ProtocolVersion != 6 {
+		c.fail("protocol_version must be 0 (legacy) or 6 (Noise/AEAD), got %d", cfg.ProtocolVersion)
+	}
+	if cfg.Mode != "client" && cfg.ProtocolVersion != 0 {
+		c.fail("protocol_version is a client-only setting")
+	}
+	if cfg.ProtocolVersion == 6 && !(isPlaceholderPSK(cfg.PSK) && !explicitPSK) {
+		if err := tunnel.ValidatePSK(cfg.PSK); err != nil {
+			c.fail("protocol_version 6 requires a canonical 32-byte PSK: %v", err)
+		}
+	}
+
 	if isPlaceholderPSK(cfg.PSK) {
 		if explicitPSK {
 			c.fail("psk is the published example token %q, which the binary refuses to run with; pass a real secret, or let the generator create one", cfg.PSK)
@@ -446,16 +531,42 @@ func checkConfig(cfg *FileConfig, explicitPSK bool) *configCheck {
 	default:
 		c.fail("log_level %q must be \"debug\", \"info\", \"warn\" or \"error\"", cfg.LogLevel)
 	}
-	if cfg.ChunkSizeKB != 0 && (cfg.ChunkSizeKB < 16 || cfg.ChunkSizeKB > 900) {
-		c.fail("chunk_size_kb %d must be 0 or 16-900; the engine clamps to that range, so raising the ceiling means raising it on BOTH ends", cfg.ChunkSizeKB)
+	chunkKB := cfg.ChunkSizeKB
+	if cfg.Mode == "server" {
+		chunkKB = cfg.MaxChunkSizeKB
+	}
+	if chunkKB != 0 && (chunkKB < 16 || chunkKB > 900) {
+		c.fail("chunk_size_kb/max_chunk_size_kb value %d must be 16-900", chunkKB)
+	}
+	if cfg.Mode == "client" && (cfg.MaxChunkSizeKB != 0 || cfg.MaxWindowSizeMB != 0) {
+		c.fail("max_chunk_size_kb and max_window_size_mb are server-only")
+	}
+	if cfg.Mode == "server" && (cfg.MaxChunkSizeKB < 16 || cfg.MaxChunkSizeKB > 900) {
+		c.fail("max_chunk_size_kb %d must be 16-900", cfg.MaxChunkSizeKB)
 	}
 	if err := tunnel.ValidatePollWorkers(cfg.MaxPollWorkers); err != nil {
 		c.fail("%s", err)
 	}
+	if err := tunnel.ValidateConcurrentPollRequests(cfg.MaxConcurrentPollRequests); err != nil {
+		c.fail("%s", err)
+	}
+	if err := tunnel.ValidateConcurrentPollRequests(cfg.MaxPollRequestsPerSession); err != nil {
+		c.fail("max_poll_requests_per_session: %s", err)
+	}
+	if cfg.Mode == "client" && cfg.MaxPollRequestsPerSession != 0 {
+		c.fail("max_poll_requests_per_session is server-only")
+	}
+	if cfg.Mode == "server" && cfg.MaxConcurrentPollRequests != 0 {
+		c.fail("max_concurrent_poll_requests is client-only; use max_poll_requests_per_session on the server")
+	}
 	if err := tunnel.ValidatePadding(cfg.Padding); err != nil {
 		c.fail("%s", err)
 	}
-	if err := tunnel.ValidateBufferLimits(cfg.WindowSizeMB, cfg.BufferBudgetMB); err != nil {
+	windowMB := cfg.WindowSizeMB
+	if cfg.Mode == "server" {
+		windowMB = cfg.MaxWindowSizeMB
+	}
+	if err := tunnel.ValidateBufferLimits(windowMB, cfg.BufferBudgetMB); err != nil {
 		c.fail("%s", err)
 	}
 	if cfg.LongPollTimeout < 0 || cfg.LongPollTimeout > 60 {
@@ -704,13 +815,14 @@ func renderServerConfig(cfg *FileConfig, withDocs bool) ([]byte, error) {
 		jsonLine{key: "fallback", val: cfg.Fallback},
 		jsonLine{key: "allowed_targets", val: cfg.AllowedTargets},
 		jsonLine{key: "max_sessions", val: cfg.MaxSessions},
-		jsonLine{key: "window_size_mb", val: cfg.WindowSizeMB},
+		jsonLine{key: "max_window_size_mb", val: cfg.MaxWindowSizeMB},
 		jsonLine{key: "buffer_budget_mb", val: cfg.BufferBudgetMB},
 		jsonLine{key: "long_poll_timeout", val: cfg.LongPollTimeout},
 		jsonLine{key: "max_sessions_per_ip", val: cfg.MaxSessionsPerIP},
 		jsonLine{key: "health_path", val: cfg.HealthPath},
 		jsonLine{key: "min_proto_version", val: cfg.MinProtoVersion},
-		jsonLine{key: "chunk_size_kb", val: cfg.ChunkSizeKB},
+		jsonLine{key: "max_chunk_size_kb", val: cfg.MaxChunkSizeKB},
+		jsonLine{key: "max_poll_requests_per_session", val: cfg.MaxPollRequestsPerSession},
 		jsonLine{key: "max_poll_workers", val: cfg.MaxPollWorkers},
 		jsonLine{key: "padding", val: cfg.Padding},
 		jsonLine{key: "trust_proxy_headers", val: cfg.TrustProxyHeaders},
@@ -735,6 +847,7 @@ func renderClientConfig(cfg *FileConfig, withDocs bool) ([]byte, error) {
 		jsonLine{key: "server", val: cfg.ServerURL},
 		jsonLine{key: "target", val: cfg.Target},
 		jsonLine{key: "psk", val: cfg.PSK},
+		jsonLine{key: "protocol_version", val: cfg.ProtocolVersion},
 		jsonLine{key: "sni", val: cfg.SNI},
 		jsonLine{key: "host", val: cfg.Host},
 		jsonLine{key: "alpn", val: cfg.ALPN},
@@ -744,6 +857,7 @@ func renderClientConfig(cfg *FileConfig, withDocs bool) ([]byte, error) {
 		jsonLine{key: "cert", val: cfg.Cert},
 		jsonLine{key: "key", val: cfg.Key},
 		jsonLine{key: "chunk_size_kb", val: cfg.ChunkSizeKB},
+		jsonLine{key: "max_concurrent_poll_requests", val: cfg.MaxConcurrentPollRequests},
 		jsonLine{key: "max_poll_workers", val: cfg.MaxPollWorkers},
 		jsonLine{key: "padding", val: cfg.Padding},
 		jsonLine{key: "idle_timeout", val: cfg.IdleTimeout},
@@ -773,7 +887,7 @@ func serverFieldDocs() []stringDoc {
 		{"listen", "Server address. Plain address or tcp+udp:// enables H3 only with TLS; tcp:// disables H3 for a CDN HTTP origin."},
 		{"path", "Custom Split-HTTP endpoint path (e.g. /stream)"},
 		{"target", "Default backend service to forward tunnel traffic to (e.g. tcp://127.0.0.1:22 or udp://127.0.0.1:51820). Alias: default_target"},
-		{"psk", "Pre-shared key for authentication. Never sent over the wire: each request carries a fresh nonce plus its HMAC-SHA256 over the nonce, session id, network and target — and from protocol generation 3 also the request metadata (including the masked sequence counters and the pad length) and a digest of the body — so a captured request leaks nothing, cannot be replayed or retargeted, and cannot be rewritten in flight. Legacy clients that still send the bare token are accepted during the migration window (upgrade servers first, then clients). Aliases: token, auth_token. Empty is rejected at startup; there is no open mode."},
+		{"psk", "Required pre-shared key or keyring; there is no open mode. For v6, configure 1-8 unique 32-byte random keys using canonical 64-character hex or unpadded Base64URL, comma-separated with no whitespace. Keep retired keys in the keyring until every session established with them has drained; removing a key immediately invalidates its route capsules. Legacy protocol generations continue to use the configured token(s) during the compatibility window. Aliases: token, auth_token."},
 		{"selfsign", "Automatically generate simulated Amazon/Bing CDN self-signed TLS certificate if cert/key omitted (set false for plain HTTP behind CDN)"},
 		{"selfsign_cn", "Common Name for auto self-signed certificate (e.g. www.bing.com)"},
 		{"cert", "Optional path to custom TLS certificate file"},
@@ -786,9 +900,10 @@ func serverFieldDocs() []stringDoc {
 		{"max_sessions_per_ip", "Cap concurrent sessions from a single client address (0 = unlimited). Bounds one PSK holder's blast radius; counts the TCP peer address unless trust_proxy_headers is on."},
 		{"health_path", "When set (e.g. /healthz), expose an unauthenticated JSON stats endpoint on the tunnel listener. Empty = disabled. Keep off on a public listener."},
 		{"min_proto_version", "Reject (HTTP 426) clients advertising an X-Ver below this. 0 (default) accepts all clients, including legacy header-less ones. Set 2 to force the signed-nonce scheme: a client advertising v2 is admitted only by signature, which closes the bare-token fallback."},
-		{"window_size_mb", "Reliable send window per session in MiB (0 = 8; explicit 1-64). Also sets this endpoint's in-order and out-of-order receive budgets to max(4 MiB, window/2). Matching the peer is not required for correctness, but similar values avoid asymmetric BDP limits."},
-		{"chunk_size_kb", "Caps the upstream payload carried by one poll request (clamped 16-900, default 256). Must be raised on BOTH ends together."},
-		{"max_poll_workers", "Caps the concurrent poll requests one session keeps in flight in long-poll mode (0 = default 8, clamped 2-32). Each worker is one in-flight POST, so the ceiling times chunk_size_kb is the per-session uplink's bandwidth-delay product. The client spawns them and this server admits them, so raise on BOTH ends together. Streaming downlink sessions are not affected."},
+		{"max_window_size_mb", "Server-side per-session reliable send-window ceiling in MiB (0 = 8; explicit 1-64). The client requests its own window_size_mb; the authenticated handshake uses the lower value. Buffer admission is validated against this server ceiling."},
+		{"max_chunk_size_kb", "Server-side maximum payload carried by one Poll request (16-900 KB; default 256). The client requests chunk_size_kb and the authenticated handshake caps it at this value. Raise only the server cap when clients need larger chunks."},
+		{"max_poll_requests_per_session", "Server-side ceiling for concurrent v6 Poll HTTP requests per session (0 = default 32, 1-32). The client chooses its requested concurrency; the authenticated handshake caps it at this server limit. This is a per-session ceiling, in addition to global Poll admission and session/buffer limits."},
+		{"max_poll_workers", "Legacy Poll handler concurrency limit per session (2-32). It applies only to the legacy Poll transport; v6 uses max_poll_requests_per_session."},
 		{"padding", paddingFieldDoc},
 		{"trust_proxy_headers", "Honour CF-Connecting-IP / X-Forwarded-For / X-Real-IP for client-address logging. Those headers are spoofable; enable only behind a trusted proxy that strips them."},
 		{"brutal", "TCP Brutal (Linux kernel module only; inert on other platforms). Caps the send rate of this server's TCP tunnel sockets in bytes/s. The HTTP/3 socket is never affected. Nested object: enabled (default false; off means setsockopt is never called), rate (bytes/s; 0 is illegal unless bw_exchange supplies one), cwnd_gain (tenths, so 20 = 2.0x; 0 = default 20, max 100), group_id (0 = per-connection only), group_from_remote (derive the group from the peer's address instead of group_id; a static group_id on a server pools every client into one aggregate ceiling), bw_exchange (accept the _BrutalBwExchange protocol), bw_advertise (bytes/s this server can ingest; the peer applies it as its own send rate), bw_interval (seconds between exchange attempts, default 60). Exchange requests are authenticated but do not count against max_sessions. A socket failure never breaks a tunnel: the connection continues uncapped and the failure is logged once."},
@@ -803,7 +918,8 @@ func clientFieldDocs() []stringDoc {
 		{"listen", "Local TCP listening address for applications to connect to (e.g. tcp://127.0.0.1:1080)"},
 		{"server", "Remote xhttptunnel server streaming URL (e.g. https://example.com:8443/stream)"},
 		{"target", "Target backend service to connect through the tunnel (e.g. 127.0.0.1:22). Alias: forward"},
-		{"psk", "Pre-shared key matching the server. It is never sent: each request carries a fresh nonce plus its HMAC-SHA256 over the nonce, session id, network and target — and from protocol generation 3 also the request metadata (including the masked sequence counters and the pad length) and a digest of the body — so a captured request leaks nothing and cannot be replayed, retargeted or rewritten in flight. Aliases: token, auth_token. Empty is rejected at startup; there is no open mode."},
+		{"psk", "Pre-shared key matching the server. Protocol version 6 requires exactly 32 random bytes encoded as 64 hex characters or canonical unpadded Base64URL; the key is never sent over the wire."},
+		{"protocol_version", "Client wire protocol: 0 keeps the legacy path; 6 selects the fail-closed Noise/AEAD transport and requires a canonical 32-byte PSK."},
 		{"sni", "Optional TLS SNI disguise/domain (default: inherited from the server URL domain. Required if the server URL uses a CDN IP)"},
 		{"host", "Optional HTTP Host disguise/domain (default: inherited from the server URL domain. Required if the server URL uses a CDN IP)"},
 		{"alpn", "HTTP protocol selection: 'auto' (probe HTTP/3, fall back), 'h3', 'h2', or 'h1'"},
@@ -811,12 +927,13 @@ func clientFieldDocs() []stringDoc {
 		{"fingerprint", "SHA256 certificate pin of the server certificate (required for self-signed TLS; empty uses the system CA roots plus SNI hostname verification, which is appropriate for ordinary CDN HTTPS)"},
 		{"cert", "Optional path to the server's TLS certificate. Client mode does not read it; it is used only by the gen-uri command to derive the fingerprint pin above."},
 		{"key", "Optional path to the server's TLS private key. Not used by the client at all."},
-		{"window_size_mb", "Reliable send window per session in MiB (0 = 8; explicit 1-64). Also sets this endpoint's in-order and out-of-order receive budgets to max(4 MiB, window/2). Matching the peer is not required for correctness, but similar values avoid asymmetric BDP limits."},
-		{"chunk_size_kb", "Caps the upstream payload carried by one poll request (clamped 16-900, default 256). Must match the server value; raise on BOTH ends together."},
-		{"max_poll_workers", "Caps the concurrent poll requests one session keeps in flight in long-poll mode (0 = default 8, clamped 2-32). Each worker is one in-flight POST, so the ceiling times chunk_size_kb is the per-session uplink's bandwidth-delay product. This client spawns them and the server admits them, so raise on BOTH ends together. Streaming downlink sessions are not affected."},
+		{"window_size_mb", "Client-requested reliable send window per session in MiB (0 = 8; explicit 1-64). The authenticated handshake caps it at the server's max_window_size_mb; both peers use the lower value."},
+		{"chunk_size_kb", "Client-requested maximum payload carried by one Poll request (16-900 KB; default 256). The authenticated handshake caps it at the server's max_chunk_size_kb; no matching server-side setting is required."},
+		{"max_concurrent_poll_requests", "Client-requested maximum concurrent v6 Poll HTTP requests per session (0 = default 8, 1 = serial, 1-32). The client scheduler adapts actual concurrency up to this value using additive increase and multiplicative decrease; the server may impose a lower max_poll_requests_per_session ceiling."},
+		{"max_poll_workers", "Legacy Poll concurrency setting and deprecated v6 fallback. max_concurrent_poll_requests overrides it for v6 when nonzero."},
 		{"padding", paddingFieldDoc},
 		{"idle_timeout", "Drop a local connection after this many seconds without traffic (default 900). Idle SSH sessions need a keepalive below it."},
-		{"max_conns", "Maximum concurrent client connections allowed (0 = default 2000)"},
+		{"max_conns", "Maximum simultaneous local application connections (0 = default 512). In Stream mode each active local connection owns an independent authenticated Stream session; the server separately enforces its session limits."},
 		{"max_idle_conns_per_host", "Idle keep-alive sockets the shared HTTP/1.1 transport pools per endpoint (0 = default 512). Sessions share one transport, so a value below the concurrent-request peak causes connection churn and fresh TLS handshakes. Only read when alpn is h1."},
 		{"brutal", "TCP Brutal (Linux kernel module only; inert on other platforms). Caps the send rate of this client's TCP tunnel sockets in bytes/s. HTTP/3 tunnels run over QUIC/UDP and are never capped. Nested object: enabled (default false; off means setsockopt is never called), rate (bytes/s ceiling; 0 is illegal unless bw_exchange supplies one), cwnd_gain (tenths, so 20 = 2.0x; 0 = default 20, max 100), group_id (0 = per-connection only), bw_exchange (enable the _BrutalBwExchange protocol), bw_advertise (bytes/s this client can ingest; the server applies it as its own send rate), bw_interval (seconds between exchange attempts, default 60). The rate is a ceiling: the exchange can only lower it. A socket failure never breaks a tunnel: the connection continues uncapped and the failure is logged once."},
 		{"dump", "Dump raw packet hex data in logs for low-level debugging"},
@@ -890,6 +1007,7 @@ func bindGenConfigFlags(cmd *flag.FlagSet, s *genSpec) {
 	cmd.StringVar(&s.Host, "host", "", "HTTP Host disguise (client)")
 	cmd.StringVar(&s.ALPN, "alpn", "", "Protocol selection: auto, h3, h2 or h1 (client)")
 	cmd.StringVar(&s.StreamMode, "stream-mode", "", "Downlink transport: auto, poll or stream (client)")
+	cmd.IntVar(&s.ProtocolVersion, "protocol-version", 0, "Client wire protocol: 6 = Noise/AEAD (default for generated clients); 0 = legacy compatibility")
 	cmd.StringVar(&s.Fingerprint, "fingerprint", "", "SHA256 certificate pin (client)")
 	cmd.StringVar(&s.LogLevel, "log-level", "", "Log level: debug, info, warn, error")
 	cmd.BoolVar(&s.Dump, "dump", false, "Hex-dump tunnelled traffic (debugging only)")
@@ -897,11 +1015,15 @@ func bindGenConfigFlags(cmd *flag.FlagSet, s *genSpec) {
 	cmd.IntVar(&s.MaxSessionsPerIP, "max-sessions-per-ip", 0, "Server max sessions per client address (0 = 50)")
 	cmd.StringVar(&s.HealthPath, "health-path", "", "Unauthenticated stats path on the tunnel listener; empty disables it")
 	cmd.IntVar(&s.MinProtoVersion, "min-proto-version", 0, "Reject clients advertising an older X-Ver (0 = accept all)")
-	cmd.IntVar(&s.ChunkSizeKB, "chunk-size-kb", 0, "Upstream payload per poll request, 16-900 (0 = 256)")
-	cmd.IntVar(&s.MaxPollWorkers, "max-poll-workers", 0, "Concurrent poll requests per session, 2-32 (0 = 8); raise on BOTH ends together")
+	cmd.IntVar(&s.ChunkSizeKB, "chunk-size-kb", 0, "Client Poll payload request; legacy server alias for max-chunk-size-kb (16-900 KB)")
+	cmd.IntVar(&s.MaxChunkSizeKB, "max-chunk-size-kb", 0, "Server maximum Poll payload size, 16-900 KB (0 = 256)")
+	cmd.IntVar(&s.MaxConcurrentPollRequests, "max-concurrent-poll-requests", 0, "Client-requested maximum concurrent v6 Poll HTTP requests per session, 1-32 (0 = 8; 1 = serial)")
+	cmd.IntVar(&s.MaxPollRequestsPerSession, "max-poll-requests-per-session", 0, "Server ceiling for concurrent v6 Poll HTTP requests per session, 1-32 (0 = 32)")
+	cmd.IntVar(&s.MaxPollWorkers, "max-poll-workers", 0, "Legacy Poll concurrency and deprecated v6 fallback; the new flag overrides v6 when nonzero")
 	cmd.IntVar(&s.MaxIdleConns, "max-idle-conns-per-host", 0, "Client h1 idle keep-alive sockets per endpoint (0 = 512)")
 	cmd.StringVar(&s.Padding, "padding", "", `Frame padding rule: "off", "MIN-MAX" or "BELOW:MIN-MAX" bands (default 400-600)`)
-	cmd.IntVar(&s.WindowSizeMB, "window-size-mb", 0, "Reliable send window per session in MiB, 1-64 (0 = 8)")
+	cmd.IntVar(&s.WindowSizeMB, "window-size-mb", 0, "Client window request; legacy server alias for max-window-size-mb (1-64 MiB)")
+	cmd.IntVar(&s.MaxWindowSizeMB, "max-window-size-mb", 0, "Server per-session window ceiling, 1-64 MiB (0 = 8)")
 	cmd.IntVar(&s.BufferBudgetMB, "buffer-budget-mb", 0, "Server admission budget for tunnel buffers in MiB (0 = disabled)")
 	cmd.IntVar(&s.LongPollTimeout, "long-poll-timeout", 0, "Server empty-poll wait in seconds, 0-60 (0 = 5)")
 	cmd.IntVar(&s.MaxConns, "max-conns", 0, "Client max concurrent connections (0 = 512)")
