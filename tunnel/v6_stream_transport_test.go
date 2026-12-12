@@ -21,7 +21,7 @@ import (
 func waitForV6HandshakeBudget(ctx context.Context, t *testing.T, server *Server, source string, cost int) {
 	t.Helper()
 	for {
-		limiter := server.v6HandshakeLimiter
+		limiter := server.state.v6HandshakeLimiter
 		if limiter == nil {
 			return
 		}
