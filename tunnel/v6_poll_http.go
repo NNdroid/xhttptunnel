@@ -235,18 +235,9 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	// Data-bearing Polls return immediately; only empty uplink Polls park.
 	// A closed target must not leave its final Poll parked for the long-poll
 	// timeout; the response below will drain or retransmit pending downlink.
-	if !vConn.isClosed() && len(envelope.Payload) == 0 && !envelope.Retry {
-		// Only wait for data that has not already been dispatched. Len() also
-		// includes in-flight bytes awaiting peer ACK; waking on those bytes
-		// makes concurrent empty Polls spin and consume record sequence numbers.
-		vConn.downWindowMu.Lock()
-		dispatchCursor := vConn.downDispatchSeq
-		if dispatchCursor < envelope.Ack {
-			dispatchCursor = envelope.Ack
-		}
-		vConn.downWindowMu.Unlock()
+	if !vConn.isClosed() && len(envelope.Payload) == 0 {
 		active.pollStageCounts[3].Add(1)
-		vConn.writeBuf.waitDispatchable(requestCtx, active.config.LongPollTimeout, dispatchCursor)
+		vConn.writeBuf.waitLongPoll(requestCtx, active.config.LongPollTimeout)
 		active.pollStageCounts[3].Add(-1)
 		if requestCtx.Err() != nil {
 			if r.Context().Err() == nil {

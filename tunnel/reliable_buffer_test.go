@@ -347,7 +347,6 @@ func TestMeekVirtualConnCloseReadDrainsQueuedUplinkBeforeEOF(t *testing.T) {
 	_ = conn.Close()
 }
 
-
 // TestReliableBuffer_WaitDispatchableIgnoresDispatchedBytes verifies that
 // bytes already handed to a Poll do not wake another empty Poll. New bytes
 // beyond the dispatch cursor must still wake it promptly.
