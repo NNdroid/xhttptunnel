@@ -202,6 +202,7 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	var pollConnReused, pollConnFresh, pollConnWasIdle, pollRequestWriteErrors atomic.Int32
 	var pollHTTPEventsMu sync.Mutex
 	var pollHTTPEvents []string
+	var pollHTTPEventsDropped atomic.Int64
 	var serverDataRequestCount, serverDataRequestBytes atomic.Int64
 	var serverDataResponseCount, serverDataResponseBytes atomic.Int64
 	var schedulerState atomic.Value
@@ -220,13 +221,6 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		if err != nil {
 			event += " err=" + err.Error()
 		}
-		pollHTTPEventsMu.Lock()
-		if len(pollHTTPEvents) == 64 {
-			copy(pollHTTPEvents, pollHTTPEvents[1:])
-			pollHTTPEvents = pollHTTPEvents[:63]
-		}
-		pollHTTPEvents = append(pollHTTPEvents, event)
-		pollHTTPEventsMu.Unlock()
 		switch stage {
 		case "got_conn":
 			if reused {
@@ -242,6 +236,18 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 				pollRequestWriteErrors.Add(1)
 			}
 		}
+		// Diagnostic callbacks must never stall the Poll transport. Drop an
+		// event under contention; the atomic counters above remain complete.
+		if !pollHTTPEventsMu.TryLock() {
+			pollHTTPEventsDropped.Add(1)
+			return
+		}
+		if len(pollHTTPEvents) == 64 {
+			copy(pollHTTPEvents, pollHTTPEvents[1:])
+			pollHTTPEvents = pollHTTPEvents[:63]
+		}
+		pollHTTPEvents = append(pollHTTPEvents, event)
+		pollHTTPEventsMu.Unlock()
 	}
 	server.state.sessionsMu.RLock()
 	activePollSession := server.state.activeV6Sessions[session.Info().SessionID]
@@ -268,7 +274,10 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 		if err != nil {
 			event += " err=" + err.Error()
 		}
-		pollHTTPEventsMu.Lock()
+		if !pollHTTPEventsMu.TryLock() {
+			pollHTTPEventsDropped.Add(1)
+			return
+		}
 		if len(pollHTTPEvents) == 64 {
 			copy(pollHTTPEvents, pollHTTPEvents[1:])
 			pollHTTPEvents = pollHTTPEvents[:63]
@@ -278,10 +287,12 @@ func benchV6Poll(b *testing.B, alpn string, concurrency int, impairment time.Dur
 	}
 	server.state.pollHTTPObserver = activePollSession.pollHTTPObserver
 	pollHTTPEventsSnapshot := func() string {
-		pollHTTPEventsMu.Lock()
+		if !pollHTTPEventsMu.TryLock() {
+			return fmt.Sprintf("events_busy dropped=%d", pollHTTPEventsDropped.Load())
+		}
 		events := append([]string(nil), pollHTTPEvents...)
 		pollHTTPEventsMu.Unlock()
-		return fmt.Sprint(events)
+		return fmt.Sprintf("%v dropped=%d", events, pollHTTPEventsDropped.Load())
 	}
 	clientPollSchedulerSnapshot := func() string {
 		value := schedulerState.Load()
