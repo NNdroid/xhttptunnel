@@ -33,22 +33,25 @@ func (w *v6FailingPollResponseWriter) Header() http.Header {
 	return w.header
 }
 func (*v6FailingPollResponseWriter) WriteHeader(int) {}
-func (*v6FailingPollResponseWriter) Write([]byte) (int, error) {
-	return 0, errors.New("simulated response write failure")
+func (*v6FailingPollResponseWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return len(p) - 1, nil
 }
 
-func TestV6PollHTTPRewindsDownlinkWhenResponseWriteFails(t *testing.T) {
+func TestV6PollHTTPRewindsDownlinkWhenResponseWriteIsShort(t *testing.T) {
 	clientLayer, serverLayer := newV6RecordLayerPair(t)
 	sessionID := [16]byte{0xA1, 0xA2, 0xA3}
 	psk := [pskSize]byte{0xB1, 0xB2, 0xB3}
 	id := hex.EncodeToString(sessionID[:])
 	config := negotiatedSessionConfig{
 		ProtocolVersion: 6,
-		ChunkSizeBytes: 1024,
+		ChunkSizeBytes:  1024,
 		WindowSizeBytes: 1 << 20,
-		MaxPollWorkers: 1,
+		MaxPollWorkers:  1,
 		LongPollTimeout: 10 * time.Millisecond,
-		Mode: "poll",
+		Mode:            "poll",
 	}
 	vConn := newMeekVirtualConn(id, stringAddr("local"), stringAddr("peer"), nil)
 	if _, err := vConn.Write([]byte("downlink bytes that must be replayed")); err != nil {
@@ -56,12 +59,12 @@ func TestV6PollHTTPRewindsDownlinkWhenResponseWriteFails(t *testing.T) {
 	}
 	active := &activeV6Session{
 		recordLayer: serverLayer,
-		target: "example.test:443",
-		network: "tcp",
-		remoteIP: "198.51.100.77",
-		config: config,
+		target:    "example.test:443",
+		network:   "tcp",
+		remoteIP:  "198.51.100.77",
+		config:    config,
 		pollSlots: make(chan struct{}, 1),
-		vConn: vConn,
+		vConn:     vConn,
 	}
 	state := newServerState(8)
 	state.activeV6Sessions[id] = active

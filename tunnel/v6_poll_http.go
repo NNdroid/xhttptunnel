@@ -346,11 +346,17 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		observeHTTP(requestID, "response_write_start", r.ContentLength, int64(len(responseRecord)), 0, nil, r.Proto, r.RemoteAddr)
 	}
 	writeStarted := time.Now()
-	_, writeErr := w.Write(responseRecord)
+	written, writeErr := w.Write(responseRecord)
 	if observeHTTP != nil {
 		observeHTTP(requestID, "response_write_done", r.ContentLength, int64(len(responseRecord)), time.Since(writeStarted), writeErr, r.Proto, r.RemoteAddr)
 	}
-	if writeErr != nil {
+	if writeErr != nil || written != len(responseRecord) {
+		if writeErr == nil {
+			writeErr = io.ErrShortWrite
+		}
+		if observeHTTP != nil && written != len(responseRecord) {
+			observeHTTP(requestID, "response_write_short", r.ContentLength, int64(written), time.Since(writeStarted), writeErr, r.Proto, r.RemoteAddr)
+		}
 		return
 	}
 	// Poll responses are complete records and must become visible immediately.
