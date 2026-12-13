@@ -36,6 +36,18 @@ func v6PollEndpointPath(basePath string) string {
 
 // handleV6PollHTTP is the v6-only Poll data path. It authenticates the record
 // before allocating the target bridge or exposing bytes to a target.
+// rollbackV6PollDispatch makes a failed HTTP response replay every byte that
+// has been dispatched but is not cumulatively acknowledged by the peer. A
+// concurrent response may already have advanced the cursor; rewinding to the
+// latest peer ACK is safe because the client receive path deduplicates ranges.
+func rollbackV6PollDispatch(vConn *meekVirtualConn) {
+	vConn.downWindowMu.Lock()
+	if ack := vConn.downPeerAck.Load(); vConn.downDispatchSeq > ack {
+		vConn.downDispatchSeq = ack
+	}
+	vConn.downWindowMu.Unlock()
+}
+
 func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, endpointPath, token string, xl *XHTTPListener) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -275,12 +287,21 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		maxPayload = v6MaxPollPayload
 	}
 	downData, downSeq, downBuf := vConn.writeBuf.GetSlice(remoteAck, dispatch, maxPayload)
-	if len(downData) > 0 {
+	dispatchReserved := len(downData) > 0
+	if dispatchReserved {
 		vConn.downDispatchSeq = downSeq + uint64(len(downData))
 	} else if dispatch < downSeq {
 		vConn.downDispatchSeq = downSeq
 	}
 	vConn.downWindowMu.Unlock()
+	responseDelivered := false
+	if dispatchReserved {
+		defer func() {
+			if !responseDelivered {
+				rollbackV6PollDispatch(vConn)
+			}
+		}()
+	}
 	if downBuf != nil {
 		// Keep the pooled slice alive through envelope encoding and AEAD sealing.
 		// Both operations finish before the handler writes the response, so the
@@ -346,4 +367,5 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	if flushErr != nil {
 		return
 	}
+	responseDelivered = true
 }

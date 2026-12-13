@@ -24,6 +24,26 @@ func v6TestRouteQuery(t *testing.T, psk [pskSize]byte, method, endpoint string, 
 	return saltParam + "=" + capsule
 }
 
+func TestRollbackV6PollDispatchRewindsToLatestPeerAck(t *testing.T) {
+	conn := newMeekVirtualConn("v6-poll-dispatch-rollback", stringAddr("local"), stringAddr("remote"), nil)
+	conn.downDispatchSeq = 100
+	conn.downPeerAck.Store(40)
+	rollbackV6PollDispatch(conn)
+	if got := conn.downDispatchSeq; got != 40 {
+		t.Fatalf("dispatch cursor after rollback = %d, want latest peer ACK 40", got)
+	}
+
+	// A concurrent Poll may advance the cumulative ACK before this failed
+	// response rolls back. Never rewind below the newest acknowledged offset.
+	conn.downDispatchSeq = 120
+	conn.downPeerAck.Store(90)
+	rollbackV6PollDispatch(conn)
+	if got := conn.downDispatchSeq; got != 90 {
+		t.Fatalf("dispatch cursor after concurrent ACK = %d, want 90", got)
+	}
+	_ = conn.Close()
+}
+
 func TestV6ReceiveRejectsConflictingRetransmissionsInRetainedWindow(t *testing.T) {
 	conn := newMeekVirtualConn("v6-conflicting-retry", stringAddr("local"), stringAddr("remote"), nil)
 	conn.maxReadBytes = 4
