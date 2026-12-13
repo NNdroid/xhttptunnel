@@ -34,8 +34,6 @@ func v6PollEndpointPath(basePath string) string {
 	return strings.TrimRight(basePath, "/") + "/.well-known/v6/poll"
 }
 
-// handleV6PollHTTP is the v6-only Poll data path. It authenticates the record
-// before allocating the target bridge or exposing bytes to a target.
 // rollbackV6PollDispatch makes a failed HTTP response replay every byte that
 // has been dispatched but is not cumulatively acknowledged by the peer. A
 // concurrent response may already have advanced the cursor; rewinding to the
@@ -48,6 +46,8 @@ func rollbackV6PollDispatch(vConn *meekVirtualConn) {
 	vConn.downWindowMu.Unlock()
 }
 
+// handleV6PollHTTP is the v6-only Poll data path. It authenticates the record
+// before allocating the target bridge or exposing bytes to a target.
 func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, endpointPath, token string, xl *XHTTPListener) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

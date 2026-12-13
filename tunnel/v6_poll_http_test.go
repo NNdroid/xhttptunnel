@@ -24,6 +24,71 @@ func v6TestRouteQuery(t *testing.T, psk [pskSize]byte, method, endpoint string, 
 	return saltParam + "=" + capsule
 }
 
+type v6FailingPollResponseWriter struct{ header http.Header }
+
+func (w *v6FailingPollResponseWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+func (*v6FailingPollResponseWriter) WriteHeader(int) {}
+func (*v6FailingPollResponseWriter) Write([]byte) (int, error) {
+	return 0, errors.New("simulated response write failure")
+}
+
+func TestV6PollHTTPRewindsDownlinkWhenResponseWriteFails(t *testing.T) {
+	clientLayer, serverLayer := newV6RecordLayerPair(t)
+	sessionID := [16]byte{0xA1, 0xA2, 0xA3}
+	psk := [pskSize]byte{0xB1, 0xB2, 0xB3}
+	id := hex.EncodeToString(sessionID[:])
+	config := negotiatedSessionConfig{
+		ProtocolVersion: 6,
+		ChunkSizeBytes: 1024,
+		WindowSizeBytes: 1 << 20,
+		MaxPollWorkers: 1,
+		LongPollTimeout: 10 * time.Millisecond,
+		Mode: "poll",
+	}
+	vConn := newMeekVirtualConn(id, stringAddr("local"), stringAddr("peer"), nil)
+	if _, err := vConn.Write([]byte("downlink bytes that must be replayed")); err != nil {
+		t.Fatalf("queue downlink: %v", err)
+	}
+	active := &activeV6Session{
+		recordLayer: serverLayer,
+		target: "example.test:443",
+		network: "tcp",
+		remoteIP: "198.51.100.77",
+		config: config,
+		pollSlots: make(chan struct{}, 1),
+		vConn: vConn,
+	}
+	state := newServerState(8)
+	state.activeV6Sessions[id] = active
+	const endpoint = "/tunnel/.well-known/v6/poll"
+	plain, err := marshalV6PollEnvelope(V6PollEnvelope{})
+	if err != nil {
+		t.Fatalf("marshal Poll envelope: %v", err)
+	}
+	record, err := clientLayer.Seal(v6RecordTypeData, plain)
+	if err != nil {
+		t.Fatalf("seal Poll request: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodPost,
+		endpoint+"?"+v6TestRouteQuery(t, psk, http.MethodPost, endpoint, sessionID), bytes.NewReader(record))
+	request.Header.Set("Content-Type", "application/octet-stream")
+	writer := &v6FailingPollResponseWriter{}
+	state.handleV6PollHTTP(writer, request, endpoint, encodePSK(psk), &XHTTPListener{connCh: make(chan *XHTTPConn, 1)})
+
+	vConn.downWindowMu.Lock()
+	got := vConn.downDispatchSeq
+	vConn.downWindowMu.Unlock()
+	if got != 0 {
+		t.Fatalf("downlink dispatch cursor after failed HTTP response = %d, want replay offset 0", got)
+	}
+	_ = vConn.Close()
+}
+
 func TestRollbackV6PollDispatchRewindsToLatestPeerAck(t *testing.T) {
 	conn := newMeekVirtualConn("v6-poll-dispatch-rollback", stringAddr("local"), stringAddr("remote"), nil)
 	conn.downDispatchSeq = 100
