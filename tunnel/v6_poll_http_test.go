@@ -59,12 +59,12 @@ func TestV6PollHTTPRewindsDownlinkWhenResponseWriteIsShort(t *testing.T) {
 	}
 	active := &activeV6Session{
 		recordLayer: serverLayer,
-		target:    "example.test:443",
-		network:   "tcp",
-		remoteIP:  "198.51.100.77",
-		config:    config,
-		pollSlots: make(chan struct{}, 1),
-		vConn:     vConn,
+		target:      "example.test:443",
+		network:     "tcp",
+		remoteIP:    "198.51.100.77",
+		config:      config,
+		pollSlots:   make(chan struct{}, 1),
+		vConn:       vConn,
 	}
 	state := newServerState(8)
 	state.activeV6Sessions[id] = active
