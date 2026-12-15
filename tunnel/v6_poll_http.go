@@ -115,8 +115,10 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	}()
 	requestCtx, cancelRequest := active.requestContext(r.Context())
 	defer cancelRequest()
+	pollSlotHeld := false
 	select {
 	case active.pollSlots <- struct{}{}:
+		pollSlotHeld = true
 		// Keep the observed server-side admission peak alongside the
 		// client-side in-flight counter. This distinguishes a scheduler
 		// that failed to reach the origin from handlers admitted by the
@@ -127,7 +129,11 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 				break
 			}
 		}
-		defer func() { <-active.pollSlots }()
+		defer func() {
+			if pollSlotHeld {
+				<-active.pollSlots
+			}
+		}()
 	default:
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
@@ -336,6 +342,14 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	vConn.updateActive()
+	// Release the per-session concurrency slot before writing and flushing the
+	// response: on multiplexed HTTP/2 and HTTP/3 transports the client reads the
+	// flushed body and immediately dispatches its replacement Poll while
+	// Flush() or defer teardown is still running on the server goroutine.
+	if pollSlotHeld {
+		pollSlotHeld = false
+		<-active.pollSlots
+	}
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(len(responseRecord)))
