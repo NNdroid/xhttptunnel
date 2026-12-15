@@ -87,11 +87,11 @@ func (s *v6DownlinkPrefetchSession) Poll(ctx context.Context, seq, ack uint64, p
 	if s.activeIdle > s.maxActiveIdle {
 		s.maxActiveIdle = s.activeIdle
 	}
-	s.mu.Unlock()
 	select {
 	case s.idleStarted <- call:
 	default:
 	}
+	s.mu.Unlock()
 	if call == 1 {
 		s.mu.Lock()
 		s.activeIdle--

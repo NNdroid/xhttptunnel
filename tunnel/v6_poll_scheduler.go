@@ -390,6 +390,9 @@ func runV6ConcurrentPollPump(
 		kept := retries[:0]
 		for _, job := range retries {
 			if job.end <= acked {
+				if job.retry {
+					retryNext = true
+				}
 				releaseV6PollJobPayload(job)
 				continue
 			}
@@ -449,6 +452,9 @@ func runV6ConcurrentPollPump(
 			if len(retries) > 0 {
 				job := retries[0]
 				if job.end <= acked {
+					if job.retry {
+						retryNext = true
+					}
 					retries = retries[1:]
 					releaseV6PollJobPayload(job)
 					continue
@@ -530,7 +536,7 @@ func runV6ConcurrentPollPump(
 					effectivePrefetchTarget = prefetchLimit
 				}
 				if (idleRetryAt.IsZero() || !now.Before(idleRetryAt)) && (!gapRepairActive || len(inFlight) == 0) {
-					for len(idleJobs) < effectivePrefetchTarget && len(inFlight) < activeWorkers {
+					for (len(idleJobs) < effectivePrefetchTarget || retryNext) && len(inFlight) < activeWorkers {
 						launch(&v6ConcurrentPollJob{seq: dispatchSeq, idle: true, retry: retryNext, gapRepair: gapRepairActive && retryNext})
 						retryNext = false
 					}
@@ -562,8 +568,8 @@ func runV6ConcurrentPollPump(
 			outstanding := effectiveDispatch - acked
 			uplinkReady := outstanding < uint64(maxInFlightBytes) &&
 				vc.writeBuf.undispatched(effectiveDispatch) > 0
-			retryReady := false
-			if len(retries) > 0 && (retryAt.IsZero() || !time.Now().Before(retryAt)) {
+			retryReady := retryNext
+			if !retryReady && len(retries) > 0 && (retryAt.IsZero() || !time.Now().Before(retryAt)) {
 				deadline, blocked := v6PollRetryBlockerDeadline(retries[0], inFlight, acked, requestTimeout)
 				retryReady = !blocked || !time.Now().Before(deadline)
 			}
