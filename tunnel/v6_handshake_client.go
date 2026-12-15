@@ -14,7 +14,12 @@ import (
 	"strings"
 )
 
-var errV6HandshakeHTTP = errors.New("tunnel: v6 HTTP handshake failed")
+var (
+	errV6HandshakeHTTP   = errors.New("tunnel: v6 HTTP handshake failed")
+	errAuthRejected      = errors.New("tunnel: authentication rejected")
+	errTargetDenied      = errors.New("tunnel: target denied")
+	errServerSessionGone = errors.New("tunnel: server session is gone")
+)
 
 // performV6NoiseHandshakeHTTP performs the two-message Noise exchange and
 // sends the mandatory first AEAD key-confirmation record. It never retries
@@ -178,7 +183,9 @@ func postV6HandshakeBodyWithHost(ctx context.Context, client *http.Client, endpo
 		return nil, errV6HandshakeHTTP
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("Cache-Control", "no-store")
+	req.Header.Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+	req.Header.Set("Pragma", "no-cache")
+	req.Header.Set("Accept-Encoding", "identity")
 	if requestID, _ := ctx.Value(v6PollRequestIDContextKey{}).(string); requestID != "" {
 		req.Header.Set("X-V6-Poll-Debug-ID", requestID)
 	}
@@ -197,7 +204,19 @@ func readV6HandshakeResponse(resp *http.Response, status, maxBody int, requireOc
 		return nil, errV6HandshakeHTTP
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != status || !strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "no-store") {
+	if resp.StatusCode != status {
+		switch resp.StatusCode {
+		case http.StatusForbidden:
+			return nil, fmt.Errorf("%w: %w: unexpected HTTP status %d (want %d)", errTargetDenied, errV6HandshakeHTTP, resp.StatusCode, status)
+		case http.StatusUnauthorized, http.StatusProxyAuthRequired:
+			return nil, fmt.Errorf("%w: %w: unexpected HTTP status %d (want %d)", errAuthRejected, errV6HandshakeHTTP, resp.StatusCode, status)
+		case http.StatusGone:
+			return nil, fmt.Errorf("%w: %w: unexpected HTTP status %d (want %d)", errServerSessionGone, errV6HandshakeHTTP, resp.StatusCode, status)
+		default:
+			return nil, fmt.Errorf("%w: unexpected HTTP status %d (want %d)", errV6HandshakeHTTP, resp.StatusCode, status)
+		}
+	}
+	if !strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "no-store") {
 		return nil, fmt.Errorf("%w: unexpected HTTP status %d (want %d)", errV6HandshakeHTTP, resp.StatusCode, status)
 	}
 	if requireOctetStream {

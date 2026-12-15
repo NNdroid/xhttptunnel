@@ -440,6 +440,9 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 		if observeStage != nil {
 			observeStage("response_body_read", time.Since(started))
 		}
+		if response.StatusCode == http.StatusNotFound && !errors.Is(err, errServerSessionGone) {
+			return V6PollEnvelope{}, fmt.Errorf("%w: %w: Poll HTTP status %d", errServerSessionGone, err, response.StatusCode)
+		}
 		return V6PollEnvelope{}, fmt.Errorf("%w: Poll HTTP status %d", err, response.StatusCode)
 	}
 	if observeStage != nil {

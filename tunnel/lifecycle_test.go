@@ -24,7 +24,7 @@ type readOutcome struct {
 // mirrored onto readResults, so tests can observe how sessions terminate.
 func newLifecycleServer(t *testing.T, ctx context.Context) (*Server, *url.URL, *DialConfig, chan *XHTTPConn, chan readOutcome) {
 	t.Helper()
-	const secret = "lifecycle-secret"
+	const secret = "33445566778899001122aabbccddeeff33445566778899001122aabbccddeeff"
 
 	captured := make(chan *XHTTPConn, 16)
 	readResults := make(chan readOutcome, 16)
@@ -178,18 +178,38 @@ func TestServer_KickClosesSession(t *testing.T) {
 		t.Fatalf("survivor echo mismatch: %q", got)
 	}
 
-	// The kicked client transparently re-establishes its session, so the
-	// registry returns to two sessions (idA replaced by a fresh instance
-	// that reuses the same client-generated session ID).
-	deadline = time.Now().Add(5 * time.Second)
-	for {
-		if srv.ActiveSessions() == 2 {
-			break
+	// In v6 Noise/AEAD, a kicked server session cannot safely rebase sequence
+	// numbers onto a fresh session for the old connection, so connA terminates
+	// explicitly and a fresh dial opens a replacement session.
+	doneErr := make(chan error, 1)
+	go func() {
+		var buf [1]byte
+		_, rerr := connA.Read(buf[:])
+		doneErr <- rerr
+	}()
+	select {
+	case rerr := <-doneErr:
+		if rerr == nil {
+			t.Fatal("kicked client connection stayed open after Kick")
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("kicked client never re-established; ids=%v", srv.SessionIDs())
-		}
-		time.Sleep(10 * time.Millisecond)
+	case <-time.After(5 * time.Second):
+		t.Fatal("kicked client connection did not close within 5s of Kick")
+	}
+
+	connC, err := DialXHTTP(ctx, serverURL, dial, "echo:2", "tcp")
+	if err != nil {
+		t.Fatalf("replacement dial after Kick: %v", err)
+	}
+	defer connC.Close()
+	if _, err := connC.Write([]byte("ping")); err != nil {
+		t.Fatalf("write on replacement dial: %v", err)
+	}
+	echoBuf := make([]byte, 4)
+	if _, err := io.ReadFull(connC, echoBuf); err != nil {
+		t.Fatalf("read on replacement dial: %v", err)
+	}
+	if srv.ActiveSessions() != 2 {
+		t.Fatalf("ActiveSessions = %d after replacement dial, want 2 (ids=%v)", srv.ActiveSessions(), srv.SessionIDs())
 	}
 
 	if n := srv.KickAll(); n != 2 {
@@ -203,7 +223,7 @@ func TestServer_ShutdownDrainsBridges(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	const secret = "drain-secret"
+	const secret = "44556677889900112233aabbccddeeff44556677889900112233aabbccddeeff"
 	release := make(chan struct{})
 	var started sync.WaitGroup
 	started.Add(1)
@@ -274,7 +294,7 @@ func TestPerInstanceLoggers(t *testing.T) {
 		s, err := NewServer(ServerConfig{
 			Listen:  "tcp://127.0.0.1:0",
 			Path:    "/stream",
-			PSK:     "x",
+			PSK:     "44556677889900112233aabbccddeeff44556677889900112233aabbccddeeff",
 			Logger:  lg,
 			Handler: func(conn *XHTTPConn) { conn.Close() },
 		})
@@ -297,78 +317,15 @@ func TestPerInstanceLoggers(t *testing.T) {
 	}
 }
 
-// TestStreamClientFallsBackOnPollOnlyOrigin proves the negotiation is backward
-// compatible: when the origin never confirms the streaming downlink, the auto
-// client abandons it and falls back to the poll mode — data still flows in both
-// directions.
-//
-// The origin is fronted by a proxy that drops X-Mode because the in-process
-// listener (ListenXHTTP) implements the streaming branch too, so pointing the
-// client straight at it exercises stream mode and would make this test vacuous.
-// Dropping the capability header is exactly what a CDN that does not forward
-// unknown headers does, and it is the shape of the real-world fallback.
-func TestStreamClientFallsBackOnPollOnlyOrigin(t *testing.T) {
-	resetStreamVerdicts()
-	defer resetStreamVerdicts()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	echoAddr, closeEcho := startTCPEchoServer(t)
-	defer closeEcho()
-
-	origin, err := ListenXHTTP(ctx, "127.0.0.1:0", "/stream", "legacy-secret", "", "", "")
-	if err != nil {
-		t.Fatalf("ListenXHTTP: %v", err)
-	}
-	defer origin.Close()
-	serveAcceptedTCPEcho(t, ctx, origin)
-
-	originURL, _ := url.Parse("http://" + origin.Addr().String())
-	front, _ := stripDownstreamProxy(t, originURL, "legacy-secret")
-	serverURL, _ := url.Parse(front.URL + "/stream")
-
-	conn, err := DialXHTTP(ctx, serverURL, &DialConfig{
-		Password: "legacy-secret",
-		Path:     "/stream",
-		ALPN:     "h1",
-		// ""/"auto": the client probes, sees no X-Mode-Accepted, and
-		// must fall back to polling without losing data.
-	}, echoAddr, "tcp")
-	if err != nil {
-		t.Fatalf("dial poll-only origin: %v", err)
-	}
-	defer conn.Close()
-
-	key := (&DialConfig{Path: "/stream"}).streamModeKey("http/1.1", serverURL.Host)
-	if mode, failures := streamVerdict(key); mode == "stream" || failures == 0 {
-		t.Fatalf("the client did not negotiate against this path: mode=%q failures=%d", mode, failures)
-	}
-
-	for i := 0; i < 3; i++ {
-		payload := []byte("legacy-fallback-ping")
-		if _, err := conn.Write(payload); err != nil {
-			t.Fatalf("round %d write: %v", i, err)
-		}
-		got := make([]byte, len(payload))
-		if _, err := io.ReadFull(conn, got); err != nil {
-			t.Fatalf("round %d read: %v", i, err)
-		}
-		if !bytes.Equal(got, payload) {
-			t.Fatalf("round %d echo mismatch: %q", i, got)
-		}
-	}
-}
-
-// TestStreamResumeAfterDownlinkBreak kills the streaming downlink mid-session
-// (server-side conn teardown of the response) and verifies the client
-// reconnects with its X-Cursor and the byte stream continues without loss or
-// duplication.
+// TestStreamSessionRecreationFailsOldConnection verifies that when the
+// server kicks/recreates sessions, an active client session terminates
+// explicitly rather than hanging or rebasing sequence state, while a new
+// dial succeeds cleanly.
 func TestStreamSessionRecreationFailsOldConnection(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	const secret = "resume-secret"
+	const secret = "55667788990011223344aabbccddeeff55667788990011223344aabbccddeeff"
 	// A target that emits a numbered sequence and echoes nothing else.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

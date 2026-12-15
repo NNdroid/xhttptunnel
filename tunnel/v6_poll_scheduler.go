@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -469,32 +470,30 @@ func runV6ConcurrentPollPump(
 				continue
 			}
 
-			if !vc.closePending() {
-				if dispatchSeq < acked {
-					dispatchSeq = acked
+			if dispatchSeq < acked {
+				dispatchSeq = acked
+			}
+			outstanding := dispatchSeq - acked
+			if outstanding < uint64(maxInFlightBytes) {
+				remaining := maxInFlightBytes - int(outstanding)
+				if remaining > chunkSize {
+					remaining = chunkSize
 				}
-				outstanding := dispatchSeq - acked
-				if outstanding < uint64(maxInFlightBytes) {
-					remaining := maxInFlightBytes - int(outstanding)
-					if remaining > chunkSize {
-						remaining = chunkSize
+				payload, seq, buf := vc.writeBuf.GetSlice(acked, dispatchSeq, remaining)
+				if len(payload) > 0 {
+					if buf == nil {
+						payload = append([]byte(nil), payload...)
 					}
-					payload, seq, buf := vc.writeBuf.GetSlice(acked, dispatchSeq, remaining)
-					if len(payload) > 0 {
-						if buf == nil {
-							payload = append([]byte(nil), payload...)
-						}
-						dispatchSeq = seq + uint64(len(payload))
-						launch(&v6ConcurrentPollJob{
-							seq: seq, end: seq + uint64(len(payload)), payload: payload, payloadBuf: buf, retry: retryNext,
-							gapRepair: gapRepairActive && retryNext,
-						})
-						retryNext = false
-						continue
-					}
-					if buf != nil {
-						safelyPutSendBuf(buf)
-					}
+					dispatchSeq = seq + uint64(len(payload))
+					launch(&v6ConcurrentPollJob{
+						seq: seq, end: seq + uint64(len(payload)), payload: payload, payloadBuf: buf, retry: retryNext,
+						gapRepair: gapRepairActive && retryNext,
+					})
+					retryNext = false
+					continue
+				}
+				if buf != nil {
+					safelyPutSendBuf(buf)
 				}
 			}
 
@@ -537,8 +536,14 @@ func runV6ConcurrentPollPump(
 					}
 				}
 			}
-			if vc.closePending() && vc.writeBuf.Len() == 0 && len(inFlight) == 0 {
-				if downlinkPending == 0 {
+			if vc.closePending() && vc.writeBuf.Len() == 0 {
+				for job := range idleJobs {
+					if job.cancel != nil {
+						job.interruptedForUplink = true
+						job.cancel()
+					}
+				}
+				if len(inFlight) == 0 && downlinkPending == 0 {
 					return
 				}
 				break
@@ -627,6 +632,11 @@ func runV6ConcurrentPollPump(
 				if closeReceived {
 					releaseV6PollJobPayload(job)
 					continue
+				}
+				if errors.Is(completed.err, errServerSessionGone) || errors.Is(completed.err, errAuthRejected) || errors.Is(completed.err, errTargetDenied) {
+					releaseV6PollJobPayload(job)
+					vc.setCloseErr(completed.err)
+					return
 				}
 				if job.idle {
 					if vc.closePending() && vc.writeBuf.Len() == 0 {

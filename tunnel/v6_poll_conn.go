@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,6 +90,9 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 	if ctx == nil || serverURL == nil || cfg == nil {
 		return nil, fmt.Errorf("tunnel: v6 dial requires context, server URL and config")
 	}
+	if cfg.ProtocolVersion != 0 && cfg.ProtocolVersion != 6 {
+		return nil, fmt.Errorf("tunnel: unsupported ProtocolVersion %d (v6 only)", cfg.ProtocolVersion)
+	}
 	if network != "tcp" && network != "udp" {
 		return nil, fmt.Errorf("tunnel: unsupported v6 network %q", network)
 	}
@@ -127,6 +131,12 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 				rt3.Close()
 			}
 		}
+		if strings.Contains(err.Error(), "unexpected HTTP status 403") {
+			cfg.events.emit(TargetDenied{Target: targetAddr, Network: network})
+			cfg.events.emit(TunnelDied{Target: targetAddr, Network: network, Reason: "target denied", Detail: err.Error()})
+		} else if strings.Contains(err.Error(), "unexpected HTTP status 401") || strings.Contains(err.Error(), "unexpected HTTP status 407") {
+			cfg.events.emit(TunnelDied{Target: targetAddr, Network: network, Reason: "auth rejected", Detail: err.Error()})
+		}
 		return nil, err
 	}
 	var releaseTransport func()
@@ -150,7 +160,9 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 			session.CloseLocal()
 			return nil, err
 		}
+		cfg.events.emit(TunnelEstablished{SessionID: session.Info().SessionID, Target: targetAddr, Network: network})
 		return conn, nil
 	}
+	cfg.events.emit(TunnelEstablished{SessionID: session.Info().SessionID, Target: targetAddr, Network: network})
 	return newV6PollXHTTPConn(ctx, session, local, remote, cfg.lg()), nil
 }

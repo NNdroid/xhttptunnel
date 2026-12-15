@@ -3,7 +3,6 @@ package tunnel
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -30,7 +29,8 @@ func TestXHTTPTunnel_E2E_ThroughCDN(t *testing.T) {
 	echoAddr, closeEcho := startTCPEchoServer(t)
 	defer closeEcho()
 
-	origin, err := ListenXHTTP(ctx, "127.0.0.1:0", "/stream", "cdn-test-secret", "", "", "")
+	const cdnTestPSK = "66778899001122334455aabbccddeeff66778899001122334455aabbccddeeff"
+	origin, err := ListenXHTTP(ctx, "127.0.0.1:0", "/stream", cdnTestPSK, "", "", "")
 	if err != nil {
 		t.Fatalf("start origin: %v", err)
 	}
@@ -48,17 +48,15 @@ func TestXHTTPTunnel_E2E_ThroughCDN(t *testing.T) {
 	})
 	defer cdn.Close()
 	cdn.setPhase(cdnPhaseSetup)
-	// The fixture holds the session key so it can tell a request that moves
-	// the stream from one that does not. It is the only way left to tell, and
-	// a test is entitled to know; an observer is not.
-	cdn.psk = "cdn-test-secret"
+	// The fixture records the key for test symmetry even though v6 wire payloads remain opaque.
+	cdn.psk = cdnTestPSK
 
 	cdnURL, err := url.Parse(cdn.server.URL + "/stream")
 	if err != nil {
 		t.Fatalf("parse CDN URL: %v", err)
 	}
 	conn, err := DialXHTTP(ctx, cdnURL, &DialConfig{
-		Password:   "cdn-test-secret",
+		Password:   cdnTestPSK,
 		Path:       "/stream",
 		ALPN:       "h1",
 		StreamMode: "poll", // this test targets poll resilience; stream probe would eat the injected faults
@@ -113,7 +111,8 @@ func TestXHTTPTunnel_E2E_ThroughCDNWithLatency(t *testing.T) {
 	echoAddr, closeEcho := startTCPEchoServer(t)
 	defer closeEcho()
 
-	origin, err := ListenXHTTP(ctx, "127.0.0.1:0", "/stream", "latency-test-secret", "", "", "")
+	const latencyTestPSK = "77889900112233445566aabbccddeeff77889900112233445566aabbccddeeff"
+	origin, err := ListenXHTTP(ctx, "127.0.0.1:0", "/stream", latencyTestPSK, "", "", "")
 	if err != nil {
 		t.Fatalf("start origin: %v", err)
 	}
@@ -127,7 +126,7 @@ func TestXHTTPTunnel_E2E_ThroughCDNWithLatency(t *testing.T) {
 		t.Fatalf("parse CDN URL: %v", err)
 	}
 	conn, err := DialXHTTP(ctx, cdnURL, &DialConfig{
-		Password:   "latency-test-secret",
+		Password:   latencyTestPSK,
 		Path:       "/stream",
 		ALPN:       "h1",
 		StreamMode: "poll", // measures long-poll latency behaviour specifically
@@ -229,19 +228,17 @@ type cdnTestServer struct {
 	// the same position do not look alike, and a hop is not meant to be able
 	// to tell whether a request advanced the stream. The test holds the key.
 	psk                string
-	lastSeq            uint64
-	seenRequestSeq     []uint64
 	pendingFaults      []cdnFault
 	injectedStatuses   []int
+	seenRequestPaths   []string
+	seenRequestQueries []string
 	seenRequestHeaders []http.Header
 	seenRequestHost    []string
 	seenRequestMethod  []string
 	seenRequestLength  []int64
 	seenRequestInfo    []string
-	seenRequestNamers  []headerNamer
 	seenResponseHeader []http.Header
 	seenResponseInfo   []string
-	seenResponseNamers []headerNamer
 	delay              time.Duration
 	jitter             time.Duration // max random variance added to delay (0 = none)
 	lossRate           float64       // probability of returning 504 per request (0 = none)
@@ -250,7 +247,6 @@ type cdnTestServer struct {
 	pollFaultsReady     chan struct{}
 	pollFaultsReadyOnce sync.Once
 	rejectedPostIndex   int
-	rejectedPostSeq     uint64
 }
 
 // The phases of a session the CDN can be told to break. Every request in a
@@ -307,11 +303,9 @@ func newCDNTestServer(t testing.TB, origin string, faults []cdnFault, delays ...
 		req.Host = originURL.Host
 	}
 	proxy.ModifyResponse = func(resp *http.Response) error {
-		namer := cdn.namerFor(resp.Request)
 		cdn.mu.Lock()
 		cdn.seenResponseHeader = append(cdn.seenResponseHeader, resp.Header.Clone())
-		cdn.seenResponseNamers = append(cdn.seenResponseNamers, namer)
-		cdn.seenResponseInfo = append(cdn.seenResponseInfo, fmt.Sprintf("%d seq=%s ack=%s len=%s", resp.StatusCode, resp.Header.Get(namer.name(slotSeq)), resp.Header.Get(namer.name(slotAck)), resp.Header.Get("Content-Length")))
+		cdn.seenResponseInfo = append(cdn.seenResponseInfo, fmt.Sprintf("%d len=%s", resp.StatusCode, resp.Header.Get("Content-Length")))
 		cdn.mu.Unlock()
 		return nil
 	}
@@ -328,56 +322,27 @@ func (c *cdnTestServer) setPhase(phase string) {
 	c.mu.Unlock()
 }
 
-// namerFor derives the header namer a CDN-arriving request was written under,
-// from its URL salt and the fixture's key. A PSK client writes derived names,
-// so the fixture has to know them to read the counters.
-func (c *cdnTestServer) namerFor(r *http.Request) headerNamer {
-	return deriveHeaderNamer(c.psk, r.URL.Query().Get(saltParam))
-}
-
-// plainUplinkSeq recovers the uplink position this request reports, in the
-// clear. The wire form is masked with a per-request keystream, so a request
-// that carries the same bytes as the one before it does not look like it:
-// that is what takes the sequence numbers out of the observer's hands, and
-// it is why this fixture has to hold the key to see them.
-func (c *cdnTestServer) plainUplinkSeq(namer headerNamer, h http.Header) uint64 {
-	nonce, wire := h.Get(namer.name(slotAuthNonce)), h.Get(namer.name(slotSeq))
-	if nonce == "" || wire == "" || c.psk == "" {
-		return 0
-	}
-	seq, _, _, err := decodeCounters(maskFor(reqMaskDomain, c.psk, nonce), counters{seq: wire})
-	if err != nil {
-		return 0
-	}
-	return seq
-}
-
 func (c *cdnTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	namer := c.namerFor(r)
 	c.mu.Lock()
+	c.seenRequestPaths = append(c.seenRequestPaths, r.URL.Path)
+	c.seenRequestQueries = append(c.seenRequestQueries, r.URL.RawQuery)
 	c.seenRequestHeaders = append(c.seenRequestHeaders, r.Header.Clone())
-	c.seenRequestNamers = append(c.seenRequestNamers, namer)
 	c.seenRequestHost = append(c.seenRequestHost, r.Host)
 	c.seenRequestMethod = append(c.seenRequestMethod, r.Method)
 	c.seenRequestLength = append(c.seenRequestLength, r.ContentLength)
-	c.seenRequestInfo = append(c.seenRequestInfo, fmt.Sprintf("%s seq=%s ack=%s len=%d", r.Method, r.Header.Get(namer.name(slotSeq)), r.Header.Get(namer.name(slotAck)), r.ContentLength))
-	seq := c.plainUplinkSeq(namer, r.Header)
-	c.seenRequestSeq = append(c.seenRequestSeq, seq)
-	// An upload is a request that reports further along the stream than the
-	// one before it. An idle poll sits still. That is the only difference
-	// left between them, and it is invisible without the key.
-	advanced := seq != c.lastSeq
-	c.lastSeq = seq
+	c.seenRequestInfo = append(c.seenRequestInfo, fmt.Sprintf("%s path=%s len=%d", r.Method, r.URL.Path, r.ContentLength))
+
+	isPollReq := r.URL.Path == v6PollEndpointPath("/stream")
+	isUploadCandidate := isPollReq && r.ContentLength > 2048
 
 	var injected *cdnFault
 	if len(c.pendingFaults) > 0 && c.pendingFaults[0].phase == c.phase &&
-		(c.pendingFaults[0].phase != cdnPhaseUpload || advanced) {
+		(c.pendingFaults[0].phase != cdnPhaseUpload || isUploadCandidate) {
 		fault := c.pendingFaults[0]
 		c.pendingFaults = c.pendingFaults[1:]
 		c.injectedStatuses = append(c.injectedStatuses, fault.status)
 		if fault.phase == cdnPhaseUpload {
 			c.rejectedPostIndex = len(c.seenRequestMethod) - 1
-			c.rejectedPostSeq = seq
 		}
 		if len(c.pendingFaults) == 0 || c.pendingFaults[0].phase != cdnPhasePoll {
 			c.pollFaultsReadyOnce.Do(func() { close(c.pollFaultsReady) })
@@ -494,12 +459,8 @@ func (c *cdnTestServer) assert(t *testing.T) {
 		t.Fatalf("CDN did not receive configured public Host; got %v", c.seenRequestHost)
 	}
 
-	var sawNoStore, sawPragma, sawIdentity, sawEndToEndAuth bool
+	var sawNoStore, sawPragma, sawIdentity, sawEncryptedRouteCapsule bool
 	for i, h := range c.seenRequestHeaders {
-		var namer headerNamer
-		if i < len(c.seenRequestNamers) {
-			namer = c.seenRequestNamers[i]
-		}
 		cacheControl := h.Get("Cache-Control")
 		if strings.Contains(cacheControl, "no-store") && strings.Contains(cacheControl, "no-cache") {
 			sawNoStore = true
@@ -510,46 +471,32 @@ func (c *cdnTestServer) assert(t *testing.T) {
 		if h.Get("Accept-Encoding") == "identity" {
 			sawIdentity = true
 		}
-		// The credential must survive the CDN. Proxy-Authorization is hop-by-hop
-		// and gets stripped at the edge, so the signed scheme carries its
-		// evidence in two end-to-end headers instead. Both are required: a MAC
-		// without a nonce is unverifiable, and a nonce without a MAC is not a
-		// credential at all.
-		nonce := h.Get(namer.name(slotAuthNonce))
-		mac := h.Get(namer.name(slotAuthMAC))
-		if validAuthNonce(nonce) && validHex(mac, sha256.Size) {
-			sawEndToEndAuth = true
+		if i < len(c.seenRequestPaths) && c.seenRequestPaths[i] == v6PollEndpointPath("/stream") {
+			if q, err := url.ParseQuery(c.seenRequestQueries[i]); err == nil && q.Get(saltParam) != "" {
+				sawEncryptedRouteCapsule = true
+			}
 		}
 	}
-	if !sawNoStore || !sawPragma || !sawIdentity || !sawEndToEndAuth {
-		t.Fatalf("client CDN-bypass headers incomplete: no-store=%t pragma=%t identity=%t end-to-end-auth=%t", sawNoStore, sawPragma, sawIdentity, sawEndToEndAuth)
+	if !sawNoStore || !sawPragma || !sawIdentity || !sawEncryptedRouteCapsule {
+		t.Fatalf("client CDN-bypass headers incomplete: no-store=%t pragma=%t identity=%t route-capsule=%t", sawNoStore, sawPragma, sawIdentity, sawEncryptedRouteCapsule)
 	}
 
-	// The replay is recognised by the position it carries, not by the bytes:
-	// it is the same position in the stream, while its pad is a fresh draw
-	// and its counters a fresh mask. The wire forms of two requests at the
-	// same position share nothing an observer could match on, which is why
-	// the fixture needs the key to see the correspondence at all.
 	var sawReplayedPOST bool
 	for i := c.rejectedPostIndex + 1; i < len(c.seenRequestHeaders); i++ {
-		if c.seenRequestMethod[i] == http.MethodPost && c.seenRequestSeq[i] == c.rejectedPostSeq {
+		if c.seenRequestMethod[i] == http.MethodPost && c.seenRequestPaths[i] == v6PollEndpointPath("/stream") {
 			sawReplayedPOST = true
 			break
 		}
 	}
 	if c.rejectedPostIndex < 0 || !sawReplayedPOST {
-		t.Fatalf("CDN-rejected POST was not replayed from sequence %d", c.rejectedPostSeq)
+		t.Fatalf("CDN-rejected upload POST was not replayed (rejectedPostIndex=%d)", c.rejectedPostIndex)
 	}
 
 	if len(c.seenResponseHeader) == 0 {
 		t.Fatal("CDN never received an origin response")
 	}
-	var sawOriginNoStore, sawAccelOff, sawSequenceHeaders bool
-	for i, h := range c.seenResponseHeader {
-		var namer headerNamer
-		if i < len(c.seenResponseNamers) {
-			namer = c.seenResponseNamers[i]
-		}
+	var sawOriginNoStore, sawAccelOff bool
+	for _, h := range c.seenResponseHeader {
 		cacheControl := h.Get("Cache-Control")
 		if strings.Contains(cacheControl, "no-store") && strings.Contains(cacheControl, "no-transform") {
 			sawOriginNoStore = true
@@ -557,12 +504,9 @@ func (c *cdnTestServer) assert(t *testing.T) {
 		if h.Get("X-Accel-Buffering") == "no" {
 			sawAccelOff = true
 		}
-		if h.Get(namer.name(slotSeq)) != "" && h.Get(namer.name(slotAck)) != "" {
-			sawSequenceHeaders = true
-		}
 	}
-	if !sawOriginNoStore || !sawAccelOff || !sawSequenceHeaders {
-		t.Fatalf("origin CDN response headers incomplete: no-store=%t accel-off=%t seq/ack=%t", sawOriginNoStore, sawAccelOff, sawSequenceHeaders)
+	if !sawOriginNoStore || !sawAccelOff {
+		t.Fatalf("origin CDN response headers incomplete: no-store=%t accel-off=%t", sawOriginNoStore, sawAccelOff)
 	}
 }
 

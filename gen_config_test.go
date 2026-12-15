@@ -259,7 +259,7 @@ func TestClientTargetMustStayBare(t *testing.T) {
 		t.Errorf("error does not explain the bare host:port rule: %v", err)
 	}
 	// The server config keeps the tcp:// scheme, which is where it belongs.
-	cfg = mustBuild(t, mustSpec(t, "-mode", "server", "-target", "tcp://10.0.0.5:22", "-psk", "s"))
+	cfg = mustBuild(t, mustSpec(t, "-mode", "server", "-target", "tcp://10.0.0.5:22", "-psk", strings.Repeat("cd", 32)))
 	if err := checkConfig(cfg, false).err(); err != nil {
 		t.Errorf("a server tcp:// target was rejected: %v", err)
 	}
@@ -535,23 +535,15 @@ func TestClientSelfSignCNSpreadsToSNIAndHost(t *testing.T) {
 	}
 }
 
-func TestGenConfigClientCanExplicitlySelectLegacyProtocol(t *testing.T) {
-	// Generated clients default to v6, but an explicit 0 preserves the
-	// compatibility path for servers that have not yet been upgraded.
-	s := mustSpec(t, "-mode", "client", "-protocol-version", "0", "-psk", "legacy-passphrase")
+func TestGenConfigRejectsLegacyProtocolZero(t *testing.T) {
+	validPSK := strings.Repeat("ab", 32)
+	s := mustSpec(t, "-mode", "client", "-protocol-version", "0", "-psk", validPSK)
 	cfg := mustBuild(t, s)
 	if cfg.ProtocolVersion != 0 {
-		t.Fatalf("explicit protocol_version = %d, want legacy 0", cfg.ProtocolVersion)
+		t.Fatalf("explicit protocol_version = %d, want 0 before checkConfig", cfg.ProtocolVersion)
 	}
-	if err := checkConfig(cfg, s.PSKExplicit).err(); err != nil {
-		t.Fatalf("explicit legacy client config rejected: %v", err)
-	}
-	var decoded FileConfig
-	if err := json.Unmarshal(mustRender(t, cfg, true), &decoded); err != nil {
-		t.Fatalf("decode rendered legacy config: %v", err)
-	}
-	if decoded.ProtocolVersion != 0 {
-		t.Fatalf("rendered protocol_version = %d, want 0", decoded.ProtocolVersion)
+	if err := checkConfig(cfg, s.PSKExplicit).err(); err == nil || !strings.Contains(err.Error(), "legacy protocol_version 0 has been removed") {
+		t.Fatalf("protocol_version 0 validation error = %v, want legacy rejection", err)
 	}
 }
 

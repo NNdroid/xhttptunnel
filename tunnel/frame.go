@@ -210,6 +210,9 @@ func (c *XHTTPConn) transportPads() bool {
 func (c *XHTTPConn) WriteCloseFrame() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.raw {
+		return nil
+	}
 
 	pad := 0
 	if !c.transportPads() {

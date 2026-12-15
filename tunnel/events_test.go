@@ -2,14 +2,19 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sync"
 	"testing"
 	"time"
+)
+
+const (
+	eventsTestPSK     = "88990011223344556677aabbccddeeff88990011223344556677aabbccddeeff"
+	eventsAttackerPSK = "99001122334455667788aabbccddeeff99001122334455667788aabbccddeeff"
 )
 
 // collectEvents returns a handler that records events into a channel and a
@@ -50,7 +55,7 @@ func TestClientEvents_EstablishedAndPeerClosed(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
 		Listen: "tcp://127.0.0.1:0",
 		Path:   "/stream",
-		PSK:    "events-secret",
+		PSK:    eventsTestPSK,
 		Handler: func(conn *XHTTPConn) {
 			defer conn.Close()
 			io.Copy(conn, conn)
@@ -69,7 +74,7 @@ func TestClientEvents_EstablishedAndPeerClosed(t *testing.T) {
 
 	client, err := NewClient(ClientConfig{
 		ServerURL:  "http://" + addr.String() + "/stream",
-		PSK:        "events-secret",
+		PSK:        eventsTestPSK,
 		ALPN:       "h1",
 		StreamMode: "stream",
 	})
@@ -137,7 +142,7 @@ func TestServerEvents_AuthAndTarget(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
 		Listen:         "tcp://127.0.0.1:0",
 		Path:           "/stream",
-		PSK:            "srv-secret",
+		PSK:            eventsTestPSK,
 		AllowedTargets: []string{"127.0.0.1:22"},
 		EventHandler: func(ev SessionEvent) {
 			mu.Lock()
@@ -158,18 +163,20 @@ func TestServerEvents_AuthAndTarget(t *testing.T) {
 	}
 	serverURL, _ := url.Parse("http://" + addr.String() + "/stream")
 
-	// 1. Bad credentials → auth.rejected (HTTP layer). Under strict mode the
-	// request must reach the auth check at all: a request signed under the
-	// wrong key derives the wrong header names, so the server finds no
-	// signature to verify and refuses — which is what fires the event.
-	if got := authTestStatus(t, serverURL, signedRequestFor(t, "attacker-key", http.MethodPost, "no-auth-session", "tcp", "127.0.0.1:22", nil)); got != http.StatusProxyAuthRequired {
-		t.Fatalf("bad-credential request: status = %d, want %d", got, http.StatusProxyAuthRequired)
+	// 1. Bad credentials → auth.rejected (HTTP layer). A v6 client presenting
+	// the wrong PSK fails authentication on the Noise handshake and emits auth.rejected.
+	badConn, badErr := DialXHTTP(ctx, serverURL, &DialConfig{Password: eventsAttackerPSK, Path: "/stream", ALPN: "h1"}, "127.0.0.1:22", "tcp")
+	if badErr == nil {
+		badConn.Close()
+		t.Fatal("bad-credential dial succeeded, want error")
+	}
+	if !errors.Is(badErr, errAuthRejected) && !errors.Is(badErr, errV6HandshakeHTTP) {
+		t.Fatalf("bad-credential dial error = %v, want errAuthRejected or errV6HandshakeHTTP", badErr)
 	}
 
-	// 2. Denied target → target.denied (session layer). The dial itself is
-	// asynchronous (the 403 arrives on the first poll/GET), so we only wait
-	// for the event below; the connection, if returned, is torn down.
-	conn, dialErr := DialXHTTP(ctx, serverURL, &DialConfig{Password: "srv-secret", Path: "/stream", ALPN: "h1"}, "evil.example:443", "tcp")
+	// 2. Denied target → target.denied (session layer). In v6 target allowlist
+	// enforcement runs inside the authenticated handshake.
+	conn, dialErr := DialXHTTP(ctx, serverURL, &DialConfig{Password: eventsTestPSK, Path: "/stream", ALPN: "h1"}, "evil.example:443", "tcp")
 	if dialErr == nil {
 		defer conn.Close()
 	}
@@ -255,7 +262,7 @@ func TestXHTTPConnDoneFires(t *testing.T) {
 // client that registered a handler must not leave its dispatch goroutine
 // behind (it ranges over the hub channel and only exits when the hub closes).
 func TestClientCloseStopsEventDispatcher(t *testing.T) {
-	client, err := NewClient(ClientConfig{ServerURL: "http://127.0.0.1:1/stream", PSK: "events-close-psk"})
+	client, err := NewClient(ClientConfig{ServerURL: "http://127.0.0.1:1/stream", PSK: eventsTestPSK})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +278,7 @@ func TestServerCloseStopsSessionEventDispatcher(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
 		Listen:       "tcp://127.0.0.1:0",
 		Path:         "/stream",
-		PSK:          "events-close-psk",
+		PSK:          eventsTestPSK,
 		EventHandler: func(SessionEvent) {},
 	})
 	if err != nil {
@@ -290,7 +297,7 @@ func TestServerSetEventHandlerClosesPreviousHub(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
 		Listen:       "tcp://127.0.0.1:0",
 		Path:         "/stream",
-		PSK:          "events-close-psk",
+		PSK:          eventsTestPSK,
 		EventHandler: func(SessionEvent) {},
 	})
 	if err != nil {

@@ -49,7 +49,8 @@ func rollbackV6PollDispatch(vConn *meekVirtualConn) {
 // handleV6PollHTTP is the v6-only Poll data path. It authenticates the record
 // before allocating the target bridge or exposing bytes to a target.
 func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, endpointPath, token string, xl *XHTTPListener) {
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Cache-Control", "no-store, no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	observeHandler := st.pollHTTPObserver
 	requestID := r.Header.Get("X-V6-Poll-Debug-ID")

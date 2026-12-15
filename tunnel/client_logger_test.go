@@ -14,7 +14,7 @@ func TestNewClientWiresConfigLogger(t *testing.T) {
 	injected := zap.NewNop()
 	c, err := NewClient(ClientConfig{
 		ServerURL: "https://cdn.example.com:8443/stream",
-		PSK:       "token",
+		PSK:       "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff",
 		Logger:    injected,
 	})
 	if err != nil {

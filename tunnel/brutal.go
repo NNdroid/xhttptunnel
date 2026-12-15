@@ -141,18 +141,9 @@ func (c *BrutalConfig) Validate(mode string) error {
 	if c.BWAdvertise > bwWireMax {
 		return fmt.Errorf("tunnel: brutal.bw_advertise %d exceeds the %d bytes/s limit", c.BWAdvertise, bwWireMax)
 	}
-	if c.BWAdvertise > 0 && !c.BWExchange {
-		// bw_advertise is only ever sent on an exchange request, so without
-		// bw_exchange it is inert. Fail rather than accept a value that looks
-		// like it is doing work but is not.
-		return fmt.Errorf("tunnel: brutal.bw_advertise requires brutal.bw_exchange")
+	if c.BWExchange || c.BWAdvertise > 0 {
+		return fmt.Errorf("tunnel: brutal.bw_exchange is not supported in protocol v6")
 	}
-	if c.BWExchange && !c.Enabled {
-		return fmt.Errorf("tunnel: brutal.bw_exchange requires brutal.enabled")
-	}
-	// These two normalise even when brutal is off, so a rendered config always
-	// shows the values that will be in force if the block is switched on later,
-	// rather than a 0 that needs a comment to decode.
 	if c.CwndGain == 0 {
 		c.CwndGain = brutalGainDefault
 	}
@@ -171,8 +162,8 @@ func (c *BrutalConfig) Validate(mode string) error {
 	if !c.Enabled {
 		return nil
 	}
-	if c.Rate == 0 && !c.BWExchange {
-		return fmt.Errorf("tunnel: brutal.enabled is set but brutal.rate is 0: set a rate in bytes/s, or enable bw_exchange to let each peer supply one")
+	if c.Rate == 0 {
+		return fmt.Errorf("tunnel: brutal.enabled is set but brutal.rate is 0: set a rate in bytes/s")
 	}
 	return nil
 }
@@ -369,11 +360,8 @@ func newBrutalApplier(cfg *DialConfig) func(net.Conn) {
 		gate = newWarnGate()
 	}
 	return func(c net.Conn) {
-		rate := mergeBrutalRate(bc.Rate, cfg.bwRate())
+		rate := bc.Rate
 		if rate == 0 {
-			// bw_exchange without bw_advertise or a static rate, and no peer
-			// value yet. Calling setsockopt with a zero rate would be wrong,
-			// so there is simply nothing to configure.
 			return
 		}
 		applyBrutal(brutalParams{rate: rate, cwndGain: bc.CwndGain, groupID: bc.GroupID}, c, gate, cfg.lg())

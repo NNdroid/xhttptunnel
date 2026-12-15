@@ -19,7 +19,7 @@ func TestListenXHTTP_HTTP3RequiresTLS(t *testing.T) {
 
 	// A cleartext origin is the normal CDN-origin deployment. It should not
 	// reserve UDP or advertise an H3 capability it cannot serve.
-	listener, err := ListenXHTTP(ctx, "tcp+udp://127.0.0.1:0", "/stream", "test-secret", "", "", "")
+	listener, err := ListenXHTTP(ctx, "tcp+udp://127.0.0.1:0", "/stream", "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", "", "", "")
 	if err != nil {
 		t.Fatalf("start cleartext listener: %v", err)
 	}
@@ -31,10 +31,10 @@ func TestListenXHTTP_HTTP3RequiresTLS(t *testing.T) {
 		t.Fatal("cleartext listener unexpectedly reserved UDP/H3")
 	}
 
-	if _, err := ListenXHTTP(ctx, "udp://127.0.0.1:0", "/stream", "test-secret", "", "", ""); err == nil {
+	if _, err := ListenXHTTP(ctx, "udp://127.0.0.1:0", "/stream", "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", "", "", ""); err == nil {
 		t.Fatal("cleartext udp:// listener must be rejected because H3 requires TLS")
 	}
-	if _, err := ListenXHTTP(ctx, "tcp://127.0.0.1:0", "/stream", "test-secret", "only-cert.pem", "", ""); err == nil {
+	if _, err := ListenXHTTP(ctx, "tcp://127.0.0.1:0", "/stream", "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", "only-cert.pem", "", ""); err == nil {
 		t.Fatal("partial TLS configuration must be rejected")
 	}
 }
@@ -53,7 +53,7 @@ func TestXHTTPTunnel_E2E_TLSHTTP3(t *testing.T) {
 	echoAddr, closeEcho := startTCPEchoServer(t)
 	defer closeEcho()
 
-	origin, err := ListenXHTTP(ctx, "tcp+udp://127.0.0.1:0", "/stream", "h3-test-secret", certFile, keyFile, "")
+	origin, err := ListenXHTTP(ctx, "tcp+udp://127.0.0.1:0", "/stream", "1102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", certFile, keyFile, "")
 	if err != nil {
 		t.Fatalf("start TLS/H3 origin: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestXHTTPTunnel_E2E_TLSHTTP3(t *testing.T) {
 		t.Fatalf("parse H3 URL: %v", err)
 	}
 	if insecureConn, err := DialXHTTP(ctx, serverURL, &DialConfig{
-		Password: "h3-test-secret",
+		Password: "1102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
 		Path:     "/stream",
 		SNI:      "localhost",
 		ALPN:     "h3",
@@ -83,7 +83,7 @@ func TestXHTTPTunnel_E2E_TLSHTTP3(t *testing.T) {
 		t.Fatal("self-signed HTTPS without a fingerprint must fail certificate verification")
 	}
 	conn, err := DialXHTTP(ctx, serverURL, &DialConfig{
-		Password:               "h3-test-secret",
+		Password:               "1102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
 		Path:                   "/stream",
 		SNI:                    "localhost",
 		ALPN:                   "h3",
@@ -120,7 +120,7 @@ func TestSelfSignedTLSRequiresFingerprintH1H2(t *testing.T) {
 			}
 			echoAddr, closeEcho := startTCPEchoServer(t)
 			defer closeEcho()
-			origin, err := ListenXHTTP(ctx, "tcp://127.0.0.1:0", "/stream", "tls-test-secret", certFile, keyFile, "")
+			origin, err := ListenXHTTP(ctx, "tcp://127.0.0.1:0", "/stream", "2102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", certFile, keyFile, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +131,7 @@ func TestSelfSignedTLSRequiresFingerprintH1H2(t *testing.T) {
 				t.Fatal(err)
 			}
 			base := DialConfig{
-				Password: "tls-test-secret", Path: "/stream", SNI: "localhost", ALPN: alpn,
+				Password: "2102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", Path: "/stream", SNI: "localhost", ALPN: alpn,
 				TransportKey: "tls-pin-" + alpn,
 			}
 			conn, err := DialXHTTP(ctx, serverURL, &base, echoAddr, "tcp")

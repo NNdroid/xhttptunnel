@@ -182,6 +182,9 @@ func newV6StreamXHTTPConn(
 		if getResponse != nil {
 			status = getResponse.StatusCode
 		}
+		if status == http.StatusGone || status == http.StatusNotFound {
+			return failSetup(fmt.Errorf("%w: v6 Stream GET rejected (HTTP %d)", errServerSessionGone, status), getResponse)
+		}
 		return failSetup(fmt.Errorf("tunnel: v6 Stream GET rejected (HTTP %d)", status), getResponse)
 	}
 	mediaType, params, mediaErr := mime.ParseMediaType(getResponse.Header.Get("Content-Type"))
@@ -260,7 +263,11 @@ func newV6StreamXHTTPConn(
 			recordType, plaintext, readErr := readV6StreamRecord(getResponse.Body, session.recordLayer)
 			if readErr != nil {
 				if pumpCtx.Err() == nil {
-					fatal(fmt.Errorf("tunnel: v6 Stream downlink: %w", readErr))
+					if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+						fatal(fmt.Errorf("%w: tunnel: v6 Stream downlink: %w", errServerSessionGone, readErr))
+					} else {
+						fatal(fmt.Errorf("tunnel: v6 Stream downlink: %w", readErr))
+					}
 				}
 				return
 			}
@@ -410,7 +417,11 @@ func newV6StreamXHTTPConn(
 			!strings.Contains(strings.ToLower(response.Header.Get("Cache-Control")), "no-store") {
 			_ = response.Body.Close()
 			if pumpCtx.Err() == nil {
-				fatal(fmt.Errorf("tunnel: v6 Stream POST rejected (HTTP %d)", response.StatusCode))
+				if response.StatusCode == http.StatusGone || response.StatusCode == http.StatusNotFound {
+					fatal(fmt.Errorf("%w: v6 Stream POST rejected (HTTP %d)", errServerSessionGone, response.StatusCode))
+				} else {
+					fatal(fmt.Errorf("tunnel: v6 Stream POST rejected (HTTP %d)", response.StatusCode))
+				}
 			}
 			return
 		}

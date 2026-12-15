@@ -17,7 +17,7 @@ const (
 	v6ConfirmMaxRecordBytes    = v6RecordHeaderSize + v6RecordTagSize + len(v6KeyConfirmPayload)
 	v6HandshakePendingTTL      = 10 * time.Second
 	v6HandshakeRateWindow      = time.Second
-	v6HandshakeRateLimit       = 8
+	v6HandshakeRateLimit       = 64
 	v6HandshakeRateMapLimit    = 4096
 	v6HandshakeMaxConcurrent   = 32
 	v6HandshakePendingPerIPCap = 4
@@ -347,6 +347,7 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 	}
 	sessionID, err := st.v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
+		st.events.emit(AuthRejected{Remote: r.RemoteAddr, Path: r.URL.Path})
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -374,6 +375,7 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 	}
 	handshakeState, clientPayloadBytes, err := readV6NoiseHandshakeMessageWithPSKSet(keys, prologue, body)
 	if err != nil {
+		st.events.emit(AuthRejected{Remote: r.RemoteAddr, Path: r.URL.Path})
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -383,6 +385,7 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !st.targetAllowed(clientPayload.Target, clientPayload.Network) {
+		st.events.emit(TargetDenied{Target: clientPayload.Target, Network: clientPayload.Network, Remote: r.RemoteAddr})
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -428,6 +431,8 @@ func (st *serverState) handleV6HandshakeHTTP(w http.ResponseWriter, r *http.Requ
 		config:      negotiated,
 	}
 	if !st.rememberPendingV6Session(hex.EncodeToString(sessionID[:]), pending) {
+		st.stats.sessionsReject.Add(1)
+		st.events.emit(SessionLimitRejected{SessionID: hex.EncodeToString(sessionID[:]), Remote: r.RemoteAddr})
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
@@ -458,6 +463,7 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	sessionID, err := st.v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
+		st.events.emit(AuthRejected{Remote: r.RemoteAddr, Path: r.URL.Path})
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -492,6 +498,7 @@ func (st *serverState) handleV6ConfirmHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	recordType, payload, err := pending.recordLayer.Open(body)
 	if err != nil {
+		st.events.emit(AuthRejected{Remote: r.RemoteAddr, Path: r.URL.Path})
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -558,6 +565,7 @@ func (st *serverState) handleV6CloseHTTP(w http.ResponseWriter, r *http.Request,
 	}
 	sessionID, err := st.v6RouteSessionIDFromRequest(r, endpointPath, token)
 	if err != nil {
+		st.events.emit(AuthRejected{Remote: r.RemoteAddr, Path: r.URL.Path})
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}

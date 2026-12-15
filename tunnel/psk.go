@@ -49,6 +49,13 @@ func ValidatePSK(encoded string) error {
 	return err
 }
 
+// ValidatePSKSet reports whether encoded is a comma-separated keyring of 1 to 8
+// unique canonical 32-byte PSKs accepted by v6 servers.
+func ValidatePSKSet(encoded string) error {
+	_, err := decodePSKSet(encoded)
+	return err
+}
+
 // decodePSK accepts only the two canonical configuration encodings selected
 // for protocol v6. It deliberately does not trim whitespace or hash
 // passphrases: callers must provision a CSPRNG-generated 256-bit key.

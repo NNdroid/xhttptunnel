@@ -27,7 +27,7 @@ func TestTargetAllowlistPolicyByProtocol(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
 		Listen:         "tcp://127.0.0.1:0",
 		Path:           "/stream",
-		PSK:            "scheme-secret",
+		PSK:            "eeff00112233445566778899aabbccddeeff00112233445566778899aabbccdd",
 		AllowedTargets: []string{"tcp://" + echo},
 		EventHandler: func(ev SessionEvent) {
 			mu.Lock()
@@ -53,7 +53,7 @@ func TestTargetAllowlistPolicyByProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse server URL: %v", err)
 	}
-	dialCfg := &DialConfig{Password: "scheme-secret", Path: "/stream", ALPN: "h1"}
+	dialCfg := &DialConfig{Password: "eeff00112233445566778899aabbccddeeff00112233445566778899aabbccdd", Path: "/stream", ALPN: "h1"}
 
 	// Same address, TCP: the tcp:// entry admits it and the built-in bridge
 	// must carry bytes both ways.
@@ -119,7 +119,7 @@ func TestClientTargetSchemeIsStripped(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
 		Listen:         "tcp://127.0.0.1:0",
 		Path:           "/stream",
-		PSK:            "scheme-secret",
+		PSK:            "eeff00112233445566778899aabbccddeeff00112233445566778899aabbccdd",
 		AllowedTargets: []string{"127.0.0.1:"},
 	})
 	if err != nil {
@@ -141,7 +141,7 @@ func TestClientTargetSchemeIsStripped(t *testing.T) {
 		t.Fatalf("parse server URL: %v", err)
 	}
 
-	conn, err := DialXHTTP(ctx, serverURL, &DialConfig{Password: "scheme-secret", Path: "/stream", ALPN: "h1"}, "tcp://"+echo, "tcp")
+	conn, err := DialXHTTP(ctx, serverURL, &DialConfig{Password: "eeff00112233445566778899aabbccddeeff00112233445566778899aabbccdd", Path: "/stream", ALPN: "h1"}, "tcp://"+echo, "tcp")
 	if err != nil {
 		t.Fatalf("a scheme-prefixed client target was refused by a bare loopback allowlist: %v", err)
 	}

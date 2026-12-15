@@ -186,8 +186,9 @@ func TestFallbackServesMissingSaltOnTunnelPath(t *testing.T) {
 	}))
 	defer disguise.Close()
 
-	xl := &XHTTPListener{connCh: make(chan *XHTTPConn, 256), expectedToken: "test-token"}
-	h := buildSessionHandler(xl, newServerState(1), "/stream", "test-token", disguise.URL)
+	const testToken = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+	xl := &XHTTPListener{connCh: make(chan *XHTTPConn, 256), expectedToken: testToken}
+	h := buildSessionHandler(xl, newServerState(1), "/stream", testToken, disguise.URL)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -214,8 +215,9 @@ func TestFallbackServesMissingSaltOnTunnelPath(t *testing.T) {
 // TestNoFallbackReturns400OnTunnelPath is the counter-case: without a decoy, a
 // salt-less request on the tunnel path still gets the compact 400.
 func TestNoFallbackReturns400OnTunnelPath(t *testing.T) {
-	xl := &XHTTPListener{connCh: make(chan *XHTTPConn, 256), expectedToken: "test-token"}
-	h := buildSessionHandler(xl, newServerState(1), "/stream", "test-token", "")
+	const testToken = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+	xl := &XHTTPListener{connCh: make(chan *XHTTPConn, 256), expectedToken: testToken}
+	h := buildSessionHandler(xl, newServerState(1), "/stream", testToken, "")
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -225,14 +227,26 @@ func TestNoFallbackReturns400OnTunnelPath(t *testing.T) {
 	go srv.Serve(ln)
 	defer srv.Close()
 
+	// Base path serves nginx 404 when no fallback decoy is configured.
 	resp, err := http.Get("http://" + ln.Addr().String() + "/stream")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("base path status = %d, want 404", resp.StatusCode)
+	}
+
+	// Missing route capsule on a v6 endpoint still returns 400.
+	v6Resp, err := http.Post("http://"+ln.Addr().String()+v6HandshakeEndpointPath("/stream"), "application/octet-stream", nil)
+	if err != nil {
+		t.Fatalf("post v6 handshake: %v", err)
+	}
+	io.Copy(io.Discard, v6Resp.Body)
+	v6Resp.Body.Close()
+	if v6Resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("v6 missing-capsule status = %d, want 400", v6Resp.StatusCode)
 	}
 }
 
@@ -247,8 +261,9 @@ func TestFallbackServesBadAuthOnTunnelPath(t *testing.T) {
 	}))
 	defer disguise.Close()
 
-	xl := &XHTTPListener{connCh: make(chan *XHTTPConn, 256), expectedToken: "test-token"}
-	h := buildSessionHandler(xl, newServerState(1), "/stream", "test-token", disguise.URL)
+	const testToken = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+	xl := &XHTTPListener{connCh: make(chan *XHTTPConn, 256), expectedToken: testToken}
+	h := buildSessionHandler(xl, newServerState(1), "/stream", testToken, disguise.URL)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

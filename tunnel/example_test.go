@@ -25,7 +25,7 @@ func TestMountedHandler_BridgesSessions(t *testing.T) {
 
 	srv, err := tunnel.NewServer(tunnel.ServerConfig{
 		Path: "/stream",
-		PSK:  "mounted-secret",
+		PSK:  "33112244556677889900aabbccddeeff33112244556677889900aabbccddeeff",
 		Handler: func(conn *tunnel.XHTTPConn) {
 			defer conn.Close()
 			buf := make([]byte, 4096)
@@ -49,7 +49,7 @@ func TestMountedHandler_BridgesSessions(t *testing.T) {
 
 	// The external HTTP server the embedder owns.
 	mux := http.NewServeMux()
-	mux.Handle("/stream", srv.Handler())
+	mux.Handle("/stream/", srv.Handler())
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, "sessions=%d", srv.ActiveSessions())
 	})
@@ -62,7 +62,7 @@ func TestMountedHandler_BridgesSessions(t *testing.T) {
 	}
 	client, err := tunnel.NewClient(tunnel.ClientConfig{
 		ServerURL: serverURL.String(),
-		PSK:       "mounted-secret",
+		PSK:       "33112244556677889900aabbccddeeff33112244556677889900aabbccddeeff",
 		ALPN:      "h1",
 	})
 	if err != nil {
@@ -139,7 +139,7 @@ func ExampleServer_mounted() {
 	defer srv.Close()
 
 	mux := http.NewServeMux()
-	mux.Handle("/stream", srv.Handler())
+	mux.Handle("/stream/", srv.Handler())
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "ordinary website camouflage")
 	})

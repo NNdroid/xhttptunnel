@@ -3,7 +3,6 @@ package tunnel
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"fmt"
 	"io"
 	"net"
@@ -379,53 +378,6 @@ func (rb *reliableBuffer) copyRangeLocked(dst []byte, start int) {
 	}
 }
 
-// getStreamFrame copies from the reliable ring straight into the wire frame,
-// avoiding the intermediate pooled payload and its second bulk copy.
-func (rb *reliableBuffer) getStreamFrame(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte) ([]byte, uint64, error) {
-	return rb.getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack, maxLen, scratch, 0)
-}
-
-func (rb *reliableBuffer) getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte, trailer int) ([]byte, uint64, error) {
-	rb.mu.Lock()
-	seq, length, start := rb.sliceRangeLocked(remoteAck, dispatchSeq, maxLen)
-	if length == 0 {
-		rb.mu.Unlock()
-		return nil, seq, nil
-	}
-	// The band measures the wire object, envelope header included: with the
-	// frame layer no longer padding (padInTransport), this is the only pad a
-	// streamed frame carries and it must account for all 22 header bytes.
-	pad := padLenFor(streamEnvelopeHeader + length + trailer)
-	frame := streamFrameStorageWithTrailer(scratch, seq, ack, length, pad, trailer)
-	rb.copyRangeLocked(frame[streamEnvelopeHeader+pad:], start)
-	if !rb.pendingBeyond(seq + uint64(length)) {
-		rb.cond.Broadcast()
-	}
-	rb.mu.Unlock()
-	_, err := rand.Read(frame[streamEnvelopeHeader : streamEnvelopeHeader+pad])
-	return frame, seq, err
-}
-
-// getAuthenticatedStreamFrame builds a reliable-buffer frame and appends its
-// directional authentication tag. The payload is MACed in place without an
-// intermediate copy; the returned buffer owns both payload and tag.
-func (rb *reliableBuffer) getAuthenticatedStreamFrame(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch, key []byte) ([]byte, uint64, error) {
-	state, err := newStreamFrameMACState(key)
-	if err != nil {
-		return nil, dispatchSeq, err
-	}
-	return rb.getAuthenticatedStreamFrameWithState(remoteAck, dispatchSeq, ack, maxLen, scratch, state)
-}
-
-func (rb *reliableBuffer) getAuthenticatedStreamFrameWithState(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte, state *streamFrameMACState) ([]byte, uint64, error) {
-	frame, seq, err := rb.getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack, maxLen, scratch, streamFrameAuthTagSize)
-	if err != nil || len(frame) == 0 {
-		return frame, seq, err
-	}
-	frame, err = appendStreamFrameMACWithState(frame, state)
-	return frame, seq, err
-}
-
 func (rb *reliableBuffer) sliceRangeLocked(remoteAck uint64, dispatchSeq uint64, maxLen int) (uint64, int, int) {
 	// Discard data the peer has already acknowledged (advance the tail cursor)
 	freed := false
@@ -642,13 +594,6 @@ type meekVirtualConn struct {
 	hasSessionConfig bool
 	local            net.Addr
 	remote           net.Addr
-
-	// namer resolves this session's protocol header names. Only the client uses
-	// this field: it is set once at dial time. The server deliberately keeps no
-	// namer on the session — with multiple PSKs, each request can authenticate
-	// under a different key, and that request's response must use its own
-	// namer. Server stream handlers take the namer as an argument instead.
-	namer headerNamer
 
 	readCond *sync.Cond
 	readBuf  bytes.Buffer

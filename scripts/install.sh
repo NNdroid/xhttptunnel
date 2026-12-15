@@ -73,7 +73,7 @@ CFG_PSK=""
 CFG_PSK_GIVEN="false"              # --psk or XHTTPTUNNEL_PSK was supplied
 CFG_PSK_MODE="auto"                # auto | manual (open mode is not supported)
 CFG_PSK_SOURCE="default"           # auto | flag | env | manual
-CFG_PROTOCOL_VERSION=6              # client wire protocol: 6 = Noise/AEAD; 0 = legacy compatibility
+CFG_PROTOCOL_VERSION=6              # client wire protocol: 6 = Noise/AEAD
 
 # Target policy
 CFG_ALLOW_PUBLIC_TARGETS="false"   # false = restrict to loopback only
@@ -633,8 +633,8 @@ validate_config() {
   esac
 
   case "${CFG_PROTOCOL_VERSION}" in
-    0|6) ;;
-    *) die "--protocol-version must be 0 (legacy) or 6 (Noise/AEAD), got '${CFG_PROTOCOL_VERSION}'" ;;
+    6) ;;
+    *) die "--protocol-version must be 6 (Noise/AEAD); legacy protocol_version 0 has been removed, got '${CFG_PROTOCOL_VERSION}'" ;;
   esac
   if [ "${CFG_MODE}" != "client" ] && has_flag protocol_version; then
     die "--protocol-version is a client-only option"
@@ -713,14 +713,14 @@ validate_config() {
   if [ "${CFG_BRUTAL_BW_INTERVAL}" -lt 1 ]; then
     die "--brutal-bw-interval must be at least 1 second, got '${CFG_BRUTAL_BW_INTERVAL}'"
   fi
-  if [ "${CFG_BRUTAL_BW_EXCHANGE}" = "true" ] && [ "${CFG_BRUTAL_ENABLE}" != "true" ]; then
-    die "--brutal-bw-exchange requires --brutal-enable"
+  if [ "${CFG_BRUTAL_BW_EXCHANGE}" = "true" ]; then
+    die "--brutal-bw-exchange is not supported in protocol v6"
   fi
-  if [ "${CFG_BRUTAL_BW_ADVERTISE}" -gt 0 ] && [ "${CFG_BRUTAL_BW_EXCHANGE}" != "true" ]; then
-    die "--brutal-bw-advertise requires --brutal-bw-exchange"
+  if [ "${CFG_BRUTAL_BW_ADVERTISE}" -gt 0 ]; then
+    die "--brutal-bw-advertise is not supported in protocol v6"
   fi
-  if [ "${CFG_BRUTAL_ENABLE}" = "true" ] && [ "${CFG_BRUTAL_RATE}" -eq 0 ] && [ "${CFG_BRUTAL_BW_EXCHANGE}" != "true" ]; then
-    die "--brutal-enable needs --brutal-rate (bytes/s), or --brutal-bw-exchange to let each peer supply one"
+  if [ "${CFG_BRUTAL_ENABLE}" = "true" ] && [ "${CFG_BRUTAL_RATE}" -eq 0 ]; then
+    die "--brutal-enable needs --brutal-rate (bytes/s)"
   fi
   if [ "${CFG_BRUTAL_GROUP_FROM_REMOTE}" = "true" ] && [ "${CFG_MODE}" != "server" ]; then
     die "--brutal-group-from-remote is a server option; client mode has no peer address to derive a group id from"
@@ -1046,7 +1046,7 @@ Environment:
   XHTTPTUNNEL_SELF_SIGN_CN            Common name for the self-signed certificate
   XHTTPTUNNEL_FALLBACK                Fallback URL for unauthorized requests
   XHTTPTUNNEL_PSK                     PSK token (skip the PSK prompt)
-  XHTTPTUNNEL_PROTOCOL_VERSION        Client wire protocol: 6 (Noise/AEAD) or 0 (legacy)
+  XHTTPTUNNEL_PROTOCOL_VERSION        Client wire protocol: 6 (Noise/AEAD, only supported version)
   XHTTPTUNNEL_ALLOW_PUBLIC_TARGETS    1/true = allow non-loopback targets
   XHTTPTUNNEL_ALLOWED_TARGETS         Exact allowed_targets list, comma separated
   GEN_URI_HOST / GEN_URI_PIN          Share-URI host override / fixed 6-digit PIN
@@ -1086,7 +1086,7 @@ Configuration flags (a value given here is used verbatim and never prompted):
                             Linux kernel module (default off). A missing module
                             never breaks a tunnel: it runs uncapped instead
   --brutal-rate <n>         brutal send ceiling in bytes/s. Required when
-                            --brutal-enable is on and --brutal-bw-exchange is not
+                            --brutal-enable is on
                             (default 0, maximum 1000000000000)
   --brutal-cwnd-gain <n>    brutal cwnd_gain in tenths, so 20 = 2.0x (default
                             0 = the engine default of 20, maximum 100)
@@ -1096,7 +1096,7 @@ Configuration flags (a value given here is used verbatim and never prompted):
                             Server only: derive the group from the client
                             address instead of --brutal-group-id. A static group
                             id pools every client into one aggregate ceiling
-  --brutal-bw-exchange [b]  Exchange ingest rates over the _BrutalBwExchange
+  --brutal-bw-exchange [b]  Unsupported in protocol v6 (must remain false)
                             protocol (default off; requires --brutal-enable)
   --brutal-bw-advertise <n> bytes/s this side can ingest, offered to the peer,
                             which applies it as its own send rate (default 0 =
@@ -1110,7 +1110,7 @@ Configuration flags (a value given here is used verbatim and never prompted):
   --idle-timeout <s>        Client idle timeout in seconds (default 900)
   --alpn <auto|h3|h2|h1>    Client transport selection (default auto)
   --stream-mode <mode>      Client downlink: auto|poll|stream (default auto)
-  --protocol-version <n>    Client wire protocol: 6 = Noise/AEAD (default), 0 = legacy
+  --protocol-version <n>    Client wire protocol: 6 = Noise/AEAD (only 6 is supported)
   --log-level <level>       debug|info|warn|error (default info)
   --dump                    Hex-dump tunnelled traffic (default off)
   --force                   Overwrite an existing configuration

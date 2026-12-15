@@ -119,9 +119,7 @@ func validateV6SessionOffer(offer sessionConfigOffer) error {
 	if !offer.EncryptRequestMetadata {
 		return fmt.Errorf("%w: encrypted request metadata is mandatory in v6", errV6HandshakePayload)
 	}
-	legacy := offer
-	legacy.ProtocolVersion = offeredProtoVersion
-	if err := validateSessionOffer(legacy); err != nil {
+	if err := validateSessionOffer(offer); err != nil {
 		return fmt.Errorf("%w: %v", errV6HandshakePayload, err)
 	}
 	return nil
@@ -370,14 +368,7 @@ func negotiateV6SessionConfig(client, server sessionConfigOffer) (negotiatedSess
 	if err := validateV6SessionOffer(server); err != nil {
 		return negotiatedSessionConfig{}, err
 	}
-	client.ProtocolVersion = offeredProtoVersion
-	server.ProtocolVersion = offeredProtoVersion
-	config, err := negotiateSessionConfig(client, server)
-	if err != nil {
-		return negotiatedSessionConfig{}, err
-	}
-	config.ProtocolVersion = 6
-	return config, nil
+	return negotiateSessionConfig(client, server)
 }
 
 func validateV6ServerHandshakeAnswer(client v6ClientHandshakePayload, answer v6ServerHandshakePayload) (negotiatedSessionConfig, error) {

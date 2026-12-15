@@ -77,8 +77,8 @@ type FileConfig struct {
 	Target          string `json:"target"`           // Forwarding target (server default or client target)
 	DefaultTarget   string `json:"default_target"`   // Server default target (alias)
 	Forward         string `json:"forward"`          // Client forward target (alias)
-	PSK             string `json:"psk"`              // Pre-shared key / token
-	ProtocolVersion int    `json:"protocol_version"` // Client wire protocol: 0 = legacy, 6 = Noise/AEAD
+	PSK             string `json:"psk"`              // Canonical 32-byte pre-shared key (or comma-separated keyring on server)
+	ProtocolVersion int    `json:"protocol_version"` // Client wire protocol: 6 = Noise/AEAD
 	Cert            string `json:"cert"`             // TLS certificate file
 	Key             string `json:"key"`              // TLS private key file
 	SelfSign        bool   `json:"selfsign"`         // Auto self-signed cert
@@ -164,8 +164,9 @@ func (fc *FileConfig) UnmarshalJSON(data []byte) error {
 	type Alias FileConfig
 	aux := struct {
 		*Alias
-		RawToken     string `json:"token"`
-		RawAuthToken string `json:"auth_token"`
+		RawToken           string `json:"token"`
+		RawAuthToken       string `json:"auth_token"`
+		RawProtocolVersion *int   `json:"protocol_version"`
 	}{
 		Alias: (*Alias)(fc),
 	}
@@ -173,12 +174,17 @@ func (fc *FileConfig) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	if fc.PSK == "" {
-		if aux.RawToken != "" {
-			fc.PSK = aux.RawToken
-		} else if aux.RawAuthToken != "" {
-			fc.PSK = aux.RawAuthToken
+	if aux.RawToken != "" {
+		return fmt.Errorf("config field \"token\" has been removed in protocol v6; use \"psk\"")
+	}
+	if aux.RawAuthToken != "" {
+		return fmt.Errorf("config field \"auth_token\" has been removed in protocol v6; use \"psk\"")
+	}
+	if aux.RawProtocolVersion != nil {
+		if *aux.RawProtocolVersion != 6 {
+			return fmt.Errorf("unsupported protocol_version %d: only protocol_version 6 (Noise/AEAD) is supported", *aux.RawProtocolVersion)
 		}
+		fc.ProtocolVersion = *aux.RawProtocolVersion
 	}
 
 	if fc.Target != "" {
@@ -231,7 +237,7 @@ func applyEnvOverrides(cfg *FileConfig) {
 	// PSKs are secrets, not ordinary text settings: preserve every byte so
 	// v6 canonical decoding can reject surrounding whitespace instead of
 	// silently normalising a malformed key into a valid one.
-	for _, key := range []string{"XHTTPTUNNEL_PSK", "XHTTPTUNNEL_TOKEN", "PSK", "TOKEN"} {
+	for _, key := range []string{"XHTTPTUNNEL_PSK", "PSK"} {
 		if value := os.Getenv(key); value != "" {
 			cfg.PSK = value
 			break
@@ -253,21 +259,21 @@ func validateGenURIProtocolCompatibility(cfg *FileConfig) error {
 	if cfg == nil {
 		return nil
 	}
-	if strings.EqualFold(strings.TrimSpace(cfg.Mode), "client") && cfg.ProtocolVersion == 6 {
-		return fmt.Errorf("cannot generate a Stun share URI from a protocol_version 6 client config: the Stun profile format has no protocol_version field and cannot preserve the Noise/AEAD selection; share a compatible legacy profile or use a version-aware import format")
+	if strings.EqualFold(strings.TrimSpace(cfg.Mode), "client") {
+		return fmt.Errorf("cannot generate a Stun share URI from a protocol v6 client config: the Stun profile format cannot represent Noise/AEAD v6 parameters or 32-byte PSK credentials")
 	}
 	return nil
 }
 
 // genURIProtocolCompatibilityWarning explains the limitation for server-side
-// configs: the generated Stun profile cannot communicate which xhttptunnel
-// wire protocol a future client should select.
+// configs: the generated Stun profile cannot communicate v6 Noise/AEAD
+// parameters or 32-byte PSK credentials.
 func genURIProtocolCompatibilityWarning(cfg *FileConfig) string {
 	if cfg == nil {
 		return ""
 	}
 	if strings.EqualFold(strings.TrimSpace(cfg.Mode), "server") {
-		return "the Stun share profile has no protocol_version field; this QR code cannot force an xhttptunnel client to use v6 (Noise/AEAD)"
+		return "the Stun share profile has no protocol_version field and cannot carry xhttptunnel v6 Noise/AEAD configuration"
 	}
 	return ""
 }
@@ -425,6 +431,9 @@ func applyClientDefaults(cfg *FileConfig) {
 	}
 	if cfg.ALPN == "" {
 		cfg.ALPN = "auto"
+	}
+	if cfg.ProtocolVersion == 0 {
+		cfg.ProtocolVersion = 6
 	}
 }
 
@@ -637,10 +646,13 @@ func main() {
 			logger.Fatal("❌ server failed to start", zap.Error(err))
 		}
 		if cfg.PSK == "" {
-			logger.Fatal("❌ PSK not configured; the server requires an explicit non-empty PSK")
+			logger.Fatal("❌ PSK not configured; the server requires an explicit canonical 32-byte PSK")
 		}
 		if isPlaceholderPSK(cfg.PSK) {
-			logger.Fatal("❌ refusing an example PSK; configure a deployment-specific strong random password")
+			logger.Fatal("❌ refusing an example PSK; configure a deployment-specific strong random key")
+		}
+		if err := tunnel.ValidatePSKSet(cfg.PSK); err != nil {
+			logger.Fatal("❌ invalid server PSK", zap.Error(err))
 		}
 		startServer(ctx, cfg)
 
@@ -651,10 +663,13 @@ func main() {
 		applyEngineTuning(cfg)
 		applyClientDefaults(cfg)
 		if cfg.PSK == "" {
-			logger.Fatal("❌ PSK not configured; the client requires the server's non-empty PSK")
+			logger.Fatal("❌ PSK not configured; the client requires the server's canonical 32-byte PSK")
 		}
 		if isPlaceholderPSK(cfg.PSK) {
-			logger.Fatal("❌ refusing an example PSK; set the password the server actually uses")
+			logger.Fatal("❌ refusing an example PSK; set the key the server actually uses")
+		}
+		if err := tunnel.ValidatePSK(cfg.PSK); err != nil {
+			logger.Fatal("❌ invalid client PSK", zap.Error(err))
 		}
 		startClient(ctx, cfg)
 
@@ -681,7 +696,7 @@ func resolveConfigForMode(args []string, commandMode string) (*FileConfig, strin
 	fs := flag.NewFlagSet("xhttptunnel", flag.ExitOnError)
 	cfgPath := fs.String("c", "", "Path to configuration file")
 	confPath := fs.String("config", "", "Path to configuration file")
-	protocolVersion := fs.Int("protocol-version", 0, "Client wire protocol: 0 = legacy compatibility, 6 = Noise/AEAD")
+	protocolVersion := fs.Int("protocol-version", 6, "Client wire protocol: 6 = Noise/AEAD")
 	_ = fs.Parse(args)
 
 	protocolVersionSet := false
@@ -690,8 +705,8 @@ func resolveConfigForMode(args []string, commandMode string) (*FileConfig, strin
 			protocolVersionSet = true
 		}
 	})
-	if protocolVersionSet && *protocolVersion != 0 && *protocolVersion != 6 {
-		fmt.Fprintf(os.Stderr, "invalid -protocol-version %d: expected 0 or 6\n", *protocolVersion)
+	if protocolVersionSet && *protocolVersion != 6 {
+		fmt.Fprintf(os.Stderr, "invalid -protocol-version %d: only 6 (Noise/AEAD) is supported\n", *protocolVersion)
 		os.Exit(2)
 	}
 
@@ -842,10 +857,13 @@ func runFromConfig(path string) {
 	if strings.ToLower(cfg.Mode) == "client" {
 		applyClientDefaults(cfg)
 		if isPlaceholderPSK(cfg.PSK) {
-			logger.Fatal("❌ config file contains a public example PSK; set the password the server actually uses")
+			logger.Fatal("❌ config file contains a public example PSK; set the key the server actually uses")
 		}
 		if cfg.PSK == "" {
 			logger.Fatal("❌ no PSK set in the config file; the tunnel is authenticated and cannot run open/unauthenticated")
+		}
+		if err := tunnel.ValidatePSK(cfg.PSK); err != nil {
+			logger.Fatal("❌ invalid client PSK", zap.Error(err))
 		}
 		startClient(ctx, cfg)
 	} else {
@@ -853,10 +871,13 @@ func runFromConfig(path string) {
 			logger.Fatal("❌ server failed to start", zap.Error(err))
 		}
 		if isPlaceholderPSK(cfg.PSK) {
-			logger.Fatal("❌ config file contains a public example PSK; replace it with a deployment-specific strong random password first")
+			logger.Fatal("❌ config file contains a public example PSK; replace it with a deployment-specific strong random key first")
 		}
 		if cfg.PSK == "" {
 			logger.Fatal("❌ no PSK set in the config file; the tunnel is authenticated and cannot run open/unauthenticated")
+		}
+		if err := tunnel.ValidatePSKSet(cfg.PSK); err != nil {
+			logger.Fatal("❌ invalid server PSK", zap.Error(err))
 		}
 		startServer(ctx, cfg)
 	}

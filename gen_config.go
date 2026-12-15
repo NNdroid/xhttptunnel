@@ -337,10 +337,9 @@ func (s *genSpec) build() (*FileConfig, error) {
 		}
 		cfg.AllowedTargets = s.allowedTargets()
 	case "client":
-		// New generated client configs use the authenticated v6 transport by
-		// default. An explicit -protocol-version 0 remains available during
-		// the compatibility window; the inert placeholder is allowed only as
-		// a template warning until the operator provisions the real key.
+		// All generated client configs use the authenticated v6 Noise/AEAD
+		// transport. The inert placeholder is allowed only as a template
+		// warning until the operator provisions the real 32-byte key.
 		if !s.Changed["protocol-version"] {
 			cfg.ProtocolVersion = 6
 		}
@@ -489,15 +488,21 @@ func checkConfig(cfg *FileConfig, explicitPSK bool) *configCheck {
 		c.fail("health_path %q must differ from path %q: the exact-match health handler would shadow the tunnel endpoint (GET serves JSON stats, POST gets 405)", cfg.HealthPath, cfg.Path)
 	}
 
-	if cfg.ProtocolVersion != 0 && cfg.ProtocolVersion != 6 {
-		c.fail("protocol_version must be 0 (legacy) or 6 (Noise/AEAD), got %d", cfg.ProtocolVersion)
-	}
 	if cfg.Mode != "client" && cfg.ProtocolVersion != 0 {
 		c.fail("protocol_version is a client-only setting")
 	}
-	if cfg.ProtocolVersion == 6 && !(isPlaceholderPSK(cfg.PSK) && !explicitPSK) {
-		if err := tunnel.ValidatePSK(cfg.PSK); err != nil {
-			c.fail("protocol_version 6 requires a canonical 32-byte PSK: %v", err)
+	if cfg.Mode == "client" && cfg.ProtocolVersion != 6 {
+		c.fail("protocol_version must be 6 (Noise/AEAD); legacy protocol_version 0 has been removed, got %d", cfg.ProtocolVersion)
+	}
+	if !(isPlaceholderPSK(cfg.PSK) && !explicitPSK) {
+		if cfg.Mode == "server" {
+			if err := tunnel.ValidatePSKSet(cfg.PSK); err != nil {
+				c.fail("server requires 1-8 canonical 32-byte PSKs: %v", err)
+			}
+		} else {
+			if err := tunnel.ValidatePSK(cfg.PSK); err != nil {
+				c.fail("protocol_version 6 requires a canonical 32-byte PSK: %v", err)
+			}
 		}
 	}
 
@@ -887,7 +892,7 @@ func serverFieldDocs() []stringDoc {
 		{"listen", "Server address. Plain address or tcp+udp:// enables H3 only with TLS; tcp:// disables H3 for a CDN HTTP origin."},
 		{"path", "Custom Split-HTTP endpoint path (e.g. /stream)"},
 		{"target", "Default backend service to forward tunnel traffic to (e.g. tcp://127.0.0.1:22 or udp://127.0.0.1:51820). Alias: default_target"},
-		{"psk", "Required pre-shared key or keyring; there is no open mode. For v6, configure 1-8 unique 32-byte random keys using canonical 64-character hex or unpadded Base64URL, comma-separated with no whitespace. Keep retired keys in the keyring until every session established with them has drained; removing a key immediately invalidates its route capsules. Legacy protocol generations continue to use the configured token(s) during the compatibility window. Aliases: token, auth_token."},
+		{"psk", "Required pre-shared key or keyring; there is no open mode. Configure 1-8 unique 32-byte random keys using canonical 64-character hex or unpadded Base64URL, comma-separated with no whitespace. Keep retired keys in the keyring until every session established with them has drained; removing a key immediately invalidates its route capsules."},
 		{"selfsign", "Automatically generate simulated Amazon/Bing CDN self-signed TLS certificate if cert/key omitted (set false for plain HTTP behind CDN)"},
 		{"selfsign_cn", "Common Name for auto self-signed certificate (e.g. www.bing.com)"},
 		{"cert", "Optional path to custom TLS certificate file"},
@@ -899,14 +904,14 @@ func serverFieldDocs() []stringDoc {
 		{"max_sessions", "Maximum concurrent tunnel sessions allowed on server (0 = default 2000)"},
 		{"max_sessions_per_ip", "Cap concurrent sessions from a single client address (0 = unlimited). Bounds one PSK holder's blast radius; counts the TCP peer address unless trust_proxy_headers is on."},
 		{"health_path", "When set (e.g. /healthz), expose an unauthenticated JSON stats endpoint on the tunnel listener. Empty = disabled. Keep off on a public listener."},
-		{"min_proto_version", "Reject (HTTP 426) clients advertising an X-Ver below this. 0 (default) accepts all clients, including legacy header-less ones. Set 2 to force the signed-nonce scheme: a client advertising v2 is admitted only by signature, which closes the bare-token fallback."},
+		{"min_proto_version", "Reserved minimum wire protocol version check (0 or <= 6 accepts v6 Noise/AEAD clients; > 6 rejects with HTTP 426)."},
 		{"max_window_size_mb", "Server-side per-session reliable send-window ceiling in MiB (0 = 8; explicit 1-64). The client requests its own window_size_mb; the authenticated handshake uses the lower value. Buffer admission is validated against this server ceiling."},
 		{"max_chunk_size_kb", "Server-side maximum payload carried by one Poll request (16-900 KB; default 256). The client requests chunk_size_kb and the authenticated handshake caps it at this value. Raise only the server cap when clients need larger chunks."},
 		{"max_poll_requests_per_session", "Server-side ceiling for concurrent v6 Poll HTTP requests per session (0 = default 32, 1-32). The client chooses its requested concurrency; the authenticated handshake caps it at this server limit. This is a per-session ceiling, in addition to global Poll admission and session/buffer limits."},
-		{"max_poll_workers", "Legacy Poll handler concurrency limit per session (2-32). It applies only to the legacy Poll transport; v6 uses max_poll_requests_per_session."},
+		{"max_poll_workers", "Deprecated Poll concurrency fallback (2-32) when max_poll_requests_per_session and max_concurrent_poll_requests are unset."},
 		{"padding", paddingFieldDoc},
 		{"trust_proxy_headers", "Honour CF-Connecting-IP / X-Forwarded-For / X-Real-IP for client-address logging. Those headers are spoofable; enable only behind a trusted proxy that strips them."},
-		{"brutal", "TCP Brutal (Linux kernel module only; inert on other platforms). Caps the send rate of this server's TCP tunnel sockets in bytes/s. The HTTP/3 socket is never affected. Nested object: enabled (default false; off means setsockopt is never called), rate (bytes/s; 0 is illegal unless bw_exchange supplies one), cwnd_gain (tenths, so 20 = 2.0x; 0 = default 20, max 100), group_id (0 = per-connection only), group_from_remote (derive the group from the peer's address instead of group_id; a static group_id on a server pools every client into one aggregate ceiling), bw_exchange (accept the _BrutalBwExchange protocol), bw_advertise (bytes/s this server can ingest; the peer applies it as its own send rate), bw_interval (seconds between exchange attempts, default 60). Exchange requests are authenticated but do not count against max_sessions. A socket failure never breaks a tunnel: the connection continues uncapped and the failure is logged once."},
+		{"brutal", "TCP Brutal (Linux kernel module only; inert on other platforms). Caps the send rate of this server's TCP tunnel sockets in bytes/s. The HTTP/3 socket is never affected. Nested object: enabled (default false; off means setsockopt is never called), rate (bytes/s), cwnd_gain (tenths, so 20 = 2.0x; 0 = default 20, max 100), group_id (0 = per-connection only), group_from_remote (derive the group from the peer's address instead of group_id; a static group_id on a server pools every client into one aggregate ceiling), bw_exchange (unsupported in v6; must stay false). A socket failure never breaks a tunnel: the connection continues uncapped and the failure is logged once."},
 		{"dump", "Dump raw packet hex data in logs for low-level debugging"},
 		{"log_level", "Logging verbosity: debug, info, warn, error"},
 	}
@@ -919,23 +924,23 @@ func clientFieldDocs() []stringDoc {
 		{"server", "Remote xhttptunnel server streaming URL (e.g. https://example.com:8443/stream)"},
 		{"target", "Target backend service to connect through the tunnel (e.g. 127.0.0.1:22). Alias: forward"},
 		{"psk", "Pre-shared key matching the server. Protocol version 6 requires exactly 32 random bytes encoded as 64 hex characters or canonical unpadded Base64URL; the key is never sent over the wire."},
-		{"protocol_version", "Client wire protocol: 0 keeps the legacy path; 6 selects the fail-closed Noise/AEAD transport and requires a canonical 32-byte PSK."},
+		{"protocol_version", "Client wire protocol: 6 (required) selects the fail-closed Noise/AEAD transport and requires a canonical 32-byte PSK."},
 		{"sni", "Optional TLS SNI disguise/domain (default: inherited from the server URL domain. Required if the server URL uses a CDN IP)"},
 		{"host", "Optional HTTP Host disguise/domain (default: inherited from the server URL domain. Required if the server URL uses a CDN IP)"},
 		{"alpn", "HTTP protocol selection: 'auto' (probe HTTP/3, fall back), 'h3', 'h2', or 'h1'"},
-		{"stream_mode", "Downlink transport: 'auto' (negotiate), 'poll' (legacy long-poll), or 'stream' (force streaming). Invalid values fail startup."},
+		{"stream_mode", "Transport mode: 'auto' (negotiates v6 Poll), 'poll' (v6 multi-request long-poll), or 'stream' (v6 authenticated GET/POST stream pair). Invalid values fail startup."},
 		{"fingerprint", "SHA256 certificate pin of the server certificate (required for self-signed TLS; empty uses the system CA roots plus SNI hostname verification, which is appropriate for ordinary CDN HTTPS)"},
 		{"cert", "Optional path to the server's TLS certificate. Client mode does not read it; it is used only by the gen-uri command to derive the fingerprint pin above."},
 		{"key", "Optional path to the server's TLS private key. Not used by the client at all."},
 		{"window_size_mb", "Client-requested reliable send window per session in MiB (0 = 8; explicit 1-64). The authenticated handshake caps it at the server's max_window_size_mb; both peers use the lower value."},
 		{"chunk_size_kb", "Client-requested maximum payload carried by one Poll request (16-900 KB; default 256). The authenticated handshake caps it at the server's max_chunk_size_kb; no matching server-side setting is required."},
 		{"max_concurrent_poll_requests", "Client-requested maximum concurrent v6 Poll HTTP requests per session (0 = default 8, 1 = serial, 1-32). The client scheduler adapts actual concurrency up to this value using additive increase and multiplicative decrease; the server may impose a lower max_poll_requests_per_session ceiling."},
-		{"max_poll_workers", "Legacy Poll concurrency setting and deprecated v6 fallback. max_concurrent_poll_requests overrides it for v6 when nonzero."},
+		{"max_poll_workers", "Deprecated Poll concurrency fallback when max_concurrent_poll_requests is unset."},
 		{"padding", paddingFieldDoc},
 		{"idle_timeout", "Drop a local connection after this many seconds without traffic (default 900). Idle SSH sessions need a keepalive below it."},
 		{"max_conns", "Maximum simultaneous local application connections (0 = default 512). In Stream mode each active local connection owns an independent authenticated Stream session; the server separately enforces its session limits."},
 		{"max_idle_conns_per_host", "Idle keep-alive sockets the shared HTTP/1.1 transport pools per endpoint (0 = default 512). Sessions share one transport, so a value below the concurrent-request peak causes connection churn and fresh TLS handshakes. Only read when alpn is h1."},
-		{"brutal", "TCP Brutal (Linux kernel module only; inert on other platforms). Caps the send rate of this client's TCP tunnel sockets in bytes/s. HTTP/3 tunnels run over QUIC/UDP and are never capped. Nested object: enabled (default false; off means setsockopt is never called), rate (bytes/s ceiling; 0 is illegal unless bw_exchange supplies one), cwnd_gain (tenths, so 20 = 2.0x; 0 = default 20, max 100), group_id (0 = per-connection only), bw_exchange (enable the _BrutalBwExchange protocol), bw_advertise (bytes/s this client can ingest; the server applies it as its own send rate), bw_interval (seconds between exchange attempts, default 60). The rate is a ceiling: the exchange can only lower it. A socket failure never breaks a tunnel: the connection continues uncapped and the failure is logged once."},
+		{"brutal", "TCP Brutal (Linux kernel module only; inert on other platforms). Caps the send rate of this client's TCP tunnel sockets in bytes/s. HTTP/3 tunnels run over QUIC/UDP and are never capped. Nested object: enabled (default false; off means setsockopt is never called), rate (bytes/s ceiling), cwnd_gain (tenths, so 20 = 2.0x; 0 = default 20, max 100), group_id (0 = per-connection only), bw_exchange (unsupported in v6; must stay false). A socket failure never breaks a tunnel: the connection continues uncapped and the failure is logged once."},
 		{"dump", "Dump raw packet hex data in logs for low-level debugging"},
 		{"log_level", "Logging verbosity: debug, info, warn, error"},
 	}
@@ -1007,7 +1012,7 @@ func bindGenConfigFlags(cmd *flag.FlagSet, s *genSpec) {
 	cmd.StringVar(&s.Host, "host", "", "HTTP Host disguise (client)")
 	cmd.StringVar(&s.ALPN, "alpn", "", "Protocol selection: auto, h3, h2 or h1 (client)")
 	cmd.StringVar(&s.StreamMode, "stream-mode", "", "Downlink transport: auto, poll or stream (client)")
-	cmd.IntVar(&s.ProtocolVersion, "protocol-version", 0, "Client wire protocol: 6 = Noise/AEAD (default for generated clients); 0 = legacy compatibility")
+	cmd.IntVar(&s.ProtocolVersion, "protocol-version", 0, "Client wire protocol: 6 = Noise/AEAD (only 6 is supported)")
 	cmd.StringVar(&s.Fingerprint, "fingerprint", "", "SHA256 certificate pin (client)")
 	cmd.StringVar(&s.LogLevel, "log-level", "", "Log level: debug, info, warn, error")
 	cmd.BoolVar(&s.Dump, "dump", false, "Hex-dump tunnelled traffic (debugging only)")
@@ -1015,14 +1020,14 @@ func bindGenConfigFlags(cmd *flag.FlagSet, s *genSpec) {
 	cmd.IntVar(&s.MaxSessionsPerIP, "max-sessions-per-ip", 0, "Server max sessions per client address (0 = 50)")
 	cmd.StringVar(&s.HealthPath, "health-path", "", "Unauthenticated stats path on the tunnel listener; empty disables it")
 	cmd.IntVar(&s.MinProtoVersion, "min-proto-version", 0, "Reject clients advertising an older X-Ver (0 = accept all)")
-	cmd.IntVar(&s.ChunkSizeKB, "chunk-size-kb", 0, "Client Poll payload request; legacy server alias for max-chunk-size-kb (16-900 KB)")
+	cmd.IntVar(&s.ChunkSizeKB, "chunk-size-kb", 0, "Client Poll payload request; deprecated server alias for max-chunk-size-kb (16-900 KB)")
 	cmd.IntVar(&s.MaxChunkSizeKB, "max-chunk-size-kb", 0, "Server maximum Poll payload size, 16-900 KB (0 = 256)")
 	cmd.IntVar(&s.MaxConcurrentPollRequests, "max-concurrent-poll-requests", 0, "Client-requested maximum concurrent v6 Poll HTTP requests per session, 1-32 (0 = 8; 1 = serial)")
 	cmd.IntVar(&s.MaxPollRequestsPerSession, "max-poll-requests-per-session", 0, "Server ceiling for concurrent v6 Poll HTTP requests per session, 1-32 (0 = 32)")
-	cmd.IntVar(&s.MaxPollWorkers, "max-poll-workers", 0, "Legacy Poll concurrency and deprecated v6 fallback; the new flag overrides v6 when nonzero")
+	cmd.IntVar(&s.MaxPollWorkers, "max-poll-workers", 0, "Deprecated Poll concurrency fallback when new flags are unset")
 	cmd.IntVar(&s.MaxIdleConns, "max-idle-conns-per-host", 0, "Client h1 idle keep-alive sockets per endpoint (0 = 512)")
 	cmd.StringVar(&s.Padding, "padding", "", `Frame padding rule: "off", "MIN-MAX" or "BELOW:MIN-MAX" bands (default 400-600)`)
-	cmd.IntVar(&s.WindowSizeMB, "window-size-mb", 0, "Client window request; legacy server alias for max-window-size-mb (1-64 MiB)")
+	cmd.IntVar(&s.WindowSizeMB, "window-size-mb", 0, "Client window request; deprecated server alias for max-window-size-mb (1-64 MiB)")
 	cmd.IntVar(&s.MaxWindowSizeMB, "max-window-size-mb", 0, "Server per-session window ceiling, 1-64 MiB (0 = 8)")
 	cmd.IntVar(&s.BufferBudgetMB, "buffer-budget-mb", 0, "Server admission budget for tunnel buffers in MiB (0 = disabled)")
 	cmd.IntVar(&s.LongPollTimeout, "long-poll-timeout", 0, "Server empty-poll wait in seconds, 0-60 (0 = 5)")
@@ -1035,7 +1040,7 @@ func bindGenConfigFlags(cmd *flag.FlagSet, s *genSpec) {
 	cmd.IntVar(&s.BrutalCwndGain, "brutal-cwnd-gain", 0, "brutal cwnd_gain in tenths, so 20 = 2.0x (0 = default 20, max 100)")
 	cmd.Uint64Var(&s.BrutalGroupID, "brutal-group-id", 0, "brutal connection group id; 0 = per-connection only")
 	cmd.BoolVar(&s.BrutalGroupRemote, "brutal-group-from-remote", false, "Derive the brutal group from the peer's address instead of brutal-group-id (server only)")
-	cmd.BoolVar(&s.BrutalBWExchange, "brutal-bw-exchange", false, "Enable the _BrutalBwExchange bandwidth exchange protocol")
+	cmd.BoolVar(&s.BrutalBWExchange, "brutal-bw-exchange", false, "Unsupported in protocol v6 (must remain false)")
 	cmd.Uint64Var(&s.BrutalBWAdvertise, "brutal-bw-advertise", 0, "bytes/s this side can ingest, advertised to the peer (requires brutal-bw-exchange)")
 	cmd.IntVar(&s.BrutalBWInterval, "brutal-bw-interval", 0, "Seconds between bandwidth exchange attempts (0 = 60)")
 }
