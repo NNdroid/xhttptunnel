@@ -665,8 +665,6 @@ func TestV6ConcurrentPollResendsUnacknowledgedSuffix(t *testing.T) {
 	}
 }
 
-
-
 type v6ReorderedAckCall struct {
 	seq     uint64
 	payload string

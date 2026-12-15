@@ -493,7 +493,9 @@ func runV6ConcurrentPollPump(
 				retryAt = time.Time{}
 				job.gapRepair = gapRepairActive && retryNext
 				launch(job)
-				if retryNext { retryNext = false }
+				if retryNext {
+					retryNext = false
+				}
 				continue
 			}
 
