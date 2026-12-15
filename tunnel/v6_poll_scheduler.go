@@ -166,6 +166,32 @@ type v6ConcurrentPollResult struct {
 	err    error
 }
 
+func enqueueV6PollRetry(retries []*v6ConcurrentPollJob, job *v6ConcurrentPollJob) []*v6ConcurrentPollJob {
+	if job == nil { return retries }
+	index := len(retries)
+	for i, queued := range retries {
+		if queued == nil || job.seq < queued.seq { index = i; break }
+	}
+	retries = append(retries, nil)
+	copy(retries[index+1:], retries[index:])
+	retries[index] = job
+	return retries
+}
+
+// v6PollRetryBlockerDeadline delays retransmitting a later range while an
+// earlier unacknowledged range is still in flight. The earlier request's
+// bounded request timeout is the RTO fallback.
+func v6PollRetryBlockerDeadline(job *v6ConcurrentPollJob, inFlight map[*v6ConcurrentPollJob]struct{}, acked uint64, requestTimeout time.Duration) (time.Time, bool) {
+	if job == nil { return time.Time{}, false }
+	var blocker *v6ConcurrentPollJob
+	for candidate := range inFlight {
+		if candidate == nil || candidate.idle || candidate.seq >= job.seq || candidate.end <= acked { continue }
+		if blocker == nil || candidate.seq < blocker.seq { blocker = candidate }
+	}
+	if blocker == nil { return time.Time{}, false }
+	return blocker.dispatchedAt.Add(requestTimeout), true
+}
+
 func releaseV6PollJobPayload(job *v6ConcurrentPollJob) {
 	if job == nil {
 		return
@@ -250,6 +276,7 @@ func runV6ConcurrentPollPump(
 		maxInFlightBytes = chunkSize
 	}
 
+	requestTimeout := pollRequestTimeout(info.LongPollTimeout)
 	results := make(chan v6ConcurrentPollResult, workers)
 	downlinkDone := make(chan v6ConcurrentPollDownlinkResult, workers*4)
 	downlinkPending := 0
@@ -315,7 +342,7 @@ func runV6ConcurrentPollPump(
 	}
 
 	launch := func(job *v6ConcurrentPollJob) {
-		requestCtx, cancel := context.WithTimeout(ctx, pollRequestTimeout(info.LongPollTimeout))
+		requestCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 		job.cancel = cancel
 		inFlight[job] = struct{}{}
 		launchedAt := time.Now()
@@ -403,7 +430,11 @@ func runV6ConcurrentPollPump(
 			outstanding := effectiveDispatch - acked
 			uplinkReady := outstanding < uint64(maxInFlightBytes) &&
 				vc.writeBuf.undispatched(effectiveDispatch) > 0
-			retryReady := len(retries) > 0 && (retryAt.IsZero() || !time.Now().Before(retryAt))
+			retryReady := false
+			if len(retries) > 0 && (retryAt.IsZero() || !time.Now().Before(retryAt)) {
+				deadline, blocked := v6PollRetryBlockerDeadline(retries[0], inFlight, acked, requestTimeout)
+				retryReady = !blocked || !time.Now().Before(deadline)
+			}
 			alreadyInterrupting := false
 			for job := range idleJobs {
 				if job.interruptedForUplink {
@@ -423,21 +454,26 @@ func runV6ConcurrentPollPump(
 		// Fill every available slot with a retry or a fresh, non-overlapping
 		// range. The outstanding byte span is bounded independently of the
 		// ring's total capacity, so delayed ACKs cannot grow the flight window.
+		var retryWaitUntil time.Time
 		for !closeReceived && len(inFlight) < activeWorkers {
 			now := time.Now()
-			if len(retries) > 0 && (retryAt.IsZero() || !now.Before(retryAt)) {
+			if len(retries) > 0 {
 				job := retries[0]
-				retries = retries[1:]
 				if job.end <= acked {
+					retries = retries[1:]
+					releaseV6PollJobPayload(job)
 					continue
 				}
+				if deadline, blocked := v6PollRetryBlockerDeadline(job, inFlight, acked, requestTimeout); blocked && now.Before(deadline) {
+					retryWaitUntil = deadline
+					break
+				}
+				if !retryAt.IsZero() && now.Before(retryAt) { break }
+				retries = retries[1:]
+				retryAt = time.Time{}
 				job.gapRepair = gapRepairActive && retryNext
 				launch(job)
-				if retryNext {
-					// This retry already rewinds the server's downlink dispatch
-					// offset, so it consumes the pending cancellation recovery.
-					retryNext = false
-				}
+				if retryNext { retryNext = false }
 				continue
 			}
 
@@ -528,6 +564,9 @@ func runV6ConcurrentPollPump(
 			(due.IsZero() || idleRetryAt.Before(due)) {
 			due = idleRetryAt
 		}
+		if !retryWaitUntil.IsZero() && (due.IsZero() || retryWaitUntil.After(due)) {
+			due = retryWaitUntil
+		}
 		if !due.IsZero() {
 			delay := time.Until(due)
 			if delay < 0 {
@@ -593,7 +632,7 @@ func runV6ConcurrentPollPump(
 				}
 				if job.end > acked {
 					job.retry = true
-					retries = append(retries, job)
+					retries = enqueueV6PollRetry(retries, job)
 					retryAt = time.Now().Add(delay)
 				} else {
 					// Another concurrent response already ACKed this uplink
@@ -637,7 +676,7 @@ func runV6ConcurrentPollPump(
 						job.payload = job.payload[int(retrySeq-job.seq):]
 						job.seq = retrySeq
 						job.retry = false
-						retries = append(retries, job)
+						retries = enqueueV6PollRetry(retries, job)
 						retryAt = time.Time{}
 						keepJobForAck = true
 					}

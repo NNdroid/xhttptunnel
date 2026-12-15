@@ -664,3 +664,69 @@ func TestV6ConcurrentPollResendsUnacknowledgedSuffix(t *testing.T) {
 		})
 	}
 }
+
+
+type v6ReorderedAckCall struct { seq uint64; payload string; retry bool }
+
+type v6ReorderedAckSession struct {
+	info V6SessionInfo
+	firstStarted chan struct{}
+	secondStarted chan struct{}
+	calls chan v6ReorderedAckCall
+	releaseFirst chan struct{}
+	mu sync.Mutex
+	secondCount int
+}
+func (s *v6ReorderedAckSession) Info() V6SessionInfo { return s.info }
+func (s *v6ReorderedAckSession) poll(ctx context.Context, seq uint64, payload []byte, retry bool) (V6PollEnvelope, error) {
+	if len(payload)==0 { <-ctx.Done(); return V6PollEnvelope{}, ctx.Err() }
+	call:=v6ReorderedAckCall{seq:seq,payload:string(payload),retry:retry}
+	select { case s.calls<-call: case <-ctx.Done(): return V6PollEnvelope{},ctx.Err() }
+	switch call.payload {
+	case "aaaa":
+		select { case s.firstStarted<-struct{}{}: default: }
+		select { case <-s.releaseFirst: return V6PollEnvelope{Ack:seq+uint64(len(payload))},nil; case <-ctx.Done(): return V6PollEnvelope{},ctx.Err() }
+	case "bbbb":
+		s.mu.Lock(); s.secondCount++; count:=s.secondCount; s.mu.Unlock()
+		if count==1 { select { case s.secondStarted<-struct{}{}: default: }; return V6PollEnvelope{Ack:0},nil }
+		return V6PollEnvelope{Ack:seq+uint64(len(payload))},nil
+	default: return V6PollEnvelope{},fmt.Errorf("unexpected payload %q",payload)
+	}
+}
+func (s *v6ReorderedAckSession) Poll(ctx context.Context,seq, _ uint64,payload []byte)(V6PollEnvelope,error){return s.poll(ctx,seq,payload,false)}
+func (s *v6ReorderedAckSession) PollRetry(ctx context.Context,seq, _ uint64,payload []byte)(V6PollEnvelope,error){return s.poll(ctx,seq,payload,true)}
+func (s *v6ReorderedAckSession) CloseContext(context.Context)error{return nil}
+
+func TestV6ConcurrentPollDefersLaterRangeRetryWhileEarlierRangeIsInFlight(t *testing.T) {
+	s:=&v6ReorderedAckSession{
+		info:V6SessionInfo{SessionID:"v6-reordered-ack-test",ChunkSizeBytes:4,WindowSizeBytes:8,MaxConcurrentPollRequests:2,MaxPollWorkers:2,LongPollTimeout:3*time.Second},
+		firstStarted:make(chan struct{},1),secondStarted:make(chan struct{},1),calls:make(chan v6ReorderedAckCall,8),releaseFirst:make(chan struct{}),
+	}
+	conn:=newV6PollXHTTPConn(context.Background(),s,stringAddr("local"),stringAddr("remote"))
+	writeDone:=make(chan error,1)
+	go func(){_,err:=conn.Write([]byte("aaaabbbb"));writeDone<-err}()
+	select{case <-s.firstStarted:case <-time.After(2*time.Second):t.Fatal("earlier uplink range did not start")}
+	select{case <-s.secondStarted:case <-time.After(2*time.Second):t.Fatal("later uplink range did not complete out of order")}
+	select{case extra:=<-s.calls:t.Fatalf("later range retransmitted while earlier range remained in flight: %+v",extra);case <-time.After(100*time.Millisecond):}
+	close(s.releaseFirst)
+	select{
+	case retry:=<-s.calls:
+		if retry.seq!=4||retry.payload!="bbbb"{t.Fatalf("post-ACK retry = %+v, want sequence 4 payload bbbb",retry)}
+	case <-time.After(2*time.Second):t.Fatal("later range was not retried after earlier range advanced cumulative ACK")
+	}
+	select{case err:=<-writeDone:if err!=nil{t.Fatalf("write after reordered ACK recovery: %v",err)};case <-time.After(2*time.Second):t.Fatal("write did not complete after deferred retry was acknowledged")}
+	if err:=conn.Close();err!=nil{t.Fatalf("close v6 Poll conn: %v",err)}
+}
+
+func TestV6PollRetryBlockerDeadlineUsesEarlierUnacknowledgedRange(t *testing.T) {
+	started:=time.Unix(100,0)
+	earlier:=&v6ConcurrentPollJob{seq:0,end:4,dispatchedAt:started}
+	later:=&v6ConcurrentPollJob{seq:4,end:8}
+	inFlight:=map[*v6ConcurrentPollJob]struct{}{earlier:{}}
+	deadline,blocked:=v6PollRetryBlockerDeadline(later,inFlight,0,250*time.Millisecond)
+	if !blocked{t.Fatal("later range should be blocked by earlier in-flight range")}
+	if want:=started.Add(250*time.Millisecond);!deadline.Equal(want){t.Fatalf("retry fallback deadline = %s, want %s",deadline,want)}
+	if _,blocked:=v6PollRetryBlockerDeadline(later,inFlight,4,250*time.Millisecond);blocked{t.Fatal("cumulatively ACKed earlier range must not block later retry")}
+	delete(inFlight,earlier)
+	if _,blocked:=v6PollRetryBlockerDeadline(later,inFlight,0,250*time.Millisecond);blocked{t.Fatal("completed earlier range must not block later retry")}
+}
