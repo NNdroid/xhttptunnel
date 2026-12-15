@@ -468,6 +468,11 @@ func runV6ConcurrentPollPump(
 		// range. The outstanding byte span is bounded independently of the
 		// ring's total capacity, so delayed ACKs cannot grow the flight window.
 		var retryWaitUntil time.Time
+		if len(retries) > 0 {
+			if deadline, blocked := v6PollRetryBlockerDeadline(retries[0], inFlight, acked, requestTimeout); blocked {
+				retryWaitUntil = deadline
+			}
+		}
 		for !closeReceived && len(inFlight) < activeWorkers {
 			now := time.Now()
 			if len(retries) > 0 {
@@ -481,7 +486,9 @@ func runV6ConcurrentPollPump(
 					retryWaitUntil = deadline
 					break
 				}
-				if !retryAt.IsZero() && now.Before(retryAt) { break }
+				if !retryAt.IsZero() && now.Before(retryAt) {
+					break
+				}
 				retries = retries[1:]
 				retryAt = time.Time{}
 				job.gapRepair = gapRepairActive && retryNext
