@@ -561,3 +561,48 @@ func TestV6PollHTTPRejectsPollOnStreamNegotiatedSessionBeforeReadingBody(t *test
 		t.Fatal("Poll read a request body for a Stream-negotiated session")
 	}
 }
+
+func TestV6PollRollbackWakesWaitDispatchable(t *testing.T) {
+	conn := newMeekVirtualConn("rollback-wake", nil, nil, nil)
+	payload := []byte("pending-tail-bytes")
+	if _, err := conn.Write(payload); err != nil {
+		t.Fatalf("conn.Write: %v", err)
+	}
+	conn.downWindowMu.Lock()
+	conn.downDispatchSeq = uint64(len(payload))
+	staleGen := conn.downDispatchGen.Load()
+	conn.downWindowMu.Unlock()
+
+	parkedDone := make(chan struct{})
+	go func() {
+		defer close(parkedDone)
+		conn.writeBuf.waitDispatchableUntil(context.Background(), 2*time.Second, uint64(len(payload)), func() bool {
+			return conn.downDispatchGen.Load() != staleGen
+		})
+	}()
+
+	// Wait until the waiter has reached rb.cond.Wait() or give rollback both paths.
+	time.Sleep(15 * time.Millisecond)
+	rollbackV6PollDispatch(conn)
+
+	select {
+	case <-parkedDone:
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("rollbackV6PollDispatch did not wake waiter parked past ack")
+	}
+
+	// A caller that snapshotted staleGen before rollback must also return
+	// immediately instead of sleeping for the long-poll timeout.
+	raceDone := make(chan struct{})
+	go func() {
+		defer close(raceDone)
+		conn.writeBuf.waitDispatchableUntil(context.Background(), 2*time.Second, uint64(len(payload)), func() bool {
+			return conn.downDispatchGen.Load() != staleGen
+		})
+	}()
+	select {
+	case <-raceDone:
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("waitDispatchableUntil ignored generation change after rollback")
+	}
+}

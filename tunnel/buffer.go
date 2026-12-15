@@ -513,9 +513,13 @@ func (rb *reliableBuffer) waitLongPoll(ctx context.Context, timeout time.Duratio
 // peer's ack) does NOT wake the caller — that state drains via acks, and
 // waking on it would busy-loop a streaming writer.
 func (rb *reliableBuffer) waitDispatchable(ctx context.Context, timeout time.Duration, dispatchSeq uint64) {
+	rb.waitDispatchableUntil(ctx, timeout, dispatchSeq, nil)
+}
+
+func (rb *reliableBuffer) waitDispatchableUntil(ctx context.Context, timeout time.Duration, dispatchSeq uint64, shouldWake func() bool) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
-	if rb.pendingBeyond(dispatchSeq) || rb.closed || ctx.Err() != nil {
+	if rb.pendingBeyond(dispatchSeq) || rb.closed || ctx.Err() != nil || (shouldWake != nil && shouldWake()) {
 		return
 	}
 	stopCtx := context.AfterFunc(ctx, func() { rb.broadcast() })
@@ -661,13 +665,14 @@ type meekVirtualConn struct {
 	// owner and rewinds the cursor to the peer's last acknowledged byte, so
 	// nothing the old owner had in flight can be lost (the peer dedups
 	// re-sent bytes by sequence number).
-	downWriter   atomic.Pointer[downWriterTicket]
-	downPeerAck  atomic.Uint64 // peer's ack of our downlink stream (client-reported)
-	uploads      atomic.Int32  // admitted bounded poll producers
-	streamUp     atomic.Int32  // retained for compatibility with existing alignment tests
-	streamUplink atomic.Pointer[streamUplinkTicket]
-	streamReady  chan struct{} // initial stream POST passed authentication/admission
-	streamOnce   sync.Once
+	downWriter      atomic.Pointer[downWriterTicket]
+	downPeerAck     atomic.Uint64 // peer's ack of our downlink stream (client-reported)
+	downDispatchGen atomic.Uint64 // bumped whenever downDispatchSeq rewinds
+	uploads         atomic.Int32  // admitted bounded poll producers
+	streamUp        atomic.Int32  // retained for compatibility with existing alignment tests
+	streamUplink    atomic.Pointer[streamUplinkTicket]
+	streamReady     chan struct{} // initial stream POST passed authentication/admission
+	streamOnce      sync.Once
 
 	budget      *bufferBudget
 	reservation int64
@@ -736,6 +741,7 @@ func (c *meekVirtualConn) AcquireDownWriter(t *downWriterTicket) {
 	c.downWindowMu.Lock()
 	if ack := c.downPeerAck.Load(); ack < c.downDispatchSeq {
 		c.downDispatchSeq = ack
+		c.downDispatchGen.Add(1)
 	}
 	c.downWriter.Store(t)
 	c.downWindowMu.Unlock()

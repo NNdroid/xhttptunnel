@@ -40,10 +40,16 @@ func v6PollEndpointPath(basePath string) string {
 // latest peer ACK is safe because the client receive path deduplicates ranges.
 func rollbackV6PollDispatch(vConn *meekVirtualConn) {
 	vConn.downWindowMu.Lock()
+	rewound := false
 	if ack := vConn.downPeerAck.Load(); vConn.downDispatchSeq > ack {
 		vConn.downDispatchSeq = ack
+		vConn.downDispatchGen.Add(1)
+		rewound = true
 	}
 	vConn.downWindowMu.Unlock()
+	if rewound && vConn.writeBuf != nil {
+		vConn.writeBuf.broadcast()
+	}
 }
 
 // handleV6PollHTTP is the v6-only Poll data path. It authenticates the record
@@ -263,9 +269,12 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 		if dispatchCursor < envelope.Ack {
 			dispatchCursor = envelope.Ack
 		}
+		dispatchGen := vConn.downDispatchGen.Load()
 		vConn.downWindowMu.Unlock()
 		active.pollStageCounts[3].Add(1)
-		vConn.writeBuf.waitDispatchable(requestCtx, active.config.LongPollTimeout, dispatchCursor)
+		vConn.writeBuf.waitDispatchableUntil(requestCtx, active.config.LongPollTimeout, dispatchCursor, func() bool {
+			return vConn.downDispatchGen.Load() != dispatchGen
+		})
 		active.pollStageCounts[3].Add(-1)
 		if requestCtx.Err() != nil {
 			if r.Context().Err() == nil {
@@ -279,7 +288,13 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 
 	active.pollStageCounts[4].Add(1)
 	vConn.downWindowMu.Lock()
+	prevDispatch := vConn.downDispatchSeq
+	rewound := false
 	if envelope.Retry || vConn.downDispatchSeq < envelope.Ack {
+		if vConn.downDispatchSeq > envelope.Ack {
+			vConn.downDispatchGen.Add(1)
+			rewound = true
+		}
 		vConn.downDispatchSeq = envelope.Ack
 	}
 	remoteAck := vConn.downPeerAck.Load()
@@ -300,7 +315,11 @@ func (st *serverState) handleV6PollHTTP(w http.ResponseWriter, r *http.Request, 
 	} else if dispatch < downSeq {
 		vConn.downDispatchSeq = downSeq
 	}
+	dispatchRewound := rewound && vConn.downDispatchSeq < prevDispatch
 	vConn.downWindowMu.Unlock()
+	if dispatchRewound && vConn.writeBuf != nil {
+		vConn.writeBuf.broadcast()
+	}
 	responseDelivered := false
 	if dispatchReserved {
 		defer func() {
