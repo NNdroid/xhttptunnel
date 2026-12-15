@@ -99,20 +99,6 @@ func TestAcquireStreamUplinkPreemptsPreviousRequest(t *testing.T) {
 	vc.ReleaseStreamUplink(newTicket)
 }
 
-func TestReducedChunkSize(t *testing.T) {
-	cases := []struct{ current, want int }{
-		{900000, 450000},
-		{32000, 16000},
-		{16000, 16000},
-		{8000, 8000},
-	}
-	for _, tc := range cases {
-		if got := reducedChunkSize(tc.current); got != tc.want {
-			t.Errorf("reducedChunkSize(%d) = %d, want %d", tc.current, got, tc.want)
-		}
-	}
-}
-
 func TestStreamFrameLimitAcceptsLargeChunkWithSmallLocalDefault(t *testing.T) {
 	old := maxsendBufSize.Load()
 	defer maxsendBufSize.Store(old)

@@ -481,7 +481,7 @@ func runPaddedSession(t *testing.T, spec string, sizes []int) {
 	echoAddr, closeEcho := startTCPEchoServer(t)
 	defer closeEcho()
 
-	origin, err := ListenXHTTP(ctx, "127.0.0.1:0", "/stream", "pad-secret", "", "", "")
+	origin, err := ListenXHTTP(ctx, "127.0.0.1:0", "/stream", "ccddeeff00112233445566778899aabbccddeeff00112233445566778899aabb", "", "", "")
 	if err != nil {
 		t.Fatalf("ListenXHTTP: %v", err)
 	}
@@ -493,7 +493,7 @@ func runPaddedSession(t *testing.T, spec string, sizes []int) {
 		t.Fatalf("parse origin URL: %v", err)
 	}
 	conn, err := DialXHTTP(ctx, serverURL, &DialConfig{
-		Password:   "pad-secret",
+		Password:   "ccddeeff00112233445566778899aabbccddeeff00112233445566778899aabb",
 		Path:       "/stream",
 		ALPN:       "h1",
 		StreamMode: "poll",

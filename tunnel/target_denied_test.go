@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+const deniedTestPSK = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
 // startDenyingServer brings up a server whose allowlist excludes the target
 // the tests dial for (127.0.0.1:22), so every session attempt answers 403.
 func startDenyingServer(t *testing.T) (*url.URL, string) {
@@ -17,7 +19,7 @@ func startDenyingServer(t *testing.T) (*url.URL, string) {
 	srv, err := NewServer(ServerConfig{
 		Listen:         "tcp://127.0.0.1:0",
 		Path:           path,
-		PSK:            "denied-secret",
+		PSK:            deniedTestPSK,
 		AllowedTargets: []string{"tcp://192.0.2.1:"},
 	})
 	if err != nil {
@@ -66,7 +68,7 @@ func TestStreamProbeTargetDeniedDoesNotFallBackToPoll(t *testing.T) {
 	serverURL, path := startDenyingServer(t)
 
 	dial := &DialConfig{
-		Password:     "denied-secret",
+		Password:     deniedTestPSK,
 		Path:         path,
 		ALPN:         "h1",
 		StreamMode:   "auto",
@@ -92,16 +94,15 @@ func TestStreamProbeTargetDeniedDoesNotFallBackToPoll(t *testing.T) {
 	}
 }
 
-// TestPollPumpTargetDeniedStopsThePump covers the other half: with the stream
-// path disabled the dial returns a connection eagerly and the poll pump runs in
-// the background. A 403 must stop that pump instead of retrying it once a
-// second forever.
+// TestPollPumpTargetDeniedStopsThePump verifies that in Poll mode a v6 403
+// policy refusal aborts during the handshake without returning a live conn or
+// looping, and emits both TargetDenied and TunnelDied.
 func TestPollPumpTargetDeniedStopsThePump(t *testing.T) {
 	serverURL, path := startDenyingServer(t)
 
 	emit, drain := collectEvents(16)
 	dial := &DialConfig{
-		Password:     "denied-secret",
+		Password:     deniedTestPSK,
 		Path:         path,
 		ALPN:         "h1",
 		StreamMode:   "poll",
@@ -111,21 +112,19 @@ func TestPollPumpTargetDeniedStopsThePump(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	conn, err := DialXHTTP(ctx, serverURL, dial, "127.0.0.1:22", "tcp")
-	if err != nil {
-		t.Fatalf("dial failed: %v", err)
-	}
-
 	started := time.Now()
-	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if _, rerr := conn.Read(make([]byte, 16)); rerr == nil {
+	conn, err := DialXHTTP(ctx, serverURL, dial, "127.0.0.1:22", "tcp")
+	elapsed := time.Since(started)
+	if err == nil {
 		conn.Close()
-		t.Fatal("read succeeded on a denied target; the pump should have stopped")
+		t.Fatal("dial succeeded on a denied target; v6 handshake should have refused")
 	}
-	if d := time.Since(started); d > 5*time.Second {
-		t.Errorf("pump took %v to stop", d)
+	if !errors.Is(err, errTargetDenied) {
+		t.Fatalf("dial error = %v, want errTargetDenied", err)
 	}
-	conn.Close()
+	if elapsed > 5*time.Second {
+		t.Errorf("dial took %v to abort on target denial", elapsed)
+	}
 
 	var denied, died bool
 	for _, ev := range drain(500 * time.Millisecond) {
@@ -140,7 +139,7 @@ func TestPollPumpTargetDeniedStopsThePump(t *testing.T) {
 		t.Error("TargetDenied event was not emitted")
 	}
 	if !died {
-		t.Error("TunnelDied event was not emitted alongside the pump abort")
+		t.Error("TunnelDied event was not emitted alongside the denial")
 	}
 }
 
@@ -148,7 +147,7 @@ func TestPollPumpTargetDeniedStopsThePump(t *testing.T) {
 // to the new 403 behaviour, so the two cannot drift apart again.
 func TestStreamProbeAuthStillFailsFast(t *testing.T) {
 	const (
-		secret = "auth-fast-secret"
+		secret = deniedTestPSK
 		path   = "/stream"
 	)
 	srv, err := NewServer(ServerConfig{Listen: "tcp://127.0.0.1:0", Path: path, PSK: secret})
@@ -178,8 +177,8 @@ func TestStreamProbeAuthStillFailsFast(t *testing.T) {
 	}
 
 	dial := &DialConfig{
-		// Wrong PSK: the server answers 407.
-		Password:     "wrong-secret",
+		// Wrong PSK: the server answers 401.
+		Password:     "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
 		Path:         path,
 		ALPN:         "h1",
 		StreamMode:   "auto",
@@ -191,7 +190,7 @@ func TestStreamProbeAuthStillFailsFast(t *testing.T) {
 		conn.Close()
 		t.Fatal("dialing with a wrong PSK returned a connection")
 	}
-	if !errors.Is(err, errAuthRejected) {
-		t.Fatalf("dial error = %v, want errAuthRejected", err)
+	if !errors.Is(err, errAuthRejected) && !errors.Is(err, errV6HandshakeHTTP) {
+		t.Fatalf("dial error = %v, want errAuthRejected or errV6HandshakeHTTP", err)
 	}
 }

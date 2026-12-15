@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -17,19 +18,20 @@ import (
 func TestXHTTPTunnel_JSONConfigParsing(t *testing.T) {
 	tempDir := t.TempDir()
 
-	// 1. Test Server Config Parsing with Token Alias and Unified Target
-	serverJSON := `{
+	// 1. Test Server Config Parsing with PSK and Unified Target
+	serverPSK := strings.Repeat("11", 32)
+	serverJSON := fmt.Sprintf(`{
 		"mode": "server",
 		"listen": ":18443",
 		"path": "/my-stream",
 		"target": "tcp://127.0.0.1:2222",
-		"token": "secret_psk_token",
+		"psk": %q,
 		"selfsign": true,
 		"selfsign_cn": "test.bing.com",
 		"fallback": "https://www.bing.com",
 		"log_level": "debug",
 		"max_sessions": 3000
-	}`
+	}`, serverPSK)
 	serverPath := filepath.Join(tempDir, "server.json")
 	if err := os.WriteFile(serverPath, []byte(serverJSON), 0644); err != nil {
 		t.Fatalf("write server.json failed: %v", err)
@@ -39,24 +41,25 @@ func TestXHTTPTunnel_JSONConfigParsing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load server config failed: %v", err)
 	}
-	if sCfg.Mode != "server" || sCfg.Listen != ":18443" || sCfg.Path != "/my-stream" || sCfg.Target != "tcp://127.0.0.1:2222" || sCfg.PSK != "secret_psk_token" || !sCfg.SelfSign || sCfg.SelfSignCN != "test.bing.com" || sCfg.Fallback != "https://www.bing.com" || sCfg.LogLevel != "debug" || sCfg.MaxSessions != 3000 {
+	if sCfg.Mode != "server" || sCfg.Listen != ":18443" || sCfg.Path != "/my-stream" || sCfg.Target != "tcp://127.0.0.1:2222" || sCfg.PSK != serverPSK || !sCfg.SelfSign || sCfg.SelfSignCN != "test.bing.com" || sCfg.Fallback != "https://www.bing.com" || sCfg.LogLevel != "debug" || sCfg.MaxSessions != 3000 {
 		t.Fatalf("parsed server config mismatch: %+v", sCfg)
 	}
 
-	// 2. Test Client Config Parsing with Unified Target & AuthToken Alias
-	clientJSON := `{
+	// 2. Test Client Config Parsing with Unified Target & ProtocolVersion 6
+	clientJSON := fmt.Sprintf(`{
 		"mode": "client",
 		"listen": "tcp://127.0.0.1:3333",
 		"server": "https://example.com:8443/my-stream",
 		"target": "127.0.0.1:22",
-		"auth_token": "secret_psk_token",
+		"psk": %q,
+		"protocol_version": 6,
 		"sni": "example.com",
 		"host": "example.com",
 		"alpn": "h2",
 		"fingerprint": "AA:BB:CC",
 		"log_level": "warn",
 		"max_conns": 500
-	}`
+	}`, serverPSK)
 	clientPath := filepath.Join(tempDir, "client.json")
 	if err := os.WriteFile(clientPath, []byte(clientJSON), 0644); err != nil {
 		t.Fatalf("write client.json failed: %v", err)
@@ -66,8 +69,78 @@ func TestXHTTPTunnel_JSONConfigParsing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load client config failed: %v", err)
 	}
-	if cCfg.Mode != "client" || cCfg.Listen != "tcp://127.0.0.1:3333" || cCfg.ServerURL != "https://example.com:8443/my-stream" || cCfg.Target != "127.0.0.1:22" || cCfg.PSK != "secret_psk_token" || cCfg.SNI != "example.com" || cCfg.ALPN != "h2" || cCfg.Fingerprint != "AA:BB:CC" || cCfg.LogLevel != "warn" || cCfg.MaxConns != 500 {
+	if cCfg.Mode != "client" || cCfg.Listen != "tcp://127.0.0.1:3333" || cCfg.ServerURL != "https://example.com:8443/my-stream" || cCfg.Target != "127.0.0.1:22" || cCfg.PSK != serverPSK || cCfg.ProtocolVersion != 6 || cCfg.SNI != "example.com" || cCfg.ALPN != "h2" || cCfg.Fingerprint != "AA:BB:CC" || cCfg.LogLevel != "warn" || cCfg.MaxConns != 500 {
 		t.Fatalf("parsed client config mismatch: %+v", cCfg)
+	}
+
+	// 3. Removed legacy aliases (token, auth_token) and protocol_version 0 must fail closed.
+	for name, badJSON := range map[string]string{
+		"token_alias":    `{"mode":"server","token":"secret_psk_token"}`,
+		"auth_token":     `{"mode":"client","auth_token":"secret_psk_token"}`,
+		"protocol_ver_0": fmt.Sprintf(`{"mode":"client","psk":%q,"protocol_version":0}`, serverPSK),
+	} {
+		var bad FileConfig
+		if err := json.Unmarshal([]byte(badJSON), &bad); err == nil {
+			t.Errorf("%s: unmarshal succeeded, want hard-cutover rejection", name)
+		}
+	}
+}
+
+func TestServerSizingConfigRequestsAndLegacyAliases(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		return path
+	}
+
+	current := write("server-current.json", `{
+		"mode":"server","psk":"server-secret",
+		"max_chunk_size_kb":512,"max_window_size_mb":16
+	}`)
+	cfg, err := loadConfigFile(current)
+	if err != nil {
+		t.Fatalf("load current server sizing config: %v", err)
+	}
+	if cfg.MaxChunkSizeKB != 512 || cfg.MaxWindowSizeMB != 16 ||
+		effectiveServerChunkKB(cfg) != 512 || effectiveServerWindowMB(cfg) != 16 {
+		t.Fatalf("current server sizing config was not resolved: %+v", cfg)
+	}
+
+	legacy := write("server-legacy.json", `{
+		"mode":"server","psk":"server-secret",
+		"chunk_size_kb":384,"window_size_mb":12
+	}`)
+	cfg, err = loadConfigFile(legacy)
+	if err != nil {
+		t.Fatalf("load legacy server sizing config: %v", err)
+	}
+	if effectiveServerChunkKB(cfg) != 384 || effectiveServerWindowMB(cfg) != 12 {
+		t.Fatalf("legacy server sizing aliases were not retained: %+v", cfg)
+	}
+
+	conflict := write("server-conflict.json", `{
+		"mode":"server","psk":"server-secret",
+		"chunk_size_kb":256,"max_chunk_size_kb":512
+	}`)
+	if _, err := loadConfigFile(conflict); err == nil || !strings.Contains(err.Error(), "deprecated server alias") {
+		t.Fatalf("conflicting old/new chunk settings error = %v, want an explicit alias conflict", err)
+	}
+
+	client := write("client-request.json", `{
+		"mode":"client","psk":"client-secret",
+		"chunk_size_kb":700,"window_size_mb":24
+	}`)
+	cfg, err = loadConfigFile(client)
+	if err != nil {
+		t.Fatalf("load client sizing request: %v", err)
+	}
+	if cfg.ChunkSizeKB != 700 || cfg.WindowSizeMB != 24 ||
+		cfg.MaxChunkSizeKB != 0 || cfg.MaxWindowSizeMB != 0 {
+		t.Fatalf("client sizing requests were misclassified: %+v", cfg)
 	}
 }
 
@@ -118,7 +191,7 @@ func TestXHTTPTunnel_LiveE2E_FromJSONConfig(t *testing.T) {
 	serverListen := fmt.Sprintf("127.0.0.1:%d", serverPort)
 
 	// 3. Create Server JSON Config (Cleartext)
-	psk := "json_psk_xhttp_test"
+	psk := strings.Repeat("a1", 32)
 	serverConf := fmt.Sprintf(`{
 		"mode": "server",
 		"listen": "%s",
@@ -161,7 +234,8 @@ func TestXHTTPTunnel_LiveE2E_FromJSONConfig(t *testing.T) {
 		"listen": "tcp://%s",
 		"server": "http://%s/stream",
 		"target": "%s",
-		"token": "%s",
+		"psk": "%s",
+		"protocol_version": 6,
 		"alpn": "h1",
 		"log_level": "debug"
 	}`, clientListen, serverListen, backendAddr, psk)
@@ -492,30 +566,22 @@ func TestGenURIPortFromSchemePrefixedListen(t *testing.T) {
 	}
 }
 
-// TestGenURIPortFromClientConfig proves the public port never comes from a
-// client config's listen address, which is the local forwarder: a CDN URL
-// without an explicit port means 443, not :1080.
-func TestGenURIPortFromClientConfig(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), "config.client.json")
-	cfg := `{
-		"mode": "client",
-		"listen": "127.0.0.1:1080",
-		"server": "https://cdn.example.com/stream",
-		"target": "127.0.0.1:22",
-		"psk": "shared-secret"
-	}`
-	if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
-		t.Fatalf("write config: %v", err)
+// TestGenURIRefusesClientConfig verifies that gen-uri refuses v6 client
+// configs because the Stun profile cannot carry v6 Noise/AEAD parameters.
+func TestGenURIRefusesClientConfig(t *testing.T) {
+	cfg := &FileConfig{
+		Mode:      "client",
+		Listen:    "127.0.0.1:1080",
+		ServerURL: "https://cdn.example.com/stream",
+		Target:    "127.0.0.1:22",
+		PSK:       strings.Repeat("ab", 32),
 	}
-
-	out := captureStdout(func() {
-		runGenURI([]string{"-c", cfgPath})
-	})
-	if !strings.Contains(out, "cdn.example.com:443") {
-		t.Errorf("the share URI should use the URL's scheme default port:\n%s", out)
+	err := validateGenURIProtocolCompatibility(cfg)
+	if err == nil {
+		t.Fatal("validateGenURIProtocolCompatibility accepted a client config, want error")
 	}
-	if strings.Contains(out, "1080") {
-		t.Errorf("the share URI leaked the local forwarder port:\n%s", out)
+	if !strings.Contains(err.Error(), "Stun share URI") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
@@ -534,5 +600,63 @@ func TestStripAddrScheme(t *testing.T) {
 		if got := stripAddrScheme(tc.in); got != tc.want {
 			t.Errorf("stripAddrScheme(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestGenURIProtocolCompatibility(t *testing.T) {
+	tests := []struct {
+		name        string
+		cfg         *FileConfig
+		wantErr     bool
+		wantWarning bool
+	}{
+		{name: "v6 client rejected", cfg: &FileConfig{Mode: "client", ProtocolVersion: 6}, wantErr: true},
+		{name: "client without explicit version also rejected", cfg: &FileConfig{Mode: "client", ProtocolVersion: 0}, wantErr: true},
+		{name: "server warns that QR cannot force v6", cfg: &FileConfig{Mode: "server"}, wantWarning: true},
+		{name: "nil config accepted", cfg: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateGenURIProtocolCompatibility(tc.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validateGenURIProtocolCompatibility() error = %v, wantErr %t", err, tc.wantErr)
+			}
+			warning := genURIProtocolCompatibilityWarning(tc.cfg)
+			if (warning != "") != tc.wantWarning {
+				t.Fatalf("genURIProtocolCompatibilityWarning() = %q, wantWarning %t", warning, tc.wantWarning)
+			}
+		})
+	}
+}
+
+func TestResolveConfigProtocolVersionFlag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client.json")
+	data := []byte(`{"mode":"client","psk":"` + strings.Repeat("ab", 32) + `"}`)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, gotPath := resolveConfig([]string{"-c", path, "-protocol-version", "6"})
+	if gotPath != path || cfg.ProtocolVersion != 6 {
+		t.Fatalf("resolveConfig path=%q protocol_version=%d, want path %q and v6", gotPath, cfg.ProtocolVersion, path)
+	}
+}
+
+func TestValidateProtocolVersionMode(t *testing.T) {
+	cases := []struct {
+		name, mode        string
+		explicit, wantErr bool
+	}{
+		{name: "client override", mode: "client", explicit: true},
+		{name: "server override rejected", mode: "server", explicit: true, wantErr: true},
+		{name: "server without override", mode: "server"},
+		{name: "unknown mode is not classified as server", mode: "", explicit: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateProtocolVersionMode(tc.mode, tc.explicit)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validateProtocolVersionMode(%q, %t) error = %v, wantErr %t", tc.mode, tc.explicit, err, tc.wantErr)
+			}
+		})
 	}
 }

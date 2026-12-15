@@ -31,7 +31,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -161,12 +160,6 @@ func (h *sessionEventHub) close() {
 	close(h.ch)
 }
 
-// strconvParseUint is a small wrapper keeping strconv out of stream_server's
-// hot imports while preserving parse-failure-as-zero semantics.
-func strconvParseUint(s string) (uint64, error) {
-	return strconv.ParseUint(s, 10, 64)
-}
-
 // SetLogger installs the package-wide logger used by every tunnel component.
 // Passing nil restores the no-op default. The logger is process-wide: a
 // ClientConfig/ServerConfig Logger field routes through this as well, so the
@@ -253,50 +246,13 @@ func chunkSizeBytes(kb int) int {
 
 const defaultMaxSessions = 2000
 
-// ProtoHeader advertises the wire-protocol generation a request speaks and is
-// echoed by the server in every response. Bumping tunnelProtoVersion is the
-// single place to change when a frame-format revision lands; clients refuse
-// servers that report a newer generation rather than corrupting silently.
 const (
-	// tunnelProtoVersion names the baseline frame generation advertised in
-	// X-Ver. It stays at 1 while the legacy frame format remains supported;
-	// authenticated Stream frames are selected independently by generation 4
-	// and the explicit response capability.
-	tunnelProtoVersion = 1
-	// authProtoVersion is the generation that first required the signed
-	// nonce. It is what min_proto_version gates on, separately from what a
-	// current client offers, so raising offeredProtoVersion below does not
-	// quietly reopen the bare-token path for an operator who pinned 2.
-	authProtoVersion = 2
-	// offeredProtoVersion is the current authentication/capability generation:
-	// v5 requires HMAC-SHA256-128 authenticated Stream frames.
-	offeredProtoVersion = 5
-	// bodyProtoVersion is the generation that carries a body signature and
-	// masks the sequence counters. Anything below it is authenticated by
-	// credential alone and keeps the old plaintext metadata.
-	streamFrameAuthProtoVersion = 5
-	bodyProtoVersion            = 3
+	// tunnelProtoVersion is the v6 Noise/AEAD wire-protocol generation.
+	tunnelProtoVersion = 6
+	// offeredProtoVersion is the protocol version offered in v6 handshake
+	// negotiation payloads.
+	offeredProtoVersion = 6
 )
-
-// errProtoTooNew reports a server speaking a protocol generation this client
-// predates. Distinct from the "unavailable → fall back" signal because a
-// newer wire format must not be polled by an older client.
-var errProtoTooNew = errors.New("tunnel: server reports a newer protocol version than this client supports")
-
-// checkServerProto rejects responses that advertise a protocol generation
-// newer than tunnelProtoVersion. An absent header is treated as the oldest
-// generation (legacy server), so it is always acceptable.
-func checkServerProto(h http.Header, namer headerNamer) error {
-	v := h.Get(namer.name(slotProto))
-	if v == "" {
-		return nil
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n <= tunnelProtoVersion {
-		return nil
-	}
-	return fmt.Errorf("%w (server %d, client %d)", errProtoTooNew, n, tunnelProtoVersion)
-}
 
 // TunnelStats is the monotonic snapshot reported by Server.Stats and the
 // optional health endpoint. Counters never reset; ActiveSessions and buffer
@@ -338,34 +294,32 @@ func (st *serverState) snapshot() TunnelStats {
 // the low-level ListenXHTTP keeps using defaultServerState (its historical
 // process-global behaviour), while Server gives every instance its own state.
 type serverState struct {
-	windowSize      int
-	longPollTimeout time.Duration
-	bufferBudget    *bufferBudget
-	sessionsMu      sync.RWMutex
-	sessions        map[string]*meekVirtualConn
-	// pendingSessionConfigs holds authenticated negotiation results until the
-	// first data request creates the corresponding session. Guarded by
-	// sessionsMu and bounded/expired on insertion.
-	pendingSessionConfigs map[string]pendingSessionConfig
-	maxSessions           int
+	windowSize         int
+	maxChunkSizeBytes  int
+	longPollTimeout    time.Duration
+	bufferBudget       *bufferBudget
+	sessionsMu         sync.RWMutex
+	sessions           map[string]*meekVirtualConn
+	pendingV6Sessions  map[string]pendingV6Session
+	activeV6Sessions   map[string]*activeV6Session
+	pollHTTPObserver   func(requestID, stage string, requestBytes, responseBytes int64, elapsed time.Duration, err error, proto, remoteAddr string)
+	v6HandshakeLimiter *v6HandshakeLimiter
+	v6PollActive       chan struct{}
+	routeKeyringMu     sync.Mutex
+	routeKeyring       atomic.Pointer[v6RouteKeyring]
+	maxSessions        int
 	// maxPerIP bounds sessions from one client address (0 = unlimited). The
 	// global cap alone lets a single PSK holder — or one compromised machine —
 	// starve everyone else out of the registry.
 	maxPerIP int
 	// perIP counts live sessions by client IP (host part of remoteAddr).
 	perIP map[string]int
-	// minProto rejects requests whose advertised X-Ver is below this
-	// (0 = accept everything, including legacy clients that send no header).
+	// minProto is retained for config-struct compatibility (v6 is required).
 	minProto int
-	// maxUploadsPerSession caps the concurrent poll request handlers one
-	// session may run (the admission check in buildSessionHandler). Resolved
-	// through pollWorkerLimit at construction, so the package default state —
-	// which never sees a ServerConfig — carries the default ceiling too.
-	maxUploadsPerSession int
-	// nonces absorbs replayed signed requests. It is shared by every handler
-	// of this server, which is what makes the replay window a property of the
-	// server rather than of one request goroutine.
-	nonces *nonceWindow
+	// maxUploadsPerSession is retained for config-struct compatibility.
+	// maxV6PollRequestsPerSession caps authenticated v6 Polls.
+	maxUploadsPerSession        int
+	maxV6PollRequestsPerSession int
 	// stats are monotonic counters surfaced by Server.Stats and the optional
 	// health endpoint. Atomic so the read side never takes sessionsMu.
 	stats struct {
@@ -461,16 +415,19 @@ func newServerState(maxSessions int) *serverState {
 		maxSessions = defaultMaxSessions
 	}
 	return &serverState{
-		sessions:              make(map[string]*meekVirtualConn),
-		pendingSessionConfigs: make(map[string]pendingSessionConfig),
-		perIP:                 make(map[string]int),
-		maxSessions:           maxSessions,
-		maxUploadsPerSession:  maxPumpWorkers,
-		nonces:                newNonceWindow(),
-		brutalRates:           make(map[uint64]uint64),
-		brutalConns:           make(map[uint64]net.Conn),
-		brutalConnIDs:         make(map[net.Conn]uint64),
-		stopCleaner:           make(chan struct{}),
+		sessions:                    make(map[string]*meekVirtualConn),
+		pendingV6Sessions:           make(map[string]pendingV6Session),
+		activeV6Sessions:            make(map[string]*activeV6Session),
+		v6HandshakeLimiter:          newV6HandshakeLimiter(),
+		v6PollActive:                make(chan struct{}, v6PollMaxConcurrent),
+		perIP:                       make(map[string]int),
+		maxSessions:                 maxSessions,
+		maxUploadsPerSession:        maxPumpWorkers,
+		maxV6PollRequestsPerSession: maxPollWorkersLimit,
+		brutalRates:                 make(map[uint64]uint64),
+		brutalConns:                 make(map[uint64]net.Conn),
+		brutalConnIDs:               make(map[net.Conn]uint64),
+		stopCleaner:                 make(chan struct{}),
 	}
 }
 
@@ -748,6 +705,39 @@ func (st *serverState) SessionIDs() []string {
 // whether the session existed. In-flight polls for the session fail on their
 // next round; the client re-establishes if it is still alive.
 func (st *serverState) Kick(id string) bool {
+	st.sessionsMu.RLock()
+	active := st.activeV6Sessions[id]
+	st.sessionsMu.RUnlock()
+	if active != nil {
+		if !active.beginClosing() {
+			return false
+		}
+		active.mu.Lock()
+		st.sessionsMu.Lock()
+		if st.activeV6Sessions[id] != active {
+			st.sessionsMu.Unlock()
+			active.mu.Unlock()
+			return false
+		}
+		delete(st.activeV6Sessions, id)
+		active.closed = true
+		vConn := active.vConn
+		active.vConn = nil
+		if vConn != nil {
+			st.removeSessionLocked(id)
+		}
+		st.sessionsMu.Unlock()
+		active.mu.Unlock()
+		st.stats.sessionsKicked.Add(1)
+		st.events.emit(SessionClosed{SessionID: id, Reason: "kicked"})
+		st.lg().Debug("👢 [Server] session kicked by administrator", zap.String("session", id))
+		if vConn != nil {
+			vConn.kicked.Store(true)
+			_ = vConn.Close()
+		}
+		return true
+	}
+
 	st.sessionsMu.Lock()
 	v, ok := st.sessions[id]
 	if ok {
@@ -756,9 +746,6 @@ func (st *serverState) Kick(id string) bool {
 	st.sessionsMu.Unlock()
 	if ok {
 		st.stats.sessionsKicked.Add(1)
-		// Mark the kick so a streaming downlink ends its response WITHOUT the
-		// close marker: marker means "session over, stop reconnecting", while
-		// a kicked client must transparently re-establish (poll parity).
 		v.kicked.Store(true)
 		st.lg().Debug("👢 [Server] session kicked by administrator", zap.String("session", id))
 		v.Close()
@@ -769,22 +756,26 @@ func (st *serverState) Kick(id string) bool {
 // KickAll closes and removes every registered session. Returns the number of
 // sessions kicked.
 func (st *serverState) KickAll() int {
-	st.sessionsMu.Lock()
-	victims := make([]*meekVirtualConn, 0, len(st.sessions))
-	for id, v := range st.sessions {
-		victims = append(victims, v)
-		st.removeSessionLocked(id)
+	st.sessionsMu.RLock()
+	seen := make(map[string]struct{}, len(st.activeV6Sessions)+len(st.sessions))
+	for id := range st.activeV6Sessions {
+		seen[id] = struct{}{}
 	}
-	st.sessionsMu.Unlock()
-	for _, v := range victims {
-		v.kicked.Store(true)
-		v.Close()
+	for id := range st.sessions {
+		seen[id] = struct{}{}
 	}
-	if len(victims) > 0 {
-		st.stats.sessionsKicked.Add(uint64(len(victims)))
-		st.lg().Debug("👢 [Server] all sessions kicked by administrator", zap.Int("count", len(victims)))
+	st.sessionsMu.RUnlock()
+
+	kicked := 0
+	for id := range seen {
+		if st.Kick(id) {
+			kicked++
+		}
 	}
-	return len(victims)
+	if kicked > 0 {
+		st.lg().Debug("👢 [Server] all sessions kicked by administrator", zap.Int("count", kicked))
+	}
+	return kicked
 }
 
 // startSessionCleaner launches the idle-session reaper for this state. The
@@ -810,7 +801,8 @@ func (st *serverState) startSessionCleaner() {
 }
 
 func (st *serverState) sweepIdleSessions() {
-	now := time.Now().Unix()
+	wallNow := time.Now()
+	now := wallNow.Unix()
 
 	// Collect first, then act without holding sessionsMu. Closing a session
 	// takes its own locks (readCond/writeBuf) and wakes parked goroutines;
@@ -820,13 +812,65 @@ func (st *serverState) sweepIdleSessions() {
 	st.sessionsMu.Lock()
 	var victims []*meekVirtualConn
 	for id, v := range st.sessions {
+		// A v6 bridge is owned by its active v6 session and is reaped with
+		// that session below, under the v6 lifetime lock.
+		if _, isV6 := st.activeV6Sessions[id]; isV6 {
+			continue
+		}
 		if now-v.lastActive.Load() > int64(sessionIdleTimeout.Seconds()) {
 			st.lg().Debug("🧹 [Cleaner] found an idle session, reclaiming resources", zap.String("session", id))
 			st.removeSessionLocked(id)
 			victims = append(victims, v)
 		}
 	}
+
+	// Snapshot v6 candidates while holding the registry lock, but do not
+	// acquire an active-session lock here: Close takes active.mu before
+	// sessionsMu, so reversing that order would deadlock.
+	type v6ReapCandidate struct {
+		id     string
+		active *activeV6Session
+	}
+	var v6Candidates []v6ReapCandidate
+	for id, active := range st.activeV6Sessions {
+		if now-active.lastActive.Load() > int64(sessionIdleTimeout.Seconds()) {
+			v6Candidates = append(v6Candidates, v6ReapCandidate{id: id, active: active})
+		}
+	}
+	st.expirePendingV6SessionsLocked(wallNow)
 	st.sessionsMu.Unlock()
+
+	// Retire v6 sessions using the same active.mu -> sessionsMu lock order as
+	// authenticated Close. Remove the associated bridge from the legacy
+	// registry atomically with the v6 registry entry, then close it outside
+	// both locks so blocked readers and long-polls are released safely.
+	for _, candidate := range v6Candidates {
+		active := candidate.active
+		if !active.beginRetireIfIdle(now, int64(sessionIdleTimeout.Seconds())) {
+			continue
+		}
+		active.mu.Lock()
+		st.sessionsMu.Lock()
+		if st.activeV6Sessions[candidate.id] != active {
+			st.sessionsMu.Unlock()
+			active.mu.Unlock()
+			continue
+		}
+		delete(st.activeV6Sessions, candidate.id)
+		active.closed = true
+		vConn := active.vConn
+		active.vConn = nil
+		if vConn != nil {
+			st.removeSessionLocked(candidate.id)
+		}
+		st.sessionsMu.Unlock()
+		active.mu.Unlock()
+		st.events.emit(SessionClosed{SessionID: candidate.id, Reason: "reaped"})
+		st.stats.sessionsReaped.Add(1)
+		if vConn != nil {
+			_ = vConn.Close()
+		}
+	}
 
 	for _, v := range victims {
 		st.events.emit(SessionClosed{SessionID: v.sessionID, Reason: "reaped"})
@@ -860,6 +904,8 @@ func (st *serverState) sweepAllSessions() {
 		st.removeSessionLocked(id)
 		victims = append(victims, v)
 	}
+	clear(st.pendingV6Sessions)
+	clear(st.activeV6Sessions)
 	st.sessionsMu.Unlock()
 
 	for _, v := range victims {

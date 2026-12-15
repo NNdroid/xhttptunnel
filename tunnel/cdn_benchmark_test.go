@@ -17,7 +17,7 @@ func BenchmarkXHTTPTunnel_ThroughCDN_72KB(b *testing.B) {
 
 	echoAddr, closeEcho := startTCPEchoServer(b)
 	defer closeEcho()
-	origin, err := ListenXHTTP(ctx, "127.0.0.1:0", "/stream", "benchmark-secret", "", "", "")
+	origin, err := ListenXHTTP(ctx, "127.0.0.1:0", "/stream", "8102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", "", "", "")
 	if err != nil {
 		b.Fatalf("start origin: %v", err)
 	}
@@ -31,7 +31,7 @@ func BenchmarkXHTTPTunnel_ThroughCDN_72KB(b *testing.B) {
 		b.Fatalf("parse CDN URL: %v", err)
 	}
 	conn, err := DialXHTTP(ctx, cdnURL, &DialConfig{
-		Password:   "benchmark-secret",
+		Password:   "8102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
 		Path:       "/stream",
 		ALPN:       "h1",
 		StreamMode: "poll", // the buffered fake CDN stalls the stream probe; poll is the measured baseline

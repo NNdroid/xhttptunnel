@@ -117,7 +117,7 @@ func TestStreamResumesAfterServerRestart(t *testing.T) {
 		}
 	}()
 
-	const secret = "restart-secret"
+	const secret = "ddeeff00112233445566778899aabbccddeeff00112233445566778899aabbcc"
 	newServer := func(listen string) *Server {
 		srv, err := NewServer(ServerConfig{
 			Listen: "tcp://" + listen,

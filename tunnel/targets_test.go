@@ -44,7 +44,7 @@ var helperSeq atomic.Uint64
 func startTunnelServer(t testing.TB, ctx context.Context, alpn string) (*url.URL, *DialConfig) {
 	t.Helper()
 	const (
-		secret = "matrix-secret"
+		secret = "ff00112233445566778899aabbccddeeff00112233445566778899aabbccddee"
 		path   = "/stream"
 	)
 

@@ -3,7 +3,6 @@ package tunnel
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"fmt"
 	"io"
 	"net"
@@ -379,53 +378,6 @@ func (rb *reliableBuffer) copyRangeLocked(dst []byte, start int) {
 	}
 }
 
-// getStreamFrame copies from the reliable ring straight into the wire frame,
-// avoiding the intermediate pooled payload and its second bulk copy.
-func (rb *reliableBuffer) getStreamFrame(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte) ([]byte, uint64, error) {
-	return rb.getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack, maxLen, scratch, 0)
-}
-
-func (rb *reliableBuffer) getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte, trailer int) ([]byte, uint64, error) {
-	rb.mu.Lock()
-	seq, length, start := rb.sliceRangeLocked(remoteAck, dispatchSeq, maxLen)
-	if length == 0 {
-		rb.mu.Unlock()
-		return nil, seq, nil
-	}
-	// The band measures the wire object, envelope header included: with the
-	// frame layer no longer padding (padInTransport), this is the only pad a
-	// streamed frame carries and it must account for all 22 header bytes.
-	pad := padLenFor(streamEnvelopeHeader + length + trailer)
-	frame := streamFrameStorageWithTrailer(scratch, seq, ack, length, pad, trailer)
-	rb.copyRangeLocked(frame[streamEnvelopeHeader+pad:], start)
-	if !rb.pendingBeyond(seq + uint64(length)) {
-		rb.cond.Broadcast()
-	}
-	rb.mu.Unlock()
-	_, err := rand.Read(frame[streamEnvelopeHeader : streamEnvelopeHeader+pad])
-	return frame, seq, err
-}
-
-// getAuthenticatedStreamFrame builds a reliable-buffer frame and appends its
-// directional authentication tag. The payload is MACed in place without an
-// intermediate copy; the returned buffer owns both payload and tag.
-func (rb *reliableBuffer) getAuthenticatedStreamFrame(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch, key []byte) ([]byte, uint64, error) {
-	state, err := newStreamFrameMACState(key)
-	if err != nil {
-		return nil, dispatchSeq, err
-	}
-	return rb.getAuthenticatedStreamFrameWithState(remoteAck, dispatchSeq, ack, maxLen, scratch, state)
-}
-
-func (rb *reliableBuffer) getAuthenticatedStreamFrameWithState(remoteAck, dispatchSeq, ack uint64, maxLen int, scratch []byte, state *streamFrameMACState) ([]byte, uint64, error) {
-	frame, seq, err := rb.getStreamFrameWithTrailer(remoteAck, dispatchSeq, ack, maxLen, scratch, streamFrameAuthTagSize)
-	if err != nil || len(frame) == 0 {
-		return frame, seq, err
-	}
-	frame, err = appendStreamFrameMACWithState(frame, state)
-	return frame, seq, err
-}
-
 func (rb *reliableBuffer) sliceRangeLocked(remoteAck uint64, dispatchSeq uint64, maxLen int) (uint64, int, int) {
 	// Discard data the peer has already acknowledged (advance the tail cursor)
 	freed := false
@@ -561,9 +513,13 @@ func (rb *reliableBuffer) waitLongPoll(ctx context.Context, timeout time.Duratio
 // peer's ack) does NOT wake the caller — that state drains via acks, and
 // waking on it would busy-loop a streaming writer.
 func (rb *reliableBuffer) waitDispatchable(ctx context.Context, timeout time.Duration, dispatchSeq uint64) {
+	rb.waitDispatchableUntil(ctx, timeout, dispatchSeq, nil)
+}
+
+func (rb *reliableBuffer) waitDispatchableUntil(ctx context.Context, timeout time.Duration, dispatchSeq uint64, shouldWake func() bool) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
-	if rb.pendingBeyond(dispatchSeq) || rb.closed || ctx.Err() != nil {
+	if rb.pendingBeyond(dispatchSeq) || rb.closed || ctx.Err() != nil || (shouldWake != nil && shouldWake()) {
 		return
 	}
 	stopCtx := context.AfterFunc(ctx, func() { rb.broadcast() })
@@ -643,13 +599,6 @@ type meekVirtualConn struct {
 	local            net.Addr
 	remote           net.Addr
 
-	// namer resolves this session's protocol header names. Only the client uses
-	// this field: it is set once at dial time. The server deliberately keeps no
-	// namer on the session — with multiple PSKs, each request can authenticate
-	// under a different key, and that request's response must use its own
-	// namer. Server stream handlers take the namer as an argument instead.
-	namer headerNamer
-
 	readCond *sync.Cond
 	readBuf  bytes.Buffer
 	// readBufBusyAt is the last time readBuf held data. bytes.Buffer never
@@ -678,6 +627,7 @@ type meekVirtualConn struct {
 
 	logField       *zap.Logger
 	closedFlag     atomic.Bool // set once Close() wins; safe to read without the lock
+	readClosed     atomic.Bool // client has half-closed its uplink; queued bytes remain readable
 	closeRequested atomic.Bool // graceful stop: ship what is queued, then exit
 	kicked         atomic.Bool // set by Kick: the downlink must NOT send a close marker, so the client re-establishes
 	// padInTransport means the wire form itself carries the padding — the
@@ -715,13 +665,14 @@ type meekVirtualConn struct {
 	// owner and rewinds the cursor to the peer's last acknowledged byte, so
 	// nothing the old owner had in flight can be lost (the peer dedups
 	// re-sent bytes by sequence number).
-	downWriter   atomic.Pointer[downWriterTicket]
-	downPeerAck  atomic.Uint64 // peer's ack of our downlink stream (client-reported)
-	uploads      atomic.Int32  // admitted bounded poll producers
-	streamUp     atomic.Int32  // retained for compatibility with existing alignment tests
-	streamUplink atomic.Pointer[streamUplinkTicket]
-	streamReady  chan struct{} // initial stream POST passed authentication/admission
-	streamOnce   sync.Once
+	downWriter      atomic.Pointer[downWriterTicket]
+	downPeerAck     atomic.Uint64 // peer's ack of our downlink stream (client-reported)
+	downDispatchGen atomic.Uint64 // bumped whenever downDispatchSeq rewinds
+	uploads         atomic.Int32  // admitted bounded poll producers
+	streamUp        atomic.Int32  // retained for compatibility with existing alignment tests
+	streamUplink    atomic.Pointer[streamUplinkTicket]
+	streamReady     chan struct{} // initial stream POST passed authentication/admission
+	streamOnce      sync.Once
 
 	budget      *bufferBudget
 	reservation int64
@@ -790,6 +741,7 @@ func (c *meekVirtualConn) AcquireDownWriter(t *downWriterTicket) {
 	c.downWindowMu.Lock()
 	if ack := c.downPeerAck.Load(); ack < c.downDispatchSeq {
 		c.downDispatchSeq = ack
+		c.downDispatchGen.Add(1)
 	}
 	c.downWriter.Store(t)
 	c.downWindowMu.Unlock()
@@ -866,7 +818,7 @@ func (c *meekVirtualConn) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	for c.readBuf.Len() == 0 && !c.isClosed() && !deadlineExpired(c.readDeadline) {
+	for c.readBuf.Len() == 0 && !c.isClosed() && !c.readClosed.Load() && !c.closeRequested.Load() && !deadlineExpired(c.readDeadline) {
 		// About to park with nothing to hand over: give back a peak-sized
 		// reassembly array if the session has been quiet for a while. The
 		// grace period keeps a bursty-but-active session from trading its
@@ -876,7 +828,7 @@ func (c *meekVirtualConn) Read(p []byte) (int, error) {
 		}
 		c.readCond.Wait()
 	}
-	if c.isClosed() && c.readBuf.Len() == 0 {
+	if (c.isClosed() || c.readClosed.Load() || c.closeRequested.Load()) && c.readBuf.Len() == 0 {
 		return 0, io.EOF
 	}
 	if deadlineExpired(c.readDeadline) {
@@ -897,6 +849,21 @@ func (c *meekVirtualConn) Read(p []byte) (int, error) {
 
 func (c *meekVirtualConn) isClosed() bool { return c.closedFlag.Load() }
 
+// CloseRead half-closes the client-to-target direction. Bytes already accepted
+// remain readable by the target bridge; subsequent reads return EOF once they
+// are drained, while the target-to-client write direction remains available.
+func (c *meekVirtualConn) CloseRead() error {
+	if c == nil {
+		return nil
+	}
+	if c.readClosed.CompareAndSwap(false, true) {
+		c.readCond.L.Lock()
+		c.readCond.Broadcast()
+		c.readCond.L.Unlock()
+	}
+	return nil
+}
+
 // requestClose asks the polling goroutines to hand over whatever is still
 // queued — most importantly an EOF/close frame — and then stop. Resources are
 // not released here; Close() still has to run once the pump has exited.
@@ -909,6 +876,9 @@ func (c *meekVirtualConn) requestClose() {
 				close(c.closedCh)
 			}
 		})
+		c.readCond.L.Lock()
+		c.readCond.Broadcast()
+		c.readCond.L.Unlock()
 		c.writeBuf.broadcast()
 	}
 }
@@ -979,6 +949,18 @@ func (c *meekVirtualConn) PutReadData(seq uint64, data []byte) uint64 {
 // capacity. Cancellation releases its payload without closing the session;
 // the peer can retransmit from the returned cumulative acknowledgement.
 func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, data []byte) (uint64, error) {
+	return c.putReadDataContext(ctx, seq, data, false)
+}
+
+// PutReadDataContextStrict additionally rejects conflicting overlapping
+// retransmissions while their original bytes remain in the bounded receive
+// buffers. The authenticated v6 Poll path uses this to make replay handling
+// deterministic without changing legacy transport overlap semantics.
+func (c *meekVirtualConn) PutReadDataContextStrict(ctx context.Context, seq uint64, data []byte) (uint64, error) {
+	return c.putReadDataContext(ctx, seq, data, true)
+}
+
+func (c *meekVirtualConn) putReadDataContext(ctx context.Context, seq uint64, data []byte, strictOverlap bool) (uint64, error) {
 	c.readCond.L.Lock()
 	before := c.nextReadSeq
 	defer func() {
@@ -1003,8 +985,13 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 		if err := ctx.Err(); err != nil {
 			return c.nextReadSeq, err
 		}
-		if c.isClosed() {
+		if c.isClosed() || c.readClosed.Load() {
 			return c.nextReadSeq, io.ErrClosedPipe
+		}
+		if strictOverlap {
+			if err := c.validateReceiveOverlapLocked(seq, data); err != nil {
+				return c.nextReadSeq, err
+			}
 		}
 		if seq < c.nextReadSeq {
 			skip := c.nextReadSeq - seq
@@ -1107,6 +1094,43 @@ func (c *meekVirtualConn) PutReadDataContext(ctx context.Context, seq uint64, da
 		}
 		c.readCond.Wait()
 	}
+}
+
+// validateReceiveOverlapLocked rejects conflicting retransmissions while the
+// original bytes are still retained in the unread buffer or OOO cache.
+// Bytes already consumed by the application are intentionally outside this
+// bounded comparison window.
+func (c *meekVirtualConn) validateReceiveOverlapLocked(seq uint64, data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	end := seq + uint64(len(data))
+
+	readEnd := c.nextReadSeq
+	readStart := readEnd - uint64(c.readBuf.Len())
+	if overlapStart := max(seq, readStart); overlapStart < min(end, readEnd) {
+		overlapEnd := min(end, readEnd)
+		incoming := data[int(overlapStart-seq):int(overlapEnd-seq)]
+		buffered := c.readBuf.Bytes()[int(overlapStart-readStart):int(overlapEnd-readStart)]
+		if !bytes.Equal(incoming, buffered) {
+			return fmt.Errorf("tunnel: conflicting retransmission at sequence %d", overlapStart)
+		}
+	}
+
+	for existingSeq, existing := range c.oooBuf {
+		existingEnd := existingSeq + uint64(len(existing))
+		overlapStart := max(seq, existingSeq)
+		overlapEnd := min(end, existingEnd)
+		if overlapStart >= overlapEnd {
+			continue
+		}
+		incoming := data[int(overlapStart-seq):int(overlapEnd-seq)]
+		buffered := existing[int(overlapStart-existingSeq):int(overlapEnd-existingSeq)]
+		if !bytes.Equal(incoming, buffered) {
+			return fmt.Errorf("tunnel: conflicting retransmission at sequence %d", overlapStart)
+		}
+	}
+	return nil
 }
 
 func (c *meekVirtualConn) notifyReceive() {

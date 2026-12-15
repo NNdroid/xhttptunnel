@@ -37,7 +37,7 @@ func TestXHTTPTunnel_E2E_TCP(t *testing.T) {
 
 	// 2. Start the XHTTP server
 	serverLnAddr := "127.0.0.1:0"
-	token := "test-secret"
+	token := "22113344556677889900aabbccddeeff22113344556677889900aabbccddeeff"
 	path := "/stream"
 
 	xl, err := ListenXHTTP(ctx, serverLnAddr, path, token, "", "", "")
@@ -154,7 +154,8 @@ func bulkIntegrityOver(t *testing.T, alpn, serverLnAddr string) {
 		}
 	}()
 
-	xl, err := ListenXHTTP(ctx, serverLnAddr, "/stream", "test-secret", "", "", "")
+	const bulkPSK = "22113344556677889900aabbccddeeff22113344556677889900aabbccddeeff"
+	xl, err := ListenXHTTP(ctx, serverLnAddr, "/stream", bulkPSK, "", "", "")
 	if err != nil {
 		t.Fatalf("Failed to listen XHTTP: %v", err)
 	}
@@ -183,7 +184,7 @@ func bulkIntegrityOver(t *testing.T, alpn, serverLnAddr string) {
 
 	serverURL, _ := url.Parse("http://" + xl.Addr().String() + "/stream")
 	clientConn, err := DialXHTTP(ctx, serverURL, &DialConfig{
-		Password: "test-secret",
+		Password: bulkPSK,
 		Path:     "/stream",
 		ALPN:     alpn,
 	}, echoAddr, "tcp")
@@ -248,7 +249,7 @@ func TestXHTTPTunnel_E2E_UDP(t *testing.T) {
 
 	// 2. Start the XHTTP server
 	serverLnAddr := "127.0.0.1:0"
-	token := "test-secret"
+	token := "22113344556677889900aabbccddeeff22113344556677889900aabbccddeeff"
 	path := "/stream"
 
 	xl, err := ListenXHTTP(ctx, serverLnAddr, path, token, "", "", "")

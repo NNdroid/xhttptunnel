@@ -52,11 +52,13 @@ curl -fsSL https://raw.githubusercontent.com/NNdroid/xhttptunnel/main/scripts/in
   aborting; `--no-auto-ip` skips the probe entirely. The resolved host is also
   passed to `gen-uri` as `-host`, and `GEN_URI_HOST` / `GEN_URI_PIN` still take
   precedence over it.
-- **PSK**: without `--psk` a server generates a fresh 256-bit token and prints
-  it once; a client installs *no* PSK and will not invent one, because a
-  freshly generated secret could never authenticate. `--psk ""` writes an empty
-  value the binary refuses to start with — there is no open mode. Published
-  placeholder tokens are rejected.
+- **PSK**: without `--psk` a server generates a fresh 256-bit key (64 hex chars) and prints
+  it once; a client must be provisioned with the server's PSK; it never invents one,
+  because a freshly generated secret could never authenticate. Generated client
+  and server configs use protocol v6 (Noise/AEAD); `--psk ""` is rejected by the installer before a config is written — there
+  is no open mode. Client installs require the server's existing PSK and write
+  `protocol_version: 6`; server installs generate a 256-bit key by default. Published
+  placeholder keys are rejected.
 - **Target policy**: `--no-public-targets` (the default) writes an
   `allowed_targets` allowlist of `127.0.0.1:` and `localhost:`, so a leaked PSK
   can only reach loopback services. `--allow-public-targets` writes an empty
@@ -79,6 +81,13 @@ generated secret could never authenticate. `--non-interactive` skips the
 prompts, and it is also selected automatically when stdin is not a terminal, so
 piped installs never hang. `--yes` skips just the confirmation prompt.
 `install.sh --help` lists all flags.
+
+**Share-link protocol limitation.** The Stun `stun://` profile has no
+`protocol_version` field and cannot carry v6 32-byte PSK credentials. `gen-uri`
+therefore refuses v6 client configs rather than emitting a QR code that silently
+loses its Noise/AEAD settings. When generating from a server config, it warns
+that the Stun QR cannot carry xhttptunnel v6 configuration. This is a format
+limitation; it does not change or extend the Stun importer.
 
 Other actions: `reconfig [server|client]` re-runs the wizard without touching
 the binary or the systemd unit; `uri` / `qr` prints the Stun share URI and QR
@@ -127,7 +136,7 @@ xhttptunnel gen-config -mode server > config.server.json
 
 # Client: keeps the placeholder on purpose. A client must not invent a secret,
 # or the file would fail every handshake; the binary refuses to start instead.
-xhttptunnel gen-config -mode client > config.client.json
+xhttptunnel gen-config -mode client > config.client.json  # protocol_version 6; replace the placeholder PSK
 
 xhttptunnel gen-config -mode server -o /etc/xhttptunnel/config.server.json   # mode 0600
 xhttptunnel gen-config -mode server -docs=false                              # drop _description/_fields
@@ -208,14 +217,8 @@ list (which strips `Date`, `Server`, `X-Pad` and every `X-Accel-*` header from
 the upstream response), so no `proxy_pass_header` directive is needed in either
 direction.
 
-- *Request* — `X-Auth-Token`, `X-Req-Id`, `X-Req-Sig`, `X-Body-Sig`,
-  `X-Features`, `X-Ver`, `X-Route`, `X-Net`, `X-Trace`, `X-Pos`, `X-Cursor`,
-  `X-Offset`, `X-Retries`, `X-Mode`, `X-Resume`, `X-Probe`, plus
-  the camouflage headers `User-Agent`, `Accept`, `Accept-Encoding`,
-  `Cache-Control`, `Pragma`, `Content-Type`.
-- *Response* — `X-Ver`, `X-Pos`, `X-Cursor`, `X-Offset`, `X-Trace`,
-  `X-Features`, `X-Resp-Sig`, `X-Wait`, `X-Mode-Accepted`, `X-Sync`,
-  `X-Fresh`, plus `Cache-Control`, `Pragma`, `Expires`, `X-Accel-Buffering`.
+- *Request* — v6 endpoints route via opaque `POST /<path>/<v6-subpath>` and `GET /<path>/<v6-subpath>` requests with `X-Packet` encrypted metadata / route capsules (legacy `X-Auth-Token`, `X-Req-Id`, `X-Req-Sig`, `X-Body-Sig`, `X-Route`, `X-Net` request headers have been removed in the v6 hard cutover), plus standard camouflage headers `User-Agent`, `Accept`, `Accept-Encoding`, `Cache-Control`, `Pragma`, `Content-Type`.
+- *Response* — opaque encrypted AEAD records and `X-Packet` control records, plus `Cache-Control`, `Pragma`, `Expires`, `X-Accel-Buffering`.
 
 `X-Wait` tells the client how long this server parks an
 idle poll, in seconds. It is a hint, not a credential: a client that never
@@ -332,7 +335,7 @@ journalctl -u xhttptunnel -f   # View live logs
 | `target` | `string` | server `"tcp://127.0.0.1:22"`, client `"127.0.0.1:22"` | Target service address. Server: the scheme is required — it is the dial address and it selects the protocol (`tcp://127.0.0.1:22`, `udp://127.0.0.1:51820`). Client: bare `host:port`, no scheme — it goes to the server verbatim as `X-Route` while the protocol travels separately in `X-Net`, and any scheme you add is stripped before the dial rather than honoured. |
 | `default_target` / `forward` | `string` | — | Aliases for `target` (server / client respectively); cross-filled when `target` is set. |
 | `path` | `string` | `"/stream"` | Custom Split-HTTP proxy path. |
-| `psk` | `string` | none | Pre-shared key / token (aliases `token`/`auth_token`). CLI subcommands require an explicit non-placeholder value; an empty value is refused at startup — there is no open mode. |
+| `psk` | `string` | none | Required pre-shared key or keyring: 1–8 unique 32-byte random keys encoded as canonical 64-character hex or unpadded Base64URL, comma-separated without whitespace. Keep old keys until all sessions created with them drain; removing one immediately invalidates its route capsules. Empty, `token`/`auth_token` aliases, and legacy passphrases are refused; there is no open mode. |
 | `cert` / `key` | `string` | `""` | TLS certificate / private key files. Both empty = cleartext origin (behind a TLS-terminating CDN). |
 | `selfsign` | `bool` | `false` | Auto-generate a self-signed TLS certificate if `cert`/`key` are omitted. The sample server config enables it. |
 | `selfsign_cn` | `string` | `"www.bing.com"` | Common Name (SNI) for generated certificate. |
@@ -340,7 +343,8 @@ journalctl -u xhttptunnel -f   # View live logs
 | `sni` | `string` | server host | TLS SNI disguise (client). |
 | `host` | `string` | server host | HTTP `Host` header disguise (client). |
 | `alpn` | `string` | `"auto"` | Transport selection: `h3`, `h2`, `h1`, or `auto` (probe HTTP/3, fall back). |
-| `stream_mode` | `string` | `"auto"` | Client downlink transport: `auto` (negotiate), `poll` (legacy long-poll), or `stream` (force streaming downlink). |
+| `stream_mode` | `string` | `"auto"` | Client transport: `auto` (negotiates v6 Poll), `poll` (v6 multi-request long-poll), or `stream` (v6 authenticated GET/POST stream pair). |
+| `protocol_version` | `int` | `6` | Client wire protocol: only `6` (Noise/AEAD) is supported and requires a canonical 32-byte PSK. |
 | `window_size_mb` | `int` | `0` | Reliable send window per session in MiB: `0` preserves 8 MiB; explicit sizes are 1–64. Available on client and server; the peers do not need matching windows. |
 | `buffer_budget_mb` | `int` | `0` | Server admission budget in MiB for active tunnel buffers. `0` preserves the existing session-count limit. A nonzero value reserves each send window, conservative receive capacity and frame scratch before admitting a session; insufficient capacity returns HTTP 503. Excludes HTTP/TLS/QUIC buffers, stacks and total process RSS. |
 | `fingerprint` | `string` | `""` | SHA-256 certificate pin, required for self-signed TLS. Empty uses the system CA roots plus SNI hostname verification, which is appropriate for ordinary CDN HTTPS. `gen-uri` reads this field when building a share URI, or derives it from `cert` when the field is empty. |
@@ -355,33 +359,112 @@ journalctl -u xhttptunnel -f   # View live logs
 | `allowed_targets` | `[]string` | `[]` | Server: restrict client-requested targets. Each entry is `host:port`, `:port`, `host:`, `[host]` or `*` — an unbracketed IPv6 literal is rejected because its colons are ambiguous, so write `[::1]:22` or `[::1]` — optionally prefixed `tcp://` / `udp://` to admit only that protocol (`udp://:53` = UDP DNS on any host; `tcp://192.168.1.10:` = TCP on any port of that host; a scheme-less `127.0.0.1:` admits either; the prefix is a protocol gate only and is never part of the address that gets dialed). An entry that cannot be parsed matches nothing rather than widening the policy. Enforcement runs at session creation, so a custom `Handler` sees only allowlisted targets too. Empty = allow all. |
 | `trust_proxy_headers` | `bool` | `false` | Server: honour `CF-Connecting-IP`/`X-Forwarded-For`/`X-Real-IP` for client-address logging. Enable only behind a trusted proxy that strips them. |
 | `health_path` | `string` | `""` | Server: when set (e.g. `/healthz`), expose an unauthenticated JSON stats snapshot (`Server.Stats`) on the tunnel listener. Empty = disabled. Intended for localhost / operator listeners. |
-| `min_proto_version` | `int` | `0` | Server: reject (HTTP 426) clients advertising an `X-Ver` below this, to retire an old wire generation or the legacy credential scheme fleet-wide. `0` accepts all clients, including header-less legacy ones. Setting it to `2` forces the signed-nonce scheme: a client advertising version 2 is admitted only by signature, which closes the bare-token fallback. Setting it to `3` additionally retires every generation whose metadata and bodies are outside the signature. Setting it to `4` requires authenticated Stream frames. |
+| `min_proto_version` | `int` | `0` | Reserved minimum protocol version check (`0` or `<= 6` accepts v6 clients; values above `6` reject with HTTP 426). |
 | `brutal` | object | `{enabled: false}` | Cap the send rate of the tunnel's **TCP** sockets with [TCP Brutal](https://github.com/beef92/tcp-brutal) (a Linux kernel module; inert on other platforms). See [TCP Brutal & bandwidth exchange](#tcp-brutal--bandwidth-exchange). |
 
 For a direct TLS deployment, `:8443` (or `tcp+udp://:8443`) starts HTTPS and HTTP/3 on the same port. Use `tcp://127.0.0.1:8443` for a cleartext CDN origin; without a certificate/key the server intentionally does not bind UDP or advertise HTTP/3.
 
 ### Per-session transport configuration
 
-Current clients and servers perform an authenticated config exchange on the
-configured tunnel path's `/.well-known/session-config` child path before the
-first data request. It does not allocate a tunnel session. The server returns a
-PSK-authenticated answer; the first data request must echo that answer before
-the server consumes the pending config and allocates the session. This keeps
-chunk size, reliable window, poll-worker limit, long-poll timeout, transport
-mode and body-padding capability fixed for that session. Chunk/window/worker
-limits use the smaller offer, the server controls the long-poll timeout, and
-transport mode follows the client's preference. If an older server does not
-advertise this exchange, the client falls back to the legacy data path.
+Every v6 session negotiates its parameters inside the Noise IKpsk2-authenticated
+handshake (`Server.handleV6Handshake` / `handleV6Confirm`). Chunk size,
+reliable window, max concurrent poll requests, long-poll timeout, and
+stream/poll transport mode are sealed under AEAD rather than sent in cleartext
+headers or `/.well-known/session-config`. There is no fallback to the removed
+legacy v5 data path.
+
+### v6 concurrent Poll requests
+
+The v6 Poll client uses a buffer-driven bounded scheduler. While the send
+buffer contains unacknowledged data and a request slot is available, it submits
+another authenticated POST without waiting for earlier responses. Each request
+owns a distinct byte range; responses may arrive out of order, while the
+receiver's cumulative byte ACK and bounded out-of-order buffer preserve
+exactly-once stream delivery. Downlink ingestion is decoupled from request
+completion so a later response waiting for receive capacity cannot prevent an
+earlier missing range from being processed. The scheduler also bounds the
+unacknowledged byte window by the negotiated receive window and the receiver's
+out-of-order budget. This byte window is independent of the request-count
+limit, so a completed HTTP request can free a worker and trigger another Poll
+even before the cumulative ACK advances. A failed request retries its original
+range rather than allocating a new stream offset. Increase the client's
+`WindowSizeMB` request and ensure the server's `MaxWindowSizeMB` ceiling is
+high enough to allow a larger unacknowledged byte window.
+
+The client exposes `MaxConcurrentPollRequests` on `ClientConfig` and
+`DialConfig`. It is the requested ceiling (0 = default 8), not a promise that
+all slots are always active. The client starts at the negotiated ceiling,
+recovers by one slot after successful low-latency responses, and halves the
+active limit on request failures or a significant RTT spike (AIMD). It never exceeds
+the authenticated negotiated limit.
+
+The server exposes `MaxPollRequestsPerSession` on `ServerConfig`. This is a
+server-side admission ceiling (0 = protocol maximum 32), not a second desired
+concurrency setting. The server also applies a global active-Poll admission
+limit (128 requests) alongside its session, per-IP and buffer-budget limits.
+Older server API/config `MaxConcurrentPollRequests` remains accepted as a
+deprecated alias for `MaxPollRequestsPerSession`.
+
+| Value | Behavior |
+| ---: | --- |
+| `0` | Automatic default: 8 |
+| `1` | Serial single-flight Poll |
+| `2–32` | Maximum concurrent in-flight Poll requests |
+
+The negotiated ceiling is the lower of the client's requested value and the
+server's per-session cap. It is independent of HTTP version: H1 uses concurrent
+connections, while H2 and H3 can multiplex requests. The setting affects Poll
+mode only. Stream mode uses independent authenticated sessions for concurrent
+local application connections, bounded by the client's `MaxConns` and the
+server's session limits.
+
+`MaxPollWorkers` remains the legacy client Poll limit and supplies the v6
+client-request fallback only when `MaxConcurrentPollRequests` is zero.
+`MaxUploadsPerSession` remains the legacy server Poll handler limit and no
+longer controls v6.
+
+Example:
+
+```go
+client, err := tunnel.NewClient(tunnel.ClientConfig{
+    ServerURL:                 serverURL,
+    PSK:                       psk,
+    ProtocolVersion:           6,
+    StreamMode:                "poll",
+    MaxConcurrentPollRequests: 8,
+})
+if err != nil {
+    return err
+}
+conn, err := client.DialV6Context(ctx, "tcp", target)
+if err != nil {
+    return err
+}
+defer conn.Close()
+```
+
+Set `ServerConfig.MaxPollRequestsPerSession` to the server's admission
+ceiling. A value of 1 on either side limits the negotiated session to serial
+Poll requests.
+
+Chunk size and window size now follow the same request/ceiling model. The
+client's `ChunkSizeKB` and `WindowSizeMB` are desired values; the server's
+`MaxChunkSizeKB` and `MaxWindowSizeMB` are upper bounds. The authenticated
+handshake negotiates the lower value independently for each parameter. For
+example, a client may request `chunk_size_kb: 512` and
+`window_size_mb: 16`, while the server allows up to
+`max_chunk_size_kb: 900` and `max_window_size_mb: 32`. The client does not
+need to duplicate the server's values.
 
 Size the send window from the bandwidth-delay product, with headroom for ACK
-delivery: a 1 Gbit/s path at 100 ms RTT has about 12 MB in flight, so 16 MiB is
-a reasonable starting point for measurement. Increasing the window reserves
-more memory per active session; it does not increase the bounded receive or
-out-of-order queues. For example, use `window_size_mb: 16` and a server
-`buffer_budget_mb: 512`, then measure sustained uploads, downloads and
-concurrent sessions on the actual path. The admission budget uses conservative
-reservations even for idle sessions, and is released when the session closes.
-`gen-config` exposes these as `-window-size-mb` and `-buffer-budget-mb`.
+delivery: a 1 Gbit/s path at 100 ms RTT has about 12 MB in flight, so a 16 MiB
+client request is a reasonable starting point for measurement. The server's
+`buffer_budget_mb` is validated against `max_window_size_mb`; increasing the
+ceiling can increase reserved memory per active session. The admission budget
+uses conservative reservations even for idle sessions, and is released when
+the session closes. `gen-config` exposes the client request as
+`-window-size-mb` and the server ceiling as `-max-window-size-mb`, with
+corresponding `-chunk-size-kb` / `-max-chunk-size-kb` flags.
 `Server.Stats()` and the health snapshot expose `buffer_reserved_bytes` and
 `buffer_budget_bytes` when a budget is configured.
 
@@ -444,6 +527,67 @@ go get github.com/NNdroid/xhttptunnel/tunnel
 `Client.DialContext` is `net.Dialer`-shaped, so it plugs straight into
 `http.Transport`, gRPC, database drivers — anything that accepts a dial
 function:
+
+#### Noise/AEAD protocol v6
+
+Set `ProtocolVersion: 6` to route the ordinary `Client.DialContext` and
+`Client.DialUDP` APIs through the authenticated Noise/AEAD data plane. The PSK
+must be 32 bytes from a cryptographically secure random generator, encoded as
+64 hexadecimal characters or canonical unpadded Base64URL. It is never sent
+on the wire. v6 is fail-closed: it does not fall back to the legacy HMAC or
+plaintext data paths.
+
+**Encrypted request metadata is mandatory in v6 and is negotiated inside the
+Noise-authenticated handshake.** The client and server both advertise the
+capability; a missing or false capability rejects the handshake rather than
+falling back to cleartext metadata. Poll sequence numbers, acknowledgements,
+retry flags and payload metadata are carried inside AEAD-protected records.
+Stream direction and generation metadata are carried in the encrypted
+`X-Packet` control record; its HTTP header name is only a fixed opaque carrier,
+not a semantic field. No v6 protocol-specific request header may carry a
+cleartext control value. Ordinary HTTP framing headers (for example
+`Content-Type` and `Content-Length`) remain visible because intermediaries
+need them to transport the request. The `s` query value is a fresh PSK-derived ChaCha20-Poly1305 routing
+capsule for every v6 HTTP request. It decrypts at the origin to the existing
+Noise session ID and is bound to the exact HTTP method and endpoint path.
+Consequently, the raw session ID is not exposed in v6 URLs and a passive
+front-end observer cannot correlate requests by a stable `s` value alone.
+The endpoint path, method, timing, source/network metadata and request sizes
+remain observable. A routing capsule only selects a session; the existing
+Noise AEAD record authentication remains mandatory. Keep a PSK in the server
+keyring until all sessions established with it have drained, because later
+route capsules for those sessions are derived from that PSK.
+
+
+`StreamMode: "auto"` and `"poll"` use the authenticated Poll transport.
+Explicit `StreamMode: "stream"` uses one persistent HTTP GET downlink and POST
+uplink, paired by AEAD-authenticated control records and protected by the same
+Noise session record layer. The two directions share the existing target
+connection and bounded sequence/ACK buffers. v6 Stream is deliberately
+one-shot: if either HTTP direction is interrupted, the session is retired and
+the application must establish a new Noise handshake; it never resumes or
+reuses a previous key/record sequence space.
+
+```go
+c, err := tunnel.NewClient(tunnel.ClientConfig{
+	ServerURL:       "https://cdn.example.com:8443/stream",
+	PSK:             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	ProtocolVersion: 6,
+	StreamMode:      "poll",
+})
+if err != nil {
+	log.Fatal(err)
+}
+conn, err := c.DialContext(ctx, "tcp", "127.0.0.1:22")
+if err != nil {
+	log.Fatal(err)
+}
+defer conn.Close()
+```
+
+Use a newly generated 256-bit key for deployment; the fixed value above is
+only a format example. Existing configurations remain on their current
+protocol until explicitly switched to version 6.
 
 ```go
 import "github.com/NNdroid/xhttptunnel/tunnel"
@@ -633,8 +777,7 @@ the cache collapse onto one negotiation: the rest wait for its verdict instead o
 probing in parallel, so a poll-only path sees one probe per burst rather than one
 per connection.
 
-Set `StreamMode: "poll"` to force the legacy mode. `"stream"` requires the
-stream handshake to succeed and fails instead of silently falling back. A
+Set `StreamMode: "poll"` (or `"auto"`) to use v6 multi-request long-polling, or `"stream"` to force the v6 authenticated GET/POST stream pair. A
 transport-only interruption resumes the same server session; if the origin
 restarts, reaps, or kicks that session, the client closes the old application
 connection explicitly because its acknowledged sequence space cannot be
@@ -851,9 +994,9 @@ connection, and the only things that abort startup are configuration mistakes.
 | `cwnd_gain` | `0` → `20` | Congestion window gain in tenths, so `20` = 2.0x. `0` takes the default, above `100` is rejected. |
 | `group_id` | `0` | Non-zero members share `rate` as an aggregate ceiling; `0` = per-connection only. |
 | `group_from_remote` | `false` | Server only. Derives the group from the peer's address. |
-| `bw_exchange` | `false` | Enables the bandwidth exchange protocol. |
-| `bw_advertise` | `0` | Bytes/s this side can ingest, offered to the peer. `0` = don't offer anything (the peer's value is still accepted). |
-| `bw_interval` | `60` | Minimum gap between exchange attempts, in seconds. |
+| `bw_exchange` | `false` | Unsupported in protocol v6 (`true` is rejected at startup). |
+| `bw_advertise` | `0` | Unsupported in protocol v6 (nonzero is rejected when `bw_exchange` is false). |
+| `bw_interval` | `60` | Minimum gap between exchange attempts, in seconds (unused in v6). |
 
 **Why `group_from_remote` on a server.** A static `group_id` pools *every*
 client into one aggregate ceiling, which turns a per-connection cap into a

@@ -3,7 +3,6 @@ package tunnel
 import (
 	"crypto/rand"
 	"net/http"
-	"strings"
 	"testing"
 )
 
@@ -103,33 +102,6 @@ func TestGetClientIP(t *testing.T) {
 	r4.RemoteAddr = "192.168.1.100:12345"
 	if ip := defaultServerState.getClientIP(r4); ip != "192.168.1.100:12345" {
 		t.Errorf("expected 192.168.1.100:12345, got %s", ip)
-	}
-}
-
-func TestRedactAuth(t *testing.T) {
-	// The Proxy-Authorization header carries the shared PSK in cleartext, so a
-	// debug log must never contain it verbatim — logs get pasted into bug
-	// reports and shipped to collectors. Only the shape may survive.
-	cases := []struct {
-		name, in, want string
-	}{
-		{"absent", "", "-"},
-		{"bearer", "Bearer s3cr3t-token", "Bearer <12 bytes>"},
-		{"raw-token-no-scheme", "s3cr3t", "<6 bytes>"},
-		{"scheme-empty-token", "Bearer ", "Bearer <0 bytes>"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := redactAuth(tc.in); got != tc.want {
-				t.Fatalf("redactAuth(%q) = %q, want %q", tc.in, got, tc.want)
-			}
-		})
-	}
-
-	// Belt and braces: whatever the shape, the secret itself must not appear.
-	const secret = "super-secret-psk-value"
-	if strings.Contains(redactAuth("Bearer "+secret), secret) {
-		t.Fatal("redactAuth leaked the credential into the log line")
 	}
 }
 

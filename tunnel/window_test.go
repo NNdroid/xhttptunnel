@@ -25,7 +25,7 @@ func TestWindowValidationAndClientIsolation(t *testing.T) {
 		}
 	}
 	for _, mb := range []int{0, 1, 16, 64} {
-		c, err := NewClient(ClientConfig{ServerURL: "http://example.com/stream", PSK: "window-test-psk", WindowSizeMB: mb})
+		c, err := NewClient(ClientConfig{ServerURL: "http://example.com/stream", PSK: "7102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", WindowSizeMB: mb})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,29 +95,6 @@ func TestServerBufferBudgetReleasedOnClose(t *testing.T) {
 		t.Fatalf("capacity did not recover: %v", err)
 	}
 	c3.Close()
-}
-
-func TestStreamReconnectBackoffBounds(t *testing.T) {
-	for _, failures := range []int{1, 2, 4, 8, 1000000} {
-		base := 300 * time.Millisecond
-		for i := 1; i < failures && base < reconnectBackoffCap; i++ {
-			base *= 2
-		}
-		if base > reconnectBackoffCap {
-			base = reconnectBackoffCap
-		}
-		values := make(map[time.Duration]bool)
-		for i := 0; i < 100; i++ {
-			d := streamReconnectBackoff(failures)
-			if d < base/2 || d > base {
-				t.Fatalf("failure %d: delay %s outside [%s,%s]", failures, d, base/2, base)
-			}
-			values[d] = true
-		}
-		if len(values) == 1 {
-			t.Fatal("retry delays have no jitter")
-		}
-	}
 }
 
 func TestReceiveBufferLimitTracksWindow(t *testing.T) {
