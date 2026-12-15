@@ -61,12 +61,8 @@ func TestAtomicFieldAlignment_32bit(t *testing.T) {
 	check("XHTTPListener.RequestCount", unsafe.Offsetof(xl.RequestCount))
 	check("ActiveTracker.n", unsafe.Offsetof(at.n))
 
-	// Client keeps its bandwidth-exchange state deep in a struct of pointers,
-	// which is precisely where a bare 64-bit field would land on a 4-byte
-	// boundary.
+	// Client.dialCount tracks active dials across worker goroutines.
 	check("Client.dialCount", unsafe.Offsetof(cl.dialCount))
-	check("Client.bwNegotiated", unsafe.Offsetof(cl.bwNegotiated))
-	check("Client.bwLastAttempt", unsafe.Offsetof(cl.bwLastAttempt))
 
 	// Server.xl is published by ListenAndServe and read by Close/Addr.
 	check("Server.xl", unsafe.Offsetof(srv.xl))
