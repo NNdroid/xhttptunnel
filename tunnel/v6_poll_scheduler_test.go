@@ -828,3 +828,102 @@ func TestV6PollRetryBlockerDeadlineUsesEarlierUnacknowledgedRange(t *testing.T) 
 		t.Fatal("completed earlier range must not block later retry")
 	}
 }
+
+type v6IdleInterruptSession struct {
+	info        V6SessionInfo
+	idleStarted chan struct{}
+	firstData   chan struct{}
+	secondData  chan struct{}
+	releaseData chan struct{}
+}
+
+func (s *v6IdleInterruptSession) Info() V6SessionInfo { return s.info }
+
+func (s *v6IdleInterruptSession) Poll(ctx context.Context, seq, _ uint64, payload []byte) (V6PollEnvelope, error) {
+	if len(payload) == 0 {
+		select {
+		case s.idleStarted <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return V6PollEnvelope{}, ctx.Err()
+	}
+	switch string(payload) {
+	case "aaaa":
+		select {
+		case s.firstData <- struct{}{}:
+		default:
+		}
+	case "bbbb":
+		select {
+		case s.secondData <- struct{}{}:
+		default:
+		}
+	}
+	select {
+	case <-s.releaseData:
+		return V6PollEnvelope{Ack: seq + uint64(len(payload))}, nil
+	case <-ctx.Done():
+		return V6PollEnvelope{}, ctx.Err()
+	}
+}
+
+func (s *v6IdleInterruptSession) PollRetry(ctx context.Context, seq, ack uint64, payload []byte) (V6PollEnvelope, error) {
+	return s.Poll(ctx, seq, ack, payload)
+}
+
+func (s *v6IdleInterruptSession) CloseContext(context.Context) error { return nil }
+
+func TestV6ConcurrentPollInterruptsParkedIdleAfterFillingWorkerSlot(t *testing.T) {
+	session := &v6IdleInterruptSession{
+		info: V6SessionInfo{
+			SessionID:                 "v6-idle-interrupt-test",
+			ChunkSizeBytes:            4,
+			WindowSizeBytes:           8,
+			MaxConcurrentPollRequests: 2,
+			MaxPollWorkers:            2,
+			LongPollTimeout:           3 * time.Second,
+		},
+		idleStarted: make(chan struct{}, 1),
+		firstData:   make(chan struct{}, 1),
+		secondData:  make(chan struct{}, 1),
+		releaseData: make(chan struct{}),
+	}
+	conn := newV6PollXHTTPConn(context.Background(), session, stringAddr("local"), stringAddr("remote"), nil)
+
+	select {
+	case <-session.idleStarted:
+	case <-time.After(time.Second):
+		t.Fatal("initial idle Poll did not park")
+	}
+
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := conn.Write([]byte("aaaabbbb"))
+		writeDone <- err
+	}()
+
+	select {
+	case <-session.firstData:
+	case <-time.After(time.Second):
+		t.Fatal("first uplink chunk did not dispatch")
+	}
+	select {
+	case <-session.secondData:
+	case <-time.After(time.Second):
+		t.Fatal("parked idle Poll was not interrupted after first uplink chunk filled worker slots")
+	}
+
+	close(session.releaseData)
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("write failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("write did not finish")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close v6 Poll conn: %v", err)
+	}
+}

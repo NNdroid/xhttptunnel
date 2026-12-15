@@ -432,36 +432,6 @@ func runV6ConcurrentPollPump(
 				job.interruptedForUplink = true
 				job.cancel()
 			}
-		} else if len(inFlight) >= activeWorkers && len(idleJobs) > 0 {
-			// Len() includes bytes already dispatched and awaiting ACK. Only
-			// interrupt a parked downlink Poll when there is actual uplink work
-			// that can enter the current byte flight window (or a ready retry).
-			effectiveDispatch := dispatchSeq
-			if effectiveDispatch < acked {
-				effectiveDispatch = acked
-			}
-			outstanding := effectiveDispatch - acked
-			uplinkReady := outstanding < uint64(maxInFlightBytes) &&
-				vc.writeBuf.undispatched(effectiveDispatch) > 0
-			retryReady := false
-			if len(retries) > 0 && (retryAt.IsZero() || !time.Now().Before(retryAt)) {
-				deadline, blocked := v6PollRetryBlockerDeadline(retries[0], inFlight, acked, requestTimeout)
-				retryReady = !blocked || !time.Now().Before(deadline)
-			}
-			alreadyInterrupting := false
-			for job := range idleJobs {
-				if job.interruptedForUplink {
-					alreadyInterrupting = true
-					break
-				}
-			}
-			if (uplinkReady || retryReady) && !alreadyInterrupting {
-				for job := range idleJobs {
-					job.interruptedForUplink = true
-					job.cancel()
-					break
-				}
-			}
 		}
 
 		// Fill every available slot with a retry or a fresh, non-overlapping
@@ -574,6 +544,38 @@ func runV6ConcurrentPollPump(
 				break
 			}
 			break
+		}
+
+		// Re-check after filling available slots: dispatching one chunk can
+		// bring len(inFlight) up to activeWorkers while a parked idle Poll still
+		// blocks further uplink chunks or ready retries.
+		if !closeReceived && !vc.closePending() && len(inFlight) >= activeWorkers && len(idleJobs) > 0 {
+			effectiveDispatch := dispatchSeq
+			if effectiveDispatch < acked {
+				effectiveDispatch = acked
+			}
+			outstanding := effectiveDispatch - acked
+			uplinkReady := outstanding < uint64(maxInFlightBytes) &&
+				vc.writeBuf.undispatched(effectiveDispatch) > 0
+			retryReady := false
+			if len(retries) > 0 && (retryAt.IsZero() || !time.Now().Before(retryAt)) {
+				deadline, blocked := v6PollRetryBlockerDeadline(retries[0], inFlight, acked, requestTimeout)
+				retryReady = !blocked || !time.Now().Before(deadline)
+			}
+			alreadyInterrupting := false
+			for job := range idleJobs {
+				if job.interruptedForUplink || job.interruptedForGap {
+					alreadyInterrupting = true
+					break
+				}
+			}
+			if (uplinkReady || retryReady) && !alreadyInterrupting {
+				for job := range idleJobs {
+					job.interruptedForUplink = true
+					job.cancel()
+					break
+				}
+			}
 		}
 
 		var timerC <-chan time.Time
