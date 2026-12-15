@@ -167,10 +167,15 @@ type v6ConcurrentPollResult struct {
 }
 
 func enqueueV6PollRetry(retries []*v6ConcurrentPollJob, job *v6ConcurrentPollJob) []*v6ConcurrentPollJob {
-	if job == nil { return retries }
+	if job == nil {
+		return retries
+	}
 	index := len(retries)
 	for i, queued := range retries {
-		if queued == nil || job.seq < queued.seq { index = i; break }
+		if queued == nil || job.seq < queued.seq {
+			index = i
+			break
+		}
 	}
 	retries = append(retries, nil)
 	copy(retries[index+1:], retries[index:])
@@ -182,13 +187,21 @@ func enqueueV6PollRetry(retries []*v6ConcurrentPollJob, job *v6ConcurrentPollJob
 // earlier unacknowledged range is still in flight. The earlier request's
 // bounded request timeout is the RTO fallback.
 func v6PollRetryBlockerDeadline(job *v6ConcurrentPollJob, inFlight map[*v6ConcurrentPollJob]struct{}, acked uint64, requestTimeout time.Duration) (time.Time, bool) {
-	if job == nil { return time.Time{}, false }
+	if job == nil {
+		return time.Time{}, false
+	}
 	var blocker *v6ConcurrentPollJob
 	for candidate := range inFlight {
-		if candidate == nil || candidate.idle || candidate.seq >= job.seq || candidate.end <= acked { continue }
-		if blocker == nil || candidate.seq < blocker.seq { blocker = candidate }
+		if candidate == nil || candidate.idle || candidate.seq >= job.seq || candidate.end <= acked {
+			continue
+		}
+		if blocker == nil || candidate.seq < blocker.seq {
+			blocker = candidate
+		}
 	}
-	if blocker == nil { return time.Time{}, false }
+	if blocker == nil {
+		return time.Time{}, false
+	}
 	return blocker.dispatchedAt.Add(requestTimeout), true
 }
 
