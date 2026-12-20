@@ -336,3 +336,67 @@ var errPeerClosed = errAuthRejected // same sentinel type; any error works
 
 // Silence unused import warnings when test helpers change.
 var _ = httptest.NewServer
+
+
+// TestClientEvents_LocalCloseIsNotReportedAsPeerDeath verifies that the
+// Done channel's local teardown signal is not misclassified as a remote close.
+func TestClientEvents_LocalCloseIsNotReportedAsPeerDeath(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	handler, drain := collectEvents(64)
+	srv, err := NewServer(ServerConfig{
+		Listen: "tcp://127.0.0.1:0",
+		Path:   "/stream",
+		PSK:    eventsTestPSK,
+		Handler: func(conn *XHTTPConn) {
+			defer conn.Close()
+			io.Copy(conn, conn)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.ListenAndServe(ctx) }()
+	defer srv.Close()
+
+	var addr net.Addr
+	for i := 0; i < 200 && addr == nil; i++ {
+		if addr = srv.Addr(); addr == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if addr == nil {
+		t.Fatal("server did not start")
+	}
+
+	client, err := NewClient(ClientConfig{
+		ServerURL:  "http://" + addr.String() + "/stream",
+		PSK:        eventsTestPSK,
+		ALPN:       "h1",
+		StreamMode: "stream",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.SetEventHandler(handler)
+
+	conn, err := client.DialContext(ctx, "tcp", "x:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if events := drain(100 * time.Millisecond); !hasEvent[ TunnelEstablished ](events) {
+		// Event delivery is asynchronous; allow the normal establishment event
+		// to arrive before exercising local teardown.
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("local Close: %v", err)
+	}
+	for _, ev := range drain(300 * time.Millisecond) {
+		if _, ok := ev.(TunnelDied); ok {
+			t.Fatalf("local Close emitted unexpected TunnelDied event: %#v", ev)
+		}
+	}
+}
