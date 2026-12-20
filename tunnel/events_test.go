@@ -337,7 +337,6 @@ var errPeerClosed = errAuthRejected // same sentinel type; any error works
 // Silence unused import warnings when test helpers change.
 var _ = httptest.NewServer
 
-
 // TestClientEvents_LocalCloseIsNotReportedAsPeerDeath verifies that the
 // Done channel's local teardown signal is not misclassified as a remote close.
 func TestClientEvents_LocalCloseIsNotReportedAsPeerDeath(t *testing.T) {
@@ -386,7 +385,7 @@ func TestClientEvents_LocalCloseIsNotReportedAsPeerDeath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
- 	// Allow the connection's event dispatcher to settle before local teardown.
+	// Allow the connection's event dispatcher to settle before local teardown.
 	time.Sleep(50 * time.Millisecond)
 	if err := conn.Close(); err != nil {
 		t.Fatalf("local Close: %v", err)
