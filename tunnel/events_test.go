@@ -396,3 +396,24 @@ func TestClientEvents_LocalCloseIsNotReportedAsPeerDeath(t *testing.T) {
 		}
 	}
 }
+
+
+// TestVirtualConnCloseOriginIsFirstWriterWins prevents a later local Close
+// from masking an authenticated peer Close (and vice versa).
+func TestVirtualConnCloseOriginIsFirstWriterWins(t *testing.T) {
+	peerFirst := newMeekVirtualConn("peer-first", nil, nil, nil)
+	peerFirst.requestPeerClose()
+	peerFirst.requestClose()
+	if got := peerFirst.CloseOrigin(); got != closeOriginPeer {
+		t.Fatalf("peer-first close origin = %d, want %d", got, closeOriginPeer)
+	}
+	_ = peerFirst.Close()
+
+	localFirst := newMeekVirtualConn("local-first", nil, nil, nil)
+	localFirst.requestClose()
+	localFirst.requestPeerClose()
+	if got := localFirst.CloseOrigin(); got != closeOriginLocal {
+		t.Fatalf("local-first close origin = %d, want %d", got, closeOriginLocal)
+	}
+	_ = localFirst.Close()
+}
