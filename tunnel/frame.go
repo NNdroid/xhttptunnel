@@ -520,6 +520,9 @@ func (c *XHTTPConn) Read(p []byte) (int, error) {
 			}
 		}
 		if c.peerClosed {
+			if c.vc != nil {
+				c.vc.requestPeerClose()
+			}
 			return 0, io.EOF
 		}
 		c.payloadRemaining = c.nextPayload
