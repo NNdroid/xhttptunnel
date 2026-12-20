@@ -386,11 +386,8 @@ func TestClientEvents_LocalCloseIsNotReportedAsPeerDeath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if events := drain(100 * time.Millisecond); !hasEvent[ TunnelEstablished ](events) {
-		// Event delivery is asynchronous; allow the normal establishment event
-		// to arrive before exercising local teardown.
-		time.Sleep(50 * time.Millisecond)
-	}
+ 	// Allow the connection's event dispatcher to settle before local teardown.
+	time.Sleep(50 * time.Millisecond)
 	if err := conn.Close(); err != nil {
 		t.Fatalf("local Close: %v", err)
 	}
