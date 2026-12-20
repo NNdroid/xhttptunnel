@@ -1259,15 +1259,23 @@ func (c *Client) dialTracked(ctx context.Context, network, addr string) (net.Con
 		go func() {
 			<-doneable.Done()
 			tracked.releaseSlot()
-			// XHTTPConn.Done also closes for an explicit local Close. Do not
-			// report that caller-requested teardown as a peer-initiated death.
-			// Store localClose before invoking Conn.Close so the watcher cannot
-			// observe the close signal before the intent is visible.
-			if tracked.localClose.Load() || ctx.Err() != nil {
+			// Done is shared by local teardown, authenticated peer Close and
+			// transport failure. Use the virtual connection's first-writer-wins
+			// close origin rather than racing the watcher against Conn.Close().
+			origin := uint32(closeOriginUnknown)
+			if xc, ok := conn.(*XHTTPConn); ok && xc.vc != nil {
+				origin = xc.vc.CloseOrigin()
+			}
+			if origin == closeOriginLocal {
 				return
 			}
-			reason := "peer closed"
+			reason := "closed"
 			detail := ""
+			if origin == closeOriginPeer {
+				reason = "peer closed"
+			} else if origin == closeOriginTransport {
+				reason = "error"
+			}
 			if errable, ok := conn.(interface{ Err() error }); ok {
 				if cerr := errable.Err(); cerr != nil {
 					if errors.Is(cerr, errServerSessionGone) {
@@ -1297,7 +1305,6 @@ type trackedConn struct {
 	net.Conn
 	client     *Client
 	release    sync.Once
-	localClose atomic.Bool
 }
 
 func (t *trackedConn) releaseSlot() {
@@ -1305,8 +1312,6 @@ func (t *trackedConn) releaseSlot() {
 }
 
 func (t *trackedConn) Close() error {
-	// Mark intent before the underlying close wakes the Done watcher.
-	t.localClose.Store(true)
 	err := t.Conn.Close()
 	t.releaseSlot()
 	return err
