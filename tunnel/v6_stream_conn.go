@@ -308,7 +308,7 @@ func newV6StreamXHTTPConn(
 					return
 				}
 				remoteClosed.Store(true)
-				vc.requestClose()
+				vc.requestPeerClose()
 				return
 			default:
 				fatal(errV6RecordType)
