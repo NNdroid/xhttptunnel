@@ -768,6 +768,7 @@ func runV6ConcurrentPollPump(
 			}
 			if completed.result.Closed {
 				closeReceived = true
+				vc.requestPeerClose()
 			}
 			vc.updateActive()
 
