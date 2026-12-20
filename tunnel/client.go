@@ -1263,7 +1263,7 @@ func (c *Client) dialTracked(ctx context.Context, network, addr string) (net.Con
 			// report that caller-requested teardown as a peer-initiated death.
 			// Store localClose before invoking Conn.Close so the watcher cannot
 			// observe the close signal before the intent is visible.
-			if tracked.localClose.Load() {
+			if tracked.localClose.Load() || ctx.Err() != nil {
 				return
 			}
 			reason := "peer closed"
