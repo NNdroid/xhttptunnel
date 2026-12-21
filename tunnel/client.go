@@ -522,23 +522,28 @@ func transportCacheKey(protocol string, cfg *DialConfig, nextProtos []string, ho
 // pruneTransportCacheLocked removes only entries that have been idle and
 // unreferenced for the full retention window. HTTP transports close only idle
 // sockets; HTTP/3 is closed only after the last session lease is released.
-func pruneTransportCacheLocked(now time.Time) {
-	remove := func(key string) {
-		rt := transportCache[key]
-		delete(transportCache, key)
-		delete(transportLastUsed, key)
-		delete(transportRefs, key)
-		if idle, ok := rt.(interface{ CloseIdleConnections() }); ok {
-			idle.CloseIdleConnections()
-		} else if h3, ok := rt.(*http3.Transport); ok {
-			_ = h3.Close()
-		}
+func removeTransportCacheEntryLocked(key string) {
+	rt := transportCache[key]
+	delete(transportCache, key)
+	delete(transportLastUsed, key)
+	delete(transportRefs, key)
+	if idle, ok := rt.(interface{ CloseIdleConnections() }); ok {
+		idle.CloseIdleConnections()
+	} else if h3, ok := rt.(*http3.Transport); ok {
+		_ = h3.Close()
 	}
+}
+
+func pruneExpiredTransportCacheLocked(now time.Time) {
 	for key := range transportCache {
 		if transportRefs[key] == 0 && now.Sub(transportLastUsed[key]) >= transportCacheIdleTTL {
-			remove(key)
+			removeTransportCacheEntryLocked(key)
 		}
 	}
+}
+
+func pruneTransportCacheLocked(now time.Time) {
+	pruneExpiredTransportCacheLocked(now)
 	// Bound idle entries even during workloads that continuously rotate
 	// endpoint or custom routing keys faster than the TTL. Active leases are
 	// never candidates, so the bound may temporarily be exceeded only when
@@ -558,7 +563,7 @@ func pruneTransportCacheLocked(now time.Time) {
 		if oldestKey == "" {
 			break
 		}
-		remove(oldestKey)
+		removeTransportCacheEntryLocked(oldestKey)
 	}
 }
 
@@ -597,7 +602,7 @@ func selectTransport(protocol string, cfg *DialConfig, nextProtos []string, isTL
 	key := transportCacheKey(protocol, cfg, nextProtos, hostPort)
 
 	transportMu.Lock()
-	pruneTransportCacheLocked(time.Now())
+	pruneExpiredTransportCacheLocked(time.Now())
 	if rt, ok := transportCache[key]; ok {
 		transportLastUsed[key] = time.Now()
 		transportMu.Unlock()
