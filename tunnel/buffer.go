@@ -633,11 +633,11 @@ type meekVirtualConn struct {
 	writeBuf *reliableBuffer
 
 	logField       *zap.Logger
-	closedFlag     atomic.Bool // set once Close() wins; safe to read without the lock
-	readClosed     atomic.Bool // client has half-closed its uplink; queued bytes remain readable
-	closeRequested atomic.Bool // graceful stop: ship what is queued, then exit
+	closedFlag     atomic.Bool   // set once Close() wins; safe to read without the lock
+	readClosed     atomic.Bool   // client has half-closed its uplink; queued bytes remain readable
+	closeRequested atomic.Bool   // graceful stop: ship what is queued, then exit
 	closeOrigin    atomic.Uint32 // first authenticated/local/transport close cause
-	kicked         atomic.Bool // set by Kick: the downlink must NOT send a close marker, so the client re-establishes
+	kicked         atomic.Bool   // set by Kick: the downlink must NOT send a close marker, so the client re-establishes
 	// padInTransport means the wire form itself carries the padding — the
 	// streaming envelope's pad field, or a poll body's leading pad — so the
 	// frame layer must not pad as well. One pad per wire object, otherwise
@@ -890,8 +890,17 @@ func (c *meekVirtualConn) requestClose() {
 	c.requestCloseWithOrigin(closeOriginLocal)
 }
 
-// requestPeerClose is called only after an authenticated peer Close record.
+// markPeerClose records an authenticated peer Close without changing the
+// graceful-drain state. Poll must continue admitting already-in-flight
+// downlink responses after its terminal Close envelope.
+func (c *meekVirtualConn) markPeerClose() {
+	c.closeOrigin.CompareAndSwap(closeOriginUnknown, closeOriginPeer)
+}
+
+// requestPeerClose is called only after an authenticated peer Close record
+// has been consumed and no additional drain phase is required.
 func (c *meekVirtualConn) requestPeerClose() {
+	c.markPeerClose()
 	c.requestCloseWithOrigin(closeOriginPeer)
 }
 
