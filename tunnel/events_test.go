@@ -397,7 +397,6 @@ func TestClientEvents_LocalCloseIsNotReportedAsPeerDeath(t *testing.T) {
 	}
 }
 
-
 // TestVirtualConnCloseOriginIsFirstWriterWins prevents a later local Close
 // from masking an authenticated peer Close (and vice versa).
 func TestVirtualConnCloseOriginIsFirstWriterWins(t *testing.T) {
