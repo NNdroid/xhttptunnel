@@ -99,3 +99,49 @@ func TestTransportLeaseReleaseIsIdempotent(t *testing.T) {
 		t.Fatalf("transport refs after repeated release = %d, want 0", got)
 	}
 }
+
+func TestHTTP3TransportCacheWaitsForLastLease(t *testing.T) {
+	transportMu.Lock()
+	oldCache, oldLastUsed, oldRefs := transportCache, transportLastUsed, transportRefs
+	transportCache = make(map[string]http.RoundTripper)
+	transportLastUsed = make(map[string]time.Time)
+	transportRefs = make(map[string]int)
+	transportMu.Unlock()
+	defer func() {
+		transportMu.Lock()
+		for _, rt := range transportCache {
+			if h3, ok := rt.(*http3.Transport); ok {
+				_ = h3.Close()
+			}
+		}
+		transportCache, transportLastUsed, transportRefs = oldCache, oldLastUsed, oldRefs
+		transportMu.Unlock()
+	}()
+
+	cfg := &DialConfig{SNI: "cdn.example.test", ALPN: "h3", TransportKey: "h3-lease-test"}
+	protos := buildNextProtos(cfg.ALPN)
+	rt, release := selectTransportForSession("h3", cfg, protos, true, "127.0.0.1:443")
+	if rt == nil || release == nil {
+		t.Fatal("failed to create HTTP/3 transport lease")
+	}
+	key := transportCacheKey("h3", cfg, protos, "127.0.0.1:443")
+
+	transportMu.Lock()
+	transportLastUsed[key] = time.Now().Add(-2 * transportCacheIdleTTL)
+	pruneTransportCacheLocked(time.Now())
+	stillCached := transportCache[key] == rt
+	transportMu.Unlock()
+	if !stillCached {
+		t.Fatal("HTTP/3 transport was evicted while a session held a lease")
+	}
+
+	release()
+	transportMu.Lock()
+	transportLastUsed[key] = time.Now().Add(-2 * transportCacheIdleTTL)
+	pruneTransportCacheLocked(time.Now())
+	_, stillCached = transportCache[key]
+	transportMu.Unlock()
+	if stillCached {
+		t.Fatal("HTTP/3 transport remained cached after its last lease and idle expiry")
+	}
+}
