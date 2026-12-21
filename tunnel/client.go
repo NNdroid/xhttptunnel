@@ -1162,11 +1162,14 @@ func (c *Client) OpenV6Session(ctx context.Context, network, target string) (*V6
 		return nil, fmt.Errorf("tunnel: %w (limit %d)", ErrSessionLimit, c.maxConns)
 	}
 	var releaseTransport func()
+	var releaseOnce sync.Once
 	release := func() {
-		if releaseTransport != nil {
-			releaseTransport()
-		}
-		c.dialCount.Add(-1)
+		releaseOnce.Do(func() {
+			if releaseTransport != nil {
+				releaseTransport()
+			}
+			c.dialCount.Add(-1)
+		})
 	}
 	failed := true
 	defer func() {
@@ -1182,6 +1185,7 @@ func (c *Client) OpenV6Session(ctx context.Context, network, target string) (*V6
 	if err != nil {
 		return nil, err
 	}
+	var rt http.RoundTripper
 	rt, releaseTransport = selectTransportForSession(protocol, cfg, nextProtos, isTLS, hostPort)
 	if rt == nil {
 		return nil, fmt.Errorf("tunnel: could not create or lease HTTP transport for v6 session")
