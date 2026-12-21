@@ -437,6 +437,15 @@ func newV6StreamXHTTPConn(
 
 	go func() {
 		wg.Wait()
+		// pumpCtx is cancelled automatically when the parent context is
+		// cancelled, so the pumps can finish before the AfterFunc callback
+		// starts. In that window Stop may still return true and suppress the
+		// callback; publish the parent cancellation synchronously before
+		// stopping it so the terminal cause cannot be lost.
+		if err := ctx.Err(); err != nil {
+			vc.requestClose()
+			fatal(fmt.Errorf("tunnel: v6 Stream context: %w", err))
+		}
 		if !stopParentCancel() {
 			<-parentCancelDone
 		}
