@@ -81,6 +81,12 @@ const (
 	dialTimeout = 10 * time.Second
 	// sharedMaxIdleConns caps idle keep-alive sockets for one shared transport.
 	sharedMaxIdleConns = 512
+	// transportCacheIdleTTL retains unreferenced transports briefly so nearby
+	// short-lived sessions can reuse their warm connection pools.
+	transportCacheIdleTTL = 10 * time.Minute
+	// transportCacheMaxEntries bounds idle cache growth when endpoints or
+	// injected routing keys rotate frequently.
+	transportCacheMaxEntries = 128
 
 	// minPumpWorkers is the number of polling workers every session keeps
 	// alive. One of them holds the long poll that carries downlink traffic;
@@ -185,9 +191,7 @@ var (
 	transportMu    sync.Mutex
 	transportCache = map[string]http.RoundTripper{}
 	transportLastUsed = map[string]time.Time{}
-	transportRefs = map[string]int{}
-transportCacheIdleTTL = 10 * time.Minute
-	transportCacheMaxEntries = 128
+	transportRefs    = map[string]int{}
 
 	// protoCache memoises the protocol negotiated for an endpoint. Package
 	// level for the same reason as transportCache.
