@@ -123,9 +123,9 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 	if err != nil {
 		return nil, err
 	}
-	rt, ownTransport := selectTransport(protocol, cfg, nextProtos, isTLS, hostPort)
+	rt, releaseTransport := selectTransportForSession(protocol, cfg, nextProtos, isTLS, hostPort)
 	if rt == nil {
-		return nil, fmt.Errorf("tunnel: could not create HTTP transport for v6 dial")
+		return nil, fmt.Errorf("tunnel: could not create or lease HTTP transport for v6 dial")
 	}
 	origin := serverURL.Scheme + "://" + serverURL.Host
 	httpClient := &http.Client{Transport: rt, Timeout: clientRequestTimeout}
@@ -133,10 +133,8 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 		ctx, httpClient, origin, cfg.Path, cfg.Password, targetAddr, network, offer, cfg.Host,
 	)
 	if err != nil {
-		if ownTransport {
-			if rt3, ok := rt.(*http3.Transport); ok {
-				rt3.Close()
-			}
+		if releaseTransport != nil {
+			releaseTransport()
 		}
 		if strings.Contains(err.Error(), "unexpected HTTP status 403") {
 			cfg.events.emit(TargetDenied{Target: targetAddr, Network: network})
@@ -145,12 +143,6 @@ func DialV6XHTTP(ctx context.Context, serverURL *url.URL, cfg *DialConfig, targe
 			cfg.events.emit(TunnelDied{Target: targetAddr, Network: network, Reason: "auth rejected", Detail: err.Error()})
 		}
 		return nil, err
-	}
-	var releaseTransport func()
-	if ownTransport {
-		if rt3, ok := rt.(*http3.Transport); ok {
-			releaseTransport = func() { _ = rt3.Close() }
-		}
 	}
 	session := newV6ClientSession(layer, negotiated, sessionID, targetAddr, network, httpClient, origin, cfg.Path, cfg.Host, releaseTransport)
 	psk, err := decodePSK(cfg.Password)
