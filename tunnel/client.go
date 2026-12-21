@@ -180,14 +180,13 @@ func pollRequestTimeout(serverWait time.Duration) time.Duration {
 }
 
 var (
-	// transportCache holds one HTTP/1.1 or h2 transport per endpoint. Sessions
-	// share it so they reuse a single connection pool instead of each holding
-	// up to workerCount sockets, which is what exhausted file descriptors and
-	// hammered CDNs with connection churn. The cache is intentionally
-	// package-level: transports are keyed per endpoint and sharing them
-	// across Client instances in one process is safe and desirable.
+	// transportCache shares transports per endpoint. Entries are retained while
+	// sessions hold leases and are reaped after a bounded idle period.
 	transportMu    sync.Mutex
 	transportCache = map[string]http.RoundTripper{}
+	transportLastUsed = map[string]time.Time{}
+	transportRefs = map[string]int{}
+	transportCacheIdleTTL = 10 * time.Minute
 
 	// protoCache memoises the protocol negotiated for an endpoint. Package
 	// level for the same reason as transportCache.
@@ -507,16 +506,71 @@ func (p *dialParams) dial(ctx context.Context, network, addr string) (net.Conn, 
 // transport multiplexes all sessions over a warm QUIC connection; creating a
 // new transport per local connection wastes a UDP socket and a full QUIC/TLS
 // handshake on every dial.
-func selectTransport(protocol string, cfg *DialConfig, nextProtos []string, isTLS bool, hostPort string) (http.RoundTripper, bool) {
-	logger := cfg.lg()
+func transportCacheKey(protocol string, cfg *DialConfig, nextProtos []string, hostPort string) string {
 	idlePoolKey := ""
 	if protocol == "http/1.1" {
 		idlePoolKey = strconv.Itoa(cfg.MaxIdleConnsPerHost)
 	}
-	key := protocol + "|" + hostPort + "|" + cfg.SNI + "|" + cfg.CertificateFingerprint + "|" + strings.Join(nextProtos, ",") + "|" + cfg.TransportKey + "|" + idlePoolKey
+	return protocol + "|" + hostPort + "|" + cfg.SNI + "|" + cfg.CertificateFingerprint + "|" + strings.Join(nextProtos, ",") + "|" + cfg.TransportKey + "|" + idlePoolKey
+}
+
+// pruneTransportCacheLocked removes only entries that have been idle and
+// unreferenced for the full retention window. HTTP transports close only idle
+// sockets; HTTP/3 is closed only after the last session lease is released.
+func pruneTransportCacheLocked(now time.Time) {
+	for key, rt := range transportCache {
+		if transportRefs[key] != 0 || now.Sub(transportLastUsed[key]) < transportCacheIdleTTL {
+			continue
+		}
+		delete(transportCache, key)
+		delete(transportLastUsed, key)
+		delete(transportRefs, key)
+		if idle, ok := rt.(interface{ CloseIdleConnections() }); ok {
+			idle.CloseIdleConnections()
+		} else if h3, ok := rt.(*http3.Transport); ok {
+			_ = h3.Close()
+		}
+	}
+}
+
+// selectTransportForSession acquires a lease that keeps a shared transport
+// alive for the complete lifetime of the v6 session.
+func selectTransportForSession(protocol string, cfg *DialConfig, nextProtos []string, isTLS bool, hostPort string) (http.RoundTripper, func()) {
+	rt, _ := selectTransport(protocol, cfg, nextProtos, isTLS, hostPort)
+	if rt == nil {
+		return nil, nil
+	}
+	key := transportCacheKey(protocol, cfg, nextProtos, hostPort)
+	transportMu.Lock()
+	if transportCache[key] != rt {
+		transportMu.Unlock()
+		return nil, nil
+	}
+	transportRefs[key]++
+	transportLastUsed[key] = time.Now()
+	transportMu.Unlock()
+	var once sync.Once
+	return rt, func() {
+		once.Do(func() {
+			transportMu.Lock()
+			if transportRefs[key] > 0 {
+				transportRefs[key]--
+			}
+			transportLastUsed[key] = time.Now()
+			pruneTransportCacheLocked(time.Now())
+			transportMu.Unlock()
+		})
+	}
+}
+
+func selectTransport(protocol string, cfg *DialConfig, nextProtos []string, isTLS bool, hostPort string) (http.RoundTripper, bool) {
+	logger := cfg.lg()
+	key := transportCacheKey(protocol, cfg, nextProtos, hostPort)
 
 	transportMu.Lock()
+	pruneTransportCacheLocked(time.Now())
 	if rt, ok := transportCache[key]; ok {
+		transportLastUsed[key] = time.Now()
 		transportMu.Unlock()
 		logger.Debug("♻️ [Dialer] reusing shared Transport", zap.String("protocol", protocol), zap.String("hostport", hostPort))
 		return rt, false
@@ -544,6 +598,8 @@ func selectTransport(protocol string, cfg *DialConfig, nextProtos []string, isTL
 			return existing, nil
 		}
 		transportCache[key] = rt
+		transportLastUsed[key] = time.Now()
+		transportRefs[key] = 0
 		transportMu.Unlock()
 		return rt, nil
 	})
@@ -1092,14 +1148,9 @@ func (c *Client) OpenV6Session(ctx context.Context, network, target string) (*V6
 	if err != nil {
 		return nil, err
 	}
-	rt, ownTransport := selectTransport(protocol, cfg, nextProtos, isTLS, hostPort)
+	rt, releaseTransport = selectTransportForSession(protocol, cfg, nextProtos, isTLS, hostPort)
 	if rt == nil {
-		return nil, fmt.Errorf("tunnel: could not create HTTP transport for v6 session")
-	}
-	if ownTransport {
-		if rt3, ok := rt.(*http3.Transport); ok {
-			releaseTransport = func() { _ = rt3.Close() }
-		}
+		return nil, fmt.Errorf("tunnel: could not create or lease HTTP transport for v6 session")
 	}
 	origin := c.serverURL.Scheme + "://" + c.serverURL.Host
 	offer, err := v6ClientSessionOffer(cfg)
