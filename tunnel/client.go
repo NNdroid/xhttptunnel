@@ -188,10 +188,10 @@ func pollRequestTimeout(serverWait time.Duration) time.Duration {
 var (
 	// transportCache shares transports per endpoint. Entries are retained while
 	// sessions hold leases and are reaped after a bounded idle period.
-	transportMu    sync.Mutex
-	transportCache = map[string]http.RoundTripper{}
+	transportMu       sync.Mutex
+	transportCache    = map[string]http.RoundTripper{}
 	transportLastUsed = map[string]time.Time{}
-	transportRefs    = map[string]int{}
+	transportRefs     = map[string]int{}
 
 	// protoCache memoises the protocol negotiated for an endpoint. Package
 	// level for the same reason as transportCache.
