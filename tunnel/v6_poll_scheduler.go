@@ -768,7 +768,10 @@ func runV6ConcurrentPollPump(
 			}
 			if completed.result.Closed {
 				closeReceived = true
-				vc.requestPeerClose()
+				// Record the authenticated terminal Close immediately, but do
+				// not request local shutdown yet: other admitted Polls may
+				// still carry downlink bytes that must be delivered first.
+				vc.markPeerClose()
 			}
 			vc.updateActive()
 
