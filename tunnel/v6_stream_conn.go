@@ -235,6 +235,9 @@ func newV6StreamXHTTPConn(
 	stopParentCancel := context.AfterFunc(ctx, func() {
 		defer close(parentCancelDone)
 		if err := ctx.Err(); err != nil {
+			// Cancellation of the dial context is initiated locally. Set the
+			// origin before fatal records the context error and wakes Done.
+			vc.requestClose()
 			fatal(fmt.Errorf("tunnel: v6 Stream context: %w", err))
 		}
 	})
@@ -308,7 +311,7 @@ func newV6StreamXHTTPConn(
 					return
 				}
 				remoteClosed.Store(true)
-				vc.requestClose()
+				vc.requestPeerClose()
 				return
 			default:
 				fatal(errV6RecordType)

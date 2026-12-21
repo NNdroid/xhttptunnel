@@ -589,6 +589,13 @@ func (rb *reliableBuffer) setWriteDeadline(t time.Time) error {
 // Meek virtual connection (reliable transfer + sliding window integrated)
 // ==========================================
 
+const (
+	closeOriginUnknown uint32 = iota
+	closeOriginLocal
+	closeOriginPeer
+	closeOriginTransport
+)
+
 type meekVirtualConn struct {
 	sessionID string
 	// sessionConfig is installed before this connection is published in the
@@ -626,10 +633,11 @@ type meekVirtualConn struct {
 	writeBuf *reliableBuffer
 
 	logField       *zap.Logger
-	closedFlag     atomic.Bool // set once Close() wins; safe to read without the lock
-	readClosed     atomic.Bool // client has half-closed its uplink; queued bytes remain readable
-	closeRequested atomic.Bool // graceful stop: ship what is queued, then exit
-	kicked         atomic.Bool // set by Kick: the downlink must NOT send a close marker, so the client re-establishes
+	closedFlag     atomic.Bool   // set once Close() wins; safe to read without the lock
+	readClosed     atomic.Bool   // client has half-closed its uplink; queued bytes remain readable
+	closeRequested atomic.Bool   // graceful stop: ship what is queued, then exit
+	closeOrigin    atomic.Uint32 // first authenticated/local/transport close cause
+	kicked         atomic.Bool   // set by Kick: the downlink must NOT send a close marker, so the client re-establishes
 	// padInTransport means the wire form itself carries the padding — the
 	// streaming envelope's pad field, or a poll body's leading pad — so the
 	// frame layer must not pad as well. One pad per wire object, otherwise
@@ -683,7 +691,18 @@ type closeErrValue struct{ err error }
 
 // setCloseErr records the session's death reason (first writer wins).
 func (c *meekVirtualConn) setCloseErr(err error) {
-	c.closeErr.CompareAndSwap(nil, &closeErrValue{err: err})
+	if err != nil {
+		c.closeOrigin.CompareAndSwap(closeOriginUnknown, closeOriginTransport)
+		c.closeErr.CompareAndSwap(nil, &closeErrValue{err: err})
+	}
+}
+
+// CloseOrigin reports who initiated teardown. It is stable once set.
+func (c *meekVirtualConn) CloseOrigin() uint32 {
+	if c == nil {
+		return closeOriginUnknown
+	}
+	return c.closeOrigin.Load()
 }
 
 // getCloseErr returns the recorded death reason, or nil for a clean close.
@@ -868,6 +887,25 @@ func (c *meekVirtualConn) CloseRead() error {
 // queued — most importantly an EOF/close frame — and then stop. Resources are
 // not released here; Close() still has to run once the pump has exited.
 func (c *meekVirtualConn) requestClose() {
+	c.requestCloseWithOrigin(closeOriginLocal)
+}
+
+// markPeerClose records an authenticated peer Close without changing the
+// graceful-drain state. Poll must continue admitting already-in-flight
+// downlink responses after its terminal Close envelope.
+func (c *meekVirtualConn) markPeerClose() {
+	c.closeOrigin.CompareAndSwap(closeOriginUnknown, closeOriginPeer)
+}
+
+// requestPeerClose is called only after an authenticated peer Close record
+// has been consumed and no additional drain phase is required.
+func (c *meekVirtualConn) requestPeerClose() {
+	c.markPeerClose()
+	c.requestCloseWithOrigin(closeOriginPeer)
+}
+
+func (c *meekVirtualConn) requestCloseWithOrigin(origin uint32) {
+	c.closeOrigin.CompareAndSwap(closeOriginUnknown, origin)
 	if c.closeRequested.CompareAndSwap(false, true) {
 		// Fire the shutdown signal so long-blocking operations (stream
 		// negotiation probes) abort instead of idling out their windows.

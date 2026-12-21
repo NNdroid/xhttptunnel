@@ -336,3 +336,162 @@ var errPeerClosed = errAuthRejected // same sentinel type; any error works
 
 // Silence unused import warnings when test helpers change.
 var _ = httptest.NewServer
+
+// TestClientEvents_LocalCloseIsNotReportedAsPeerDeath verifies that the
+// Done channel's local teardown signal is not misclassified as a remote close.
+func TestClientEvents_LocalCloseIsNotReportedAsPeerDeath(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	handler, drain := collectEvents(64)
+	srv, err := NewServer(ServerConfig{
+		Listen: "tcp://127.0.0.1:0",
+		Path:   "/stream",
+		PSK:    eventsTestPSK,
+		Handler: func(conn *XHTTPConn) {
+			defer conn.Close()
+			io.Copy(conn, conn)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.ListenAndServe(ctx) }()
+	defer srv.Close()
+
+	var addr net.Addr
+	for i := 0; i < 200 && addr == nil; i++ {
+		if addr = srv.Addr(); addr == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if addr == nil {
+		t.Fatal("server did not start")
+	}
+
+	client, err := NewClient(ClientConfig{
+		ServerURL:  "http://" + addr.String() + "/stream",
+		PSK:        eventsTestPSK,
+		ALPN:       "h1",
+		StreamMode: "stream",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.SetEventHandler(handler)
+
+	conn, err := client.DialContext(ctx, "tcp", "x:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Allow the connection's event dispatcher to settle before local teardown.
+	time.Sleep(50 * time.Millisecond)
+	if err := conn.Close(); err != nil {
+		t.Fatalf("local Close: %v", err)
+	}
+	for _, ev := range drain(300 * time.Millisecond) {
+		if _, ok := ev.(TunnelDied); ok {
+			t.Fatalf("local Close emitted unexpected TunnelDied event: %#v", ev)
+		}
+	}
+}
+
+// TestVirtualConnCloseOriginIsFirstWriterWins prevents a later local Close
+// from masking an authenticated peer Close (and vice versa).
+func TestVirtualConnCloseOriginIsFirstWriterWins(t *testing.T) {
+	peerFirst := newMeekVirtualConn("peer-first", nil, nil, nil)
+	peerFirst.requestPeerClose()
+	peerFirst.requestClose()
+	if got := peerFirst.CloseOrigin(); got != closeOriginPeer {
+		t.Fatalf("peer-first close origin = %d, want %d", got, closeOriginPeer)
+	}
+	_ = peerFirst.Close()
+
+	localFirst := newMeekVirtualConn("local-first", nil, nil, nil)
+	localFirst.requestClose()
+	localFirst.requestPeerClose()
+	if got := localFirst.CloseOrigin(); got != closeOriginLocal {
+		t.Fatalf("local-first close origin = %d, want %d", got, closeOriginLocal)
+	}
+	_ = localFirst.Close()
+}
+
+// TestClientEvents_AuthenticatedPeerClose verifies both v6 transports report
+// a real authenticated peer Close, even if application teardown follows.
+func TestClientEvents_AuthenticatedPeerClose(t *testing.T) {
+	for _, mode := range []string{"poll", "stream"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			handler, drain := collectEvents(64)
+			peerClose := make(chan struct{})
+			serverEntered := make(chan struct{})
+			srv, err := NewServer(ServerConfig{
+				Listen: "tcp://127.0.0.1:0",
+				Path:   "/stream",
+				PSK:    eventsTestPSK,
+				Handler: func(conn *XHTTPConn) {
+					defer conn.Close()
+					close(serverEntered)
+					<-peerClose
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = srv.ListenAndServe(ctx) }()
+			defer srv.Close()
+
+			var addr net.Addr
+			for i := 0; i < 200 && addr == nil; i++ {
+				if addr = srv.Addr(); addr == nil {
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if addr == nil {
+				t.Fatal("server did not start")
+			}
+
+			client, err := NewClient(ClientConfig{
+				ServerURL:  "http://" + addr.String() + "/stream",
+				PSK:        eventsTestPSK,
+				ALPN:       "h1",
+				StreamMode: mode,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			client.SetEventHandler(handler)
+
+			conn, err := client.DialContext(ctx, "tcp", "x:1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-serverEntered:
+			case <-time.After(5 * time.Second):
+				_ = conn.Close()
+				t.Fatal("server handler did not start")
+			}
+			close(peerClose)
+
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				for _, ev := range drain(100 * time.Millisecond) {
+					if died, ok := ev.(TunnelDied); ok {
+						if died.Reason != "peer closed" {
+							t.Fatalf("TunnelDied reason = %q, want peer closed (detail=%q)", died.Reason, died.Detail)
+						}
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+			_ = conn.Close()
+			t.Fatal("authenticated peer Close did not emit TunnelDied")
+		})
+	}
+}

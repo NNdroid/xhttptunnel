@@ -1259,8 +1259,23 @@ func (c *Client) dialTracked(ctx context.Context, network, addr string) (net.Con
 		go func() {
 			<-doneable.Done()
 			tracked.releaseSlot()
-			reason := "peer closed"
+			// Done is shared by local teardown, authenticated peer Close and
+			// transport failure. Use the virtual connection's first-writer-wins
+			// close origin rather than racing the watcher against Conn.Close().
+			origin := uint32(closeOriginUnknown)
+			if xc, ok := conn.(*XHTTPConn); ok && xc.vc != nil {
+				origin = xc.vc.CloseOrigin()
+			}
+			if origin == closeOriginLocal {
+				return
+			}
+			reason := "closed"
 			detail := ""
+			if origin == closeOriginPeer {
+				reason = "peer closed"
+			} else if origin == closeOriginTransport {
+				reason = "error"
+			}
 			if errable, ok := conn.(interface{ Err() error }); ok {
 				if cerr := errable.Err(); cerr != nil {
 					if errors.Is(cerr, errServerSessionGone) {

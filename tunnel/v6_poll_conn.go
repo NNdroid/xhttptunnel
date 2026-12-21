@@ -56,6 +56,13 @@ func newV6PollXHTTPConn(ctx context.Context, session v6PollSession, local, remot
 		defer close(done)
 		defer pumpCancel()
 		defer vc.Close()
+		// A parent-context cancellation is local teardown, not a peer death.
+		// Run before vc.Close closes Done so the event watcher sees the cause.
+		defer func() {
+			if pumpCtx.Err() != nil {
+				vc.requestClose()
+			}
+		}()
 		defer closeSession()
 
 		chunkSize := info.ChunkSizeBytes
