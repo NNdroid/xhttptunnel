@@ -238,6 +238,16 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 					if !ok {
 						t.Fatalf("%s cancellation session %d has unexpected connection type %T", tc.name, i, established.conn)
 					}
+					// Context cancellation is observed by an AfterFunc callback.
+					// The transport may wake Read with EOF just before that
+					// callback records the terminal cause; wait for the callback
+					// rather than treating this scheduling window as a failure.
+					if xconn.Err() == nil {
+						errDeadline := time.Now().Add(time.Second)
+						for xconn.Err() == nil && time.Now().Before(errDeadline) {
+							time.Sleep(time.Millisecond)
+						}
+					}
 					if xconn.Err() == nil {
 						for _, item := range cases {
 							_ = item.conn.Close()
