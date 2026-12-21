@@ -226,7 +226,17 @@ jobs:
           probe="$RUNNER_TEMP/v6-bench-baseline-probe"
           while [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; do
             git worktree add --quiet --detach "$probe" "$ref"
-            if ( cd "$probe" && go test ./tunnel/ -run '^
+            if ( cd "$probe" && go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchtime=1x -count=1 >/dev/null 2>&1 ); then
+              git worktree remove --force "$probe"
+              break
+            fi
+            git worktree remove --force "$probe"
+            ref="$(git rev-parse "${ref}^" 2>/dev/null || true)"
+          done
+          if [ -z "$ref" ] || ! git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            echo "No buildable ${{ matrix.transport }} benchmark baseline; refusing to skip regression comparison." >&2
+            exit 1
+          fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "Baseline (${{ matrix.transport }}): $ref" >> "$GITHUB_STEP_SUMMARY"
 
