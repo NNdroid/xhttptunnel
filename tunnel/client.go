@@ -1303,8 +1303,8 @@ func (c *Client) dialTracked(ctx context.Context, network, addr string) (net.Con
 // happens first.
 type trackedConn struct {
 	net.Conn
-	client     *Client
-	release    sync.Once
+	client  *Client
+	release sync.Once
 }
 
 func (t *trackedConn) releaseSlot() {
