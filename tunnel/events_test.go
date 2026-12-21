@@ -417,7 +417,6 @@ func TestVirtualConnCloseOriginIsFirstWriterWins(t *testing.T) {
 	_ = localFirst.Close()
 }
 
-
 // TestClientEvents_AuthenticatedPeerClose verifies both v6 transports report
 // a real authenticated peer Close, even if application teardown follows.
 func TestClientEvents_AuthenticatedPeerClose(t *testing.T) {
