@@ -186,7 +186,8 @@ var (
 	transportCache = map[string]http.RoundTripper{}
 	transportLastUsed = map[string]time.Time{}
 	transportRefs = map[string]int{}
-	transportCacheIdleTTL = 10 * time.Minute
+transportCacheIdleTTL = 10 * time.Minute
+	transportCacheMaxEntries = 128
 
 	// protoCache memoises the protocol negotiated for an endpoint. Package
 	// level for the same reason as transportCache.
@@ -518,10 +519,8 @@ func transportCacheKey(protocol string, cfg *DialConfig, nextProtos []string, ho
 // unreferenced for the full retention window. HTTP transports close only idle
 // sockets; HTTP/3 is closed only after the last session lease is released.
 func pruneTransportCacheLocked(now time.Time) {
-	for key, rt := range transportCache {
-		if transportRefs[key] != 0 || now.Sub(transportLastUsed[key]) < transportCacheIdleTTL {
-			continue
-		}
+	remove := func(key string) {
+		rt := transportCache[key]
 		delete(transportCache, key)
 		delete(transportLastUsed, key)
 		delete(transportRefs, key)
@@ -530,6 +529,32 @@ func pruneTransportCacheLocked(now time.Time) {
 		} else if h3, ok := rt.(*http3.Transport); ok {
 			_ = h3.Close()
 		}
+	}
+	for key := range transportCache {
+		if transportRefs[key] == 0 && now.Sub(transportLastUsed[key]) >= transportCacheIdleTTL {
+			remove(key)
+		}
+	}
+	// Bound idle entries even during workloads that continuously rotate
+	// endpoint or custom routing keys faster than the TTL. Active leases are
+	// never candidates, so the bound may temporarily be exceeded only when
+	// every cached transport is serving a live session.
+	for len(transportCache) > transportCacheMaxEntries {
+		oldestKey := ""
+		var oldest time.Time
+		for key := range transportCache {
+			if transportRefs[key] != 0 {
+				continue
+			}
+			lastUsed := transportLastUsed[key]
+			if oldestKey == "" || lastUsed.Before(oldest) {
+				oldestKey, oldest = key, lastUsed
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		remove(oldestKey)
 	}
 }
 
