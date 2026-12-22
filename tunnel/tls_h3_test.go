@@ -153,8 +153,10 @@ func TestSelfSignedTLSRequiresFingerprintH1H2(t *testing.T) {
 
 func TestSelectTransportReusesHTTP3(t *testing.T) {
 	transportMu.Lock()
-	original := transportCache
+	originalCache, originalLastUsed, originalRefs := transportCache, transportLastUsed, transportRefs
 	transportCache = make(map[string]http.RoundTripper)
+	transportLastUsed = make(map[string]time.Time)
+	transportRefs = make(map[string]int)
 	transportMu.Unlock()
 	defer func() {
 		transportMu.Lock()
@@ -163,7 +165,7 @@ func TestSelectTransportReusesHTTP3(t *testing.T) {
 				_ = h3.Close()
 			}
 		}
-		transportCache = original
+		transportCache, transportLastUsed, transportRefs = originalCache, originalLastUsed, originalRefs
 		transportMu.Unlock()
 	}()
 
@@ -171,11 +173,11 @@ func TestSelectTransportReusesHTTP3(t *testing.T) {
 	protos := buildNextProtos(cfg.ALPN)
 	first, releaseFirst := selectTransportForSession("h3", cfg, protos, true, "127.0.0.1:443")
 	second, releaseSecond := selectTransportForSession("h3", cfg, protos, true, "127.0.0.1:443")
-	defer releaseFirst()
-	defer releaseSecond()
-	if releaseFirst == nil || releaseSecond == nil {
+	if first == nil || releaseFirst == nil || second == nil || releaseSecond == nil {
 		t.Fatal("HTTP/3 transport lease was not acquired")
 	}
+	defer releaseFirst()
+	defer releaseSecond()
 	if first != second {
 		t.Fatal("HTTP/3 transport was not reused for the same endpoint")
 	}
