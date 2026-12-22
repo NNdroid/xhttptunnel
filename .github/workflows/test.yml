@@ -247,7 +247,24 @@ jobs:
           output="v6-${{ matrix.transport }}-current.txt"
           tmp="$RUNNER_TEMP/v6-${{ matrix.transport }}-current.txt"
           for attempt in 1 2 3; do
-            if ! go test ./tunnel/ -run '^
+            if ! go test ./tunnel/ -run 'a^' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=3 -timeout=50m > "$tmp" 2>&1; then
+              cat "$tmp"
+              exit 1
+            fi
+            # A successful go test can still emit fewer than -count samples
+            # when concurrent HTTP/2 teardown disrupts a benchmark setup.
+            # Accept only a complete 12-benchmark x 3-sample matrix.
+            if python3 scripts/bench_gate.py "$tmp" "$tmp" --threshold 1.01 --expected-count 12 --expected-samples 3; then
+              cp "$tmp" "$output"
+              cat "$output"
+              exit 0
+            fi
+            echo "Incomplete benchmark sample matrix (attempt $attempt/3); retrying."
+          done
+          cat "$tmp"
+          echo "Benchmark output remained incomplete after three attempts." >&2
+          exit 1
+
       - name: Benchmark baseline
         shell: bash
         run: |
