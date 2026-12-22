@@ -238,6 +238,8 @@ func TestV6StreamE2E_H1H2H3(t *testing.T) {
 					if !ok {
 						t.Fatalf("%s cancellation session %d has unexpected connection type %T", tc.name, i, established.conn)
 					}
+					// Read must not return EOF until parent cancellation has
+					// been recorded as the connection's terminal cause.
 					if xconn.Err() == nil {
 						for _, item := range cases {
 							_ = item.conn.Close()

@@ -153,8 +153,10 @@ func TestSelfSignedTLSRequiresFingerprintH1H2(t *testing.T) {
 
 func TestSelectTransportReusesHTTP3(t *testing.T) {
 	transportMu.Lock()
-	original := transportCache
+	originalCache, originalLastUsed, originalRefs := transportCache, transportLastUsed, transportRefs
 	transportCache = make(map[string]http.RoundTripper)
+	transportLastUsed = make(map[string]time.Time)
+	transportRefs = make(map[string]int)
 	transportMu.Unlock()
 	defer func() {
 		transportMu.Lock()
@@ -163,17 +165,19 @@ func TestSelectTransportReusesHTTP3(t *testing.T) {
 				_ = h3.Close()
 			}
 		}
-		transportCache = original
+		transportCache, transportLastUsed, transportRefs = originalCache, originalLastUsed, originalRefs
 		transportMu.Unlock()
 	}()
 
 	cfg := &DialConfig{SNI: "cdn.example.test", ALPN: "h3"}
 	protos := buildNextProtos(cfg.ALPN)
-	first, ownedFirst := selectTransport("h3", cfg, protos, true, "127.0.0.1:443")
-	second, ownedSecond := selectTransport("h3", cfg, protos, true, "127.0.0.1:443")
-	if ownedFirst || ownedSecond {
-		t.Fatal("HTTP/3 transport must be shared, not owned by one session")
+	first, releaseFirst := selectTransportForSession("h3", cfg, protos, true, "127.0.0.1:443")
+	second, releaseSecond := selectTransportForSession("h3", cfg, protos, true, "127.0.0.1:443")
+	if first == nil || releaseFirst == nil || second == nil || releaseSecond == nil {
+		t.Fatal("HTTP/3 transport lease was not acquired")
 	}
+	defer releaseFirst()
+	defer releaseSecond()
 	if first != second {
 		t.Fatal("HTTP/3 transport was not reused for the same endpoint")
 	}
