@@ -157,7 +157,7 @@ jobs:
 
   ooo-repeated-stress:
     name: OOO accounting and concurrency stress
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.run_stress)
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_stress)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -184,7 +184,7 @@ jobs:
     # other transport's benchmark budget. Each job measures current + baseline.
     # Stream's 12-case x3 current run is substantial; allow enough time for
     # the equally sized baseline run and artifact upload as well.
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 110
     strategy:
