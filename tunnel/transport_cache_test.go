@@ -15,12 +15,64 @@ type idleCloseProbe struct {
 	closed atomic.Int32
 }
 
+type fullCloseProbe struct {
+	closed atomic.Int32
+	idleClosed atomic.Int32
+}
+
+func (p *fullCloseProbe) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("probe transport")
+}
+
+func (p *fullCloseProbe) Close() error {
+	p.closed.Add(1)
+	return nil
+}
+
+func (p *fullCloseProbe) CloseIdleConnections() {
+	p.idleClosed.Add(1)
+}
+
 func (p *idleCloseProbe) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("probe transport")
 }
 
 func (p *idleCloseProbe) CloseIdleConnections() {
 	p.closed.Add(1)
+}
+
+func TestTransportCachePrefersFullCloseForClosableTransport(t *testing.T) {
+	transportMu.Lock()
+	oldCache, oldLastUsed, oldRefs := transportCache, transportLastUsed, transportRefs
+	transportCache = make(map[string]http.RoundTripper)
+	transportLastUsed = make(map[string]time.Time)
+	transportRefs = make(map[string]int)
+	transportMu.Unlock()
+	defer func() {
+		transportMu.Lock()
+		transportCache, transportLastUsed, transportRefs = oldCache, oldLastUsed, oldRefs
+		transportMu.Unlock()
+	}()
+
+	probe := &fullCloseProbe{}
+	const key = "h3|close-probe"
+	transportMu.Lock()
+	transportCache[key] = probe
+	transportLastUsed[key] = time.Now().Add(-2 * transportCacheIdleTTL)
+	transportRefs[key] = 0
+	pruneTransportCacheLocked(time.Now())
+	_, cached := transportCache[key]
+	transportMu.Unlock()
+
+	if cached {
+		t.Fatal("expired closable transport remained cached")
+	}
+	if got := probe.closed.Load(); got != 1 {
+		t.Fatalf("Close calls = %d, want 1", got)
+	}
+	if got := probe.idleClosed.Load(); got != 0 {
+		t.Fatalf("CloseIdleConnections calls = %d, want 0 when full Close is available", got)
+	}
 }
 
 func TestTransportCachePrunesOnlyUnleasedIdleEntries(t *testing.T) {
