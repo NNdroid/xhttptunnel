@@ -204,14 +204,8 @@ var (
 	// Network / bound interface would route traffic through the wrong network.
 	customTransportSerial atomic.Uint64
 
-	// protoInflight / transportInflight collapse concurrent cache misses for
-	// the same endpoint into one piece of work. Without them a cold cache (or
-	// one that expired a second ago) lets N concurrent dials each pay for a
-	// QUIC probe plus a TCP/TLS handshake, and lets N transports be built for
-	// one endpoint with all but the last one silently discarded — its pooled
-	// connections then sit idle until IdleConnTimeout instead of being reused.
-	protoInflight     inflightGroup
-	transportInflight inflightGroup
+	// protoInflight collapses concurrent protocol probes for the same endpoint.
+	protoInflight inflightGroup
 )
 
 type protoEntry struct {
@@ -588,6 +582,7 @@ func selectTransportForSession(protocol string, cfg *DialConfig, nextProtos []st
 	}
 	transportRefs[key]++
 	transportLastUsed[key] = now
+	pruneTransportCacheLocked(now)
 	transportMu.Unlock()
 
 	var once sync.Once
@@ -602,53 +597,6 @@ func selectTransportForSession(protocol string, cfg *DialConfig, nextProtos []st
 			transportMu.Unlock()
 		})
 	}
-}
-
-func selectTransport(protocol string, cfg *DialConfig, nextProtos []string, isTLS bool, hostPort string) (http.RoundTripper, bool) {
-	logger := cfg.lg()
-	key := transportCacheKey(protocol, cfg, nextProtos, hostPort)
-
-	transportMu.Lock()
-	pruneExpiredTransportCacheLocked(time.Now())
-	if rt, ok := transportCache[key]; ok {
-		transportLastUsed[key] = time.Now()
-		transportMu.Unlock()
-		logger.Debug("♻️ [Dialer] reusing shared Transport", zap.String("protocol", protocol), zap.String("hostport", hostPort))
-		return rt, false
-	}
-	transportMu.Unlock()
-
-	// Cache miss: build the transport once per endpoint even when many dials
-	// arrive together. Building two and keeping the second would orphan the
-	// first one's connection pool until IdleConnTimeout expired.
-	v, err := transportInflight.Do(key, func() (interface{}, error) {
-		transportMu.Lock()
-		if rt, ok := transportCache[key]; ok {
-			transportMu.Unlock()
-			return rt, nil
-		}
-		transportMu.Unlock()
-
-		rt := buildTransport(protocol, cfg, nextProtos, isTLS, hostPort)
-
-		transportMu.Lock()
-		if existing, ok := transportCache[key]; ok {
-			// Lost a race with another builder: keep the winner so there is
-			// exactly one pool per endpoint.
-			transportMu.Unlock()
-			return existing, nil
-		}
-		transportCache[key] = rt
-		transportLastUsed[key] = time.Now()
-		transportRefs[key] = 0
-		transportMu.Unlock()
-		return rt, nil
-	})
-	if err != nil {
-		return nil, false
-	}
-	rt, _ := v.(http.RoundTripper)
-	return rt, false
 }
 
 // buildTransport constructs the per-endpoint RoundTripper for a negotiated
