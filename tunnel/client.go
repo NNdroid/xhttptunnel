@@ -570,19 +570,26 @@ func pruneTransportCacheLocked(now time.Time) {
 // selectTransportForSession acquires a lease that keeps a shared transport
 // alive for the complete lifetime of the v6 session.
 func selectTransportForSession(protocol string, cfg *DialConfig, nextProtos []string, isTLS bool, hostPort string) (http.RoundTripper, func()) {
-	rt, _ := selectTransport(protocol, cfg, nextProtos, isTLS, hostPort)
-	if rt == nil {
-		return nil, nil
-	}
 	key := transportCacheKey(protocol, cfg, nextProtos, hostPort)
+
+	// Cache lookup/creation and lease acquisition are one atomic operation.
+	// In particular, never return an unleased transport between dropping the
+	// cache lock and incrementing its refcount: a concurrent capacity prune
+	// could otherwise close the transport before this session starts using it.
 	transportMu.Lock()
-	if transportCache[key] != rt {
-		transportMu.Unlock()
-		return nil, nil
+	now := time.Now()
+	pruneExpiredTransportCacheLocked(now)
+	rt, ok := transportCache[key]
+	if !ok {
+		rt = buildTransport(protocol, cfg, nextProtos, isTLS, hostPort)
+		transportCache[key] = rt
+		transportLastUsed[key] = now
+		transportRefs[key] = 0
 	}
 	transportRefs[key]++
-	transportLastUsed[key] = time.Now()
+	transportLastUsed[key] = now
 	transportMu.Unlock()
+
 	var once sync.Once
 	return rt, func() {
 		once.Do(func() {
