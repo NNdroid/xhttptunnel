@@ -521,10 +521,14 @@ func removeTransportCacheEntryLocked(key string) {
 	delete(transportCache, key)
 	delete(transportLastUsed, key)
 	delete(transportRefs, key)
-	if idle, ok := rt.(interface{ CloseIdleConnections() }); ok {
+	// Prefer a full Close when the transport exposes one. In particular,
+	// http3.Transport also implements CloseIdleConnections, but that method
+	// only retires idle QUIC connections and leaves the Transport's owned
+	// resources (including its UDP socket) alive.
+	if closer, ok := rt.(interface{ Close() error }); ok {
+		_ = closer.Close()
+	} else if idle, ok := rt.(interface{ CloseIdleConnections() }); ok {
 		idle.CloseIdleConnections()
-	} else if h3, ok := rt.(*http3.Transport); ok {
-		_ = h3.Close()
 	}
 }
 
