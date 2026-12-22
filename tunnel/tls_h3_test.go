@@ -169,10 +169,12 @@ func TestSelectTransportReusesHTTP3(t *testing.T) {
 
 	cfg := &DialConfig{SNI: "cdn.example.test", ALPN: "h3"}
 	protos := buildNextProtos(cfg.ALPN)
-	first, ownedFirst := selectTransport("h3", cfg, protos, true, "127.0.0.1:443")
-	second, ownedSecond := selectTransport("h3", cfg, protos, true, "127.0.0.1:443")
-	if ownedFirst || ownedSecond {
-		t.Fatal("HTTP/3 transport must be shared, not owned by one session")
+	first, releaseFirst := selectTransportForSession("h3", cfg, protos, true, "127.0.0.1:443")
+	second, releaseSecond := selectTransportForSession("h3", cfg, protos, true, "127.0.0.1:443")
+	defer releaseFirst()
+	defer releaseSecond()
+	if releaseFirst == nil || releaseSecond == nil {
+		t.Fatal("HTTP/3 transport lease was not acquired")
 	}
 	if first != second {
 		t.Fatal("HTTP/3 transport was not reused for the same endpoint")
