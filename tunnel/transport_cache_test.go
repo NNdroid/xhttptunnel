@@ -16,7 +16,7 @@ type idleCloseProbe struct {
 }
 
 type fullCloseProbe struct {
-	closed atomic.Int32
+	closed     atomic.Int32
 	idleClosed atomic.Int32
 }
 
