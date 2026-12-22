@@ -235,9 +235,9 @@ func newV6StreamXHTTPConn(
 	stopParentCancel := context.AfterFunc(ctx, func() {
 		defer close(parentCancelDone)
 		if err := ctx.Err(); err != nil {
-			// Cancellation of the dial context is initiated locally. Set the
-			// origin before fatal records the context error and wakes Done.
-			vc.requestClose()
+			// Record the terminal error before waking Read. requestClose would
+			// make Read return EOF immediately, racing the asynchronous fatal
+			// path and exposing an unannotated EOF to the caller.
 			fatal(fmt.Errorf("tunnel: v6 Stream context: %w", err))
 		}
 	})
@@ -443,7 +443,8 @@ func newV6StreamXHTTPConn(
 		// callback; publish the parent cancellation synchronously before
 		// stopping it so the terminal cause cannot be lost.
 		if err := ctx.Err(); err != nil {
-			vc.requestClose()
+			// fatal stores closeErr before it closes the virtual connection,
+			// so a concurrent Read cannot observe EOF without its cause.
 			fatal(fmt.Errorf("tunnel: v6 Stream context: %w", err))
 		}
 		if !stopParentCancel() {
