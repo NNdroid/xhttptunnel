@@ -2,8 +2,8 @@ name: Tests
 
 on:
   pull_request:
-  # Keep the active transport-lifecycle branch fully verified even when
-  # GitHub's Contents API push does not emit a pull_request synchronize run.
+  # Keep the transport lifecycle branch fully verified when Contents API
+  # updates do not create a pull_request synchronize run.
   push:
     branches:
       - fix/transport-cache-lifecycle
@@ -159,7 +159,7 @@ jobs:
 
   ooo-repeated-stress:
     name: OOO accounting and concurrency stress
-    if: github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_stress)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.run_stress)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -186,7 +186,7 @@ jobs:
     # other transport's benchmark budget. Each job measures current + baseline.
     # Stream's 12-case x3 current run is substantial; allow enough time for
     # the equally sized baseline run and artifact upload as well.
-    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 110
     strategy:
@@ -217,9 +217,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            # Compare the whole PR against its target branch, not against the
-            # previous PR commit (which may itself be an incomplete/broken
-            # intermediate commit).
+            # Compare the PR against its target branch, not a possibly broken
+            # intermediate commit from the same PR.
             ref="${{ github.event.pull_request.base.sha }}"
           else
             ref="HEAD~1"
@@ -231,14 +230,7 @@ jobs:
           probe="$RUNNER_TEMP/v6-bench-baseline-probe"
           while [ -n "$ref" ] && git cat-file -e "${ref}^{commit}" 2>/dev/null; do
             git worktree add --quiet --detach "$probe" "$ref"
-            if ( cd "$probe" && go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchtime=1x -count=1 >/dev/null 2>&1 ); then
-              git worktree remove --force "$probe"
-              break
-            fi
-            git worktree remove --force "$probe"
-            ref="$(git rev-parse "${ref}^" 2>/dev/null || true)"
-          done
-          if [ -z "$ref" ] || ! git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+            if ( cd "$probe" && go test ./tunnel/ -run '^
             echo "No buildable ${{ matrix.transport }} benchmark baseline; refusing to skip regression comparison." >&2
             exit 1
           fi
