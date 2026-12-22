@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -146,4 +147,55 @@ func TestHTTP3TransportCacheWaitsForLastLease(t *testing.T) {
 	if stillCached {
 		t.Fatal("HTTP/3 transport remained cached after its last lease and idle expiry")
 	}
+}
+
+func TestTransportLeaseIsAtomicWithCapacityPruning(t *testing.T) {
+	transportMu.Lock()
+	oldCache, oldLastUsed, oldRefs := transportCache, transportLastUsed, transportRefs
+	transportCache = make(map[string]http.RoundTripper)
+	transportLastUsed = make(map[string]time.Time)
+	transportRefs = make(map[string]int)
+	transportMu.Unlock()
+	defer func() {
+		transportMu.Lock()
+		for _, rt := range transportCache {
+			if h3, ok := rt.(*http3.Transport); ok {
+				_ = h3.Close()
+			}
+		}
+		transportCache, transportLastUsed, transportRefs = oldCache, oldLastUsed, oldRefs
+		transportMu.Unlock()
+	}()
+
+	// Fill the cache with idle candidates. Acquiring the next transport must
+	// increment its lease before any concurrent capacity prune can see it.
+	transportMu.Lock()
+	for i := 0; i < transportCacheMaxEntries; i++ {
+		key := fmt.Sprintf("idle-%03d", i)
+		transportCache[key] = &idleCloseProbe{}
+		transportLastUsed[key] = time.Now().Add(-time.Duration(i+1) * time.Second)
+		transportRefs[key] = 0
+	}
+	transportMu.Unlock()
+
+	cfg := &DialConfig{ALPN: "h1", TransportKey: "atomic-lease-test"}
+	rt, release := selectTransportForSession("http/1.1", cfg, []string{"http/1.1"}, true, "127.0.0.1:443")
+	if rt == nil || release == nil {
+		t.Fatal("failed to acquire transport lease")
+	}
+	key := transportCacheKey("http/1.1", cfg, []string{"http/1.1"}, "127.0.0.1:443")
+
+	transportMu.Lock()
+	if got := transportRefs[key]; got != 1 {
+		transportMu.Unlock()
+		t.Fatalf("new transport refs = %d, want 1", got)
+	}
+	pruneTransportCacheLocked(time.Now())
+	got := transportCache[key]
+	refs := transportRefs[key]
+	transportMu.Unlock()
+	if got != rt || refs != 1 {
+		t.Fatal("capacity pruning evicted a transport with an active lease")
+	}
+	release()
 }
