@@ -223,40 +223,92 @@ type inflightGroup struct {
 }
 
 type inflightCall struct {
-	done sync.WaitGroup
-	val  interface{}
-	err  error
+	done     chan struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
+	waiters  int
+	finished bool
+	val      interface{}
+	err      error
 }
 
-// Do runs fn at most once per key at a time. fn MUST be safe to skip: a
-// caller that finds the value already cached while waiting should return that
-// value instead of redoing the work.
-func (g *inflightGroup) Do(key string, fn func() (interface{}, error)) (interface{}, error) {
+// Do runs fn once per key while at least one caller is interested in the
+// result. Each caller can stop waiting independently. The shared work keeps
+// the first caller's context values (not its cancellation or deadline), and
+// is cancelled when its last waiter leaves.
+func (g *inflightGroup) Do(ctx context.Context, key string, fn func(context.Context) (interface{}, error)) (interface{}, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	g.mu.Lock()
 	if g.m == nil {
 		g.m = make(map[string]*inflightCall)
 	}
-	if c, ok := g.m[key]; ok {
-		g.mu.Unlock()
-		c.done.Wait()
-		return c.val, c.err
+	c, ok := g.m[key]
+	leader := !ok
+	if leader {
+		workCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		c = &inflightCall{done: make(chan struct{}), ctx: workCtx, cancel: cancel, waiters: 1}
+		g.m[key] = c
+	} else {
+		c.waiters++
 	}
-	c := &inflightCall{}
-	c.done.Add(1)
-	g.m[key] = c
 	g.mu.Unlock()
 
-	c.val, c.err = fn()
+	if leader {
+		go g.run(key, c, fn)
+	}
+
+	select {
+	case <-c.done:
+		return c.val, c.err
+	case <-ctx.Done():
+		// Prefer a result that completed concurrently with cancellation.
+		select {
+		case <-c.done:
+			return c.val, c.err
+		default:
+		}
+		g.release(key, c)
+		return nil, ctx.Err()
+	}
+}
+
+func (g *inflightGroup) run(key string, c *inflightCall, fn func(context.Context) (interface{}, error)) {
+	// A protocol probe can perform a QUIC probe, a TCP dial, and a TLS
+	// handshake. Bound the shared work independently of any one waiter's
+	// deadline so a short-lived waiter cannot poison the other callers.
+	workCtx, cancel := context.WithTimeout(c.ctx, h3ProbeTimeout+2*dialTimeout)
+	defer cancel()
+	c.val, c.err = fn(workCtx)
 
 	g.mu.Lock()
-	// Only remove our own entry: a later caller may already have registered a
-	// fresh one after we finished.
+	c.finished = true
 	if g.m[key] == c {
 		delete(g.m, key)
 	}
+	close(c.done)
 	g.mu.Unlock()
-	c.done.Done()
-	return c.val, c.err
+	c.cancel()
+}
+
+func (g *inflightGroup) release(key string, c *inflightCall) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if c.finished {
+		return
+	}
+	c.waiters--
+	if c.waiters == 0 {
+		if g.m[key] == c {
+			delete(g.m, key)
+		}
+		c.cancel()
+	}
 }
 
 func buildNextProtos(alpn string) []string {
@@ -357,14 +409,14 @@ func detectProtocol(ctx context.Context, cfg *DialConfig, nextProtos []string, i
 	// Otherwise N dials arriving together each pay for a QUIC handshake plus a
 	// TCP/TLS handshake, which is exactly the cold-start stampede the cache was
 	// meant to prevent.
-	v, err := protoInflight.Do(key, func() (interface{}, error) {
+	v, err := protoInflight.Do(ctx, key, func(probeCtx context.Context) (interface{}, error) {
 		protoMu.Lock()
 		if e, ok := protoCache[key]; ok && time.Now().Before(e.expiry) {
 			protoMu.Unlock()
 			return e.protocol, nil
 		}
 		protoMu.Unlock()
-		return sniffProtocol(ctx, cfg, nextProtos, hostPort)
+		return sniffProtocol(probeCtx, cfg, nextProtos, hostPort)
 	})
 	if err != nil {
 		return "", err
