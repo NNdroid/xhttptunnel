@@ -247,14 +247,15 @@ jobs:
           output="v6-${{ matrix.transport }}-current.txt"
           tmp="$RUNNER_TEMP/v6-${{ matrix.transport }}-current.txt"
           for attempt in 1 2 3; do
-            if ! go test ./tunnel/ -run 'a^' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=3 -timeout=50m > "$tmp" 2>&1; then
+            if ! go test ./tunnel/ -run 'a^' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=6 -timeout=50m > "$tmp" 2>&1; then
               cat "$tmp"
-              exit 1
+              echo "Benchmark process failed (attempt $attempt/3); retrying."
+              continue
             fi
-            # Require a complete 12-benchmark x 3-sample matrix. A successful
-            # go test may still emit partial output if an HTTP/2 setup is
-            # disrupted by teardown from another benchmark invocation.
-            if python3 scripts/bench_gate.py "$tmp" "$tmp" --threshold 1.01 --expected-count 12 --expected-samples 3; then
+            # Six samples allow benchstat to calculate confidence intervals.
+            # Retry transient saturation/teardown failures, but never accept an
+            # incomplete 12-benchmark matrix.
+            if python3 scripts/bench_gate.py "$tmp" "$tmp" --threshold 1.01 --expected-count 12 --expected-samples 6; then
               cp "$tmp" "$output"
               cat "$output"
               exit 0
@@ -262,7 +263,7 @@ jobs:
             echo "Incomplete benchmark sample matrix (attempt $attempt/3); retrying."
           done
           cat "$tmp"
-          echo "Benchmark output remained incomplete after three attempts." >&2
+          echo "Current benchmark matrix did not complete after three attempts." >&2
           exit 1
 
       - name: Benchmark baseline
@@ -270,7 +271,24 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach ../v6-bench-base "${{ steps.base.outputs.ref }}"
-          ( cd ../v6-bench-base && go test ./tunnel/ -run '^$' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=3 -timeout=50m ) > "v6-${{ matrix.transport }}-baseline.txt"
+          tmp="$RUNNER_TEMP/v6-${{ matrix.transport }}-baseline.txt"
+          output="v6-${{ matrix.transport }}-baseline.txt"
+          for attempt in 1 2 3; do
+            if ! ( cd ../v6-bench-base && go test ./tunnel/ -run 'a^' -bench "$BENCH_REGEX" -benchmem -benchtime=1s -count=6 -timeout=50m ) > "$tmp" 2>&1; then
+              cat "$tmp"
+              echo "Baseline benchmark process failed (attempt $attempt/3); retrying."
+              continue
+            fi
+            if python3 scripts/bench_gate.py "$tmp" "$tmp" --threshold 1.01 --expected-count 12 --expected-samples 6; then
+              cp "$tmp" "$output"
+              cat "$output"
+              exit 0
+            fi
+            echo "Incomplete baseline benchmark sample matrix (attempt $attempt/3); retrying."
+          done
+          cat "$tmp"
+          echo "Baseline benchmark matrix did not complete after three attempts." >&2
+          exit 1
 
       - name: Upload transport benchmark samples
         if: always()
@@ -326,7 +344,7 @@ jobs:
           { echo '### v6 throughput + regression comparison (Poll + Stream)'; echo '---'; cat v6-regression-benchstat.txt; echo '---'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail on sustained regression
-        run: python3 scripts/bench_gate.py v6-baseline.txt v6-current.txt --threshold "$BENCH_THRESHOLD" --stat median --expected-count 24 --expected-samples 3
+        run: python3 scripts/bench_gate.py v6-baseline.txt v6-current.txt --threshold "$BENCH_THRESHOLD" --stat median --expected-count 24 --expected-samples 6
 
       - name: Upload combined throughput and regression results
         if: always()
