@@ -75,6 +75,8 @@ const (
 	// protoCacheTTL keeps a negotiated protocol per endpoint. Without it every
 	// tunnel connection pays for its own QUIC probe plus TLS handshake.
 	protoCacheTTL = 5 * time.Minute
+	// protoCacheMaxEntries bounds memory when callers rotate endpoint or routing keys.
+	protoCacheMaxEntries = 256
 	// h3ProbeTimeout bounds the QUIC handshake probe.
 	h3ProbeTimeout = 1800 * time.Millisecond
 	// dialTimeout bounds establishing the underlying TCP connection.
@@ -213,6 +215,26 @@ type protoEntry struct {
 	expiry   time.Time
 }
 
+// pruneProtoCacheLocked removes expired entries and bounds the cache by
+// evicting the entries closest to expiry. Callers must hold protoMu.
+func pruneProtoCacheLocked(now time.Time) {
+	for key, entry := range protoCache {
+		if !now.Before(entry.expiry) {
+			delete(protoCache, key)
+		}
+	}
+	for len(protoCache) > protoCacheMaxEntries {
+		oldestKey := ""
+		var oldestExpiry time.Time
+		for key, entry := range protoCache {
+			if oldestKey == "" || entry.expiry.Before(oldestExpiry) {
+				oldestKey, oldestExpiry = key, entry.expiry
+			}
+		}
+		delete(protoCache, oldestKey)
+	}
+}
+
 // inflightGroup is a minimal per-key singleflight: the first caller for a key
 // runs fn, later callers wait for and reuse its result instead of repeating
 // the work. It exists so this package does not have to pull in
@@ -346,7 +368,9 @@ func detectProtocol(ctx context.Context, cfg *DialConfig, nextProtos []string, i
 	key := strings.Join(nextProtos, ",") + "|" + hostPort + "|" + cfg.SNI + "|" + cfg.CertificateFingerprint + "|" + cfg.TransportKey
 
 	protoMu.Lock()
-	if e, ok := protoCache[key]; ok && time.Now().Before(e.expiry) {
+	now := time.Now()
+	pruneProtoCacheLocked(now)
+	if e, ok := protoCache[key]; ok && now.Before(e.expiry) {
 		protoMu.Unlock()
 		logger.Debug("[Sniffer] ♻️ reusing cached protocol probe result", zap.String("hostport", hostPort), zap.String("protocol", e.protocol))
 		return e.protocol, nil
@@ -359,7 +383,9 @@ func detectProtocol(ctx context.Context, cfg *DialConfig, nextProtos []string, i
 	// meant to prevent.
 	v, err := protoInflight.Do(key, func() (interface{}, error) {
 		protoMu.Lock()
-		if e, ok := protoCache[key]; ok && time.Now().Before(e.expiry) {
+		now := time.Now()
+		pruneProtoCacheLocked(now)
+		if e, ok := protoCache[key]; ok && now.Before(e.expiry) {
 			protoMu.Unlock()
 			return e.protocol, nil
 		}
@@ -373,6 +399,7 @@ func detectProtocol(ctx context.Context, cfg *DialConfig, nextProtos []string, i
 
 	protoMu.Lock()
 	protoCache[key] = protoEntry{protocol: protocol, expiry: time.Now().Add(protoCacheTTL)}
+	pruneProtoCacheLocked(time.Now())
 	protoMu.Unlock()
 	return protocol, nil
 }
