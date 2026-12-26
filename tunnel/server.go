@@ -87,6 +87,12 @@ type XHTTPListener struct {
 	// mounted Server.Handler mode). Closing it closes the channel so an
 	// external drain loop can exit; there are no sockets to release.
 	chOnly bool
+
+	socketsOnce sync.Once
+	socketsErr  error
+	closeOnce   sync.Once
+	stop        context.CancelFunc
+	done        chan struct{}
 }
 
 func (l *XHTTPListener) Accept(ctx context.Context) (net.Conn, error) {
@@ -100,28 +106,43 @@ func (l *XHTTPListener) Accept(ctx context.Context) (net.Conn, error) {
 		return nil, ctx.Err()
 	}
 }
+
+func (l *XHTTPListener) closeSockets() error {
+	l.socketsOnce.Do(func() {
+		if l.ln != nil {
+			l.socketsErr = l.ln.Close()
+		}
+		if l.uln != nil {
+			if e := l.uln.Close(); l.socketsErr == nil {
+				l.socketsErr = e
+			}
+		}
+	})
+	return l.socketsErr
+}
+
 func (l *XHTTPListener) Close() error {
 	// A udp://-only listener never touches l.ln; guard both handles so
 	// shutdown does not panic and always tears down what is open. A chOnly
 	// listener closes its session channel to release the drain loop.
-	var err error
-	if l.chOnly {
-		select {
-		case <-l.connCh:
-		default:
-			close(l.connCh)
+	l.closeOnce.Do(func() {
+		if l.chOnly {
+			select {
+			case <-l.connCh:
+			default:
+				close(l.connCh)
+			}
+			return
 		}
-		return nil
-	}
-	if l.ln != nil {
-		err = l.ln.Close()
-	}
-	if l.uln != nil {
-		if e := l.uln.Close(); err == nil {
-			err = e
+		l.socketsErr = l.closeSockets()
+		if l.stop != nil {
+			l.stop()
 		}
+	})
+	if l.done != nil {
+		<-l.done
 	}
-	return err
+	return l.socketsErr
 }
 
 func (l *XHTTPListener) Addr() net.Addr {
@@ -512,12 +533,16 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 		}
 	}
 
+	serverCtx, serverCancel := context.WithCancel(ctx)
+	xl.stop = serverCancel
+	xl.done = make(chan struct{})
+
 	var wg sync.WaitGroup
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		<-ctx.Done()
+		<-serverCtx.Done()
 		logger.Info("🛑 shutdown signal received, gracefully closing HTTP server...")
 
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -538,7 +563,10 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 	if tlsEnabled {
 		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 		if err != nil {
-			xl.Close()
+			serverCancel()
+			_ = xl.closeSockets()
+			wg.Wait()
+			close(xl.done)
 			return nil, fmt.Errorf("load TLS certificate %s: %w", certFile, err)
 		}
 
@@ -601,7 +629,7 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				<-ctx.Done()
+				<-serverCtx.Done()
 				h3Server.Close()
 			}()
 		}
@@ -630,6 +658,14 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 	// reaper is idempotent per state: repeated ListenXHTTP calls (tests,
 	// restarts) never start a second reaper for the same registry.
 	st.startSessionCleaner()
+
+	// Publish completion only after every wg.Add above has finished, so
+	// callers of xl.Close() wait for server.Shutdown, Serve/ServeTLS, and
+	// HTTP/3 goroutines to exit cleanly.
+	go func() {
+		wg.Wait()
+		close(xl.done)
+	}()
 
 	return xl, nil
 }
@@ -972,16 +1008,24 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 // instead to force-close every session immediately.
 func (s *Server) ListenAndServe(ctx context.Context) error {
 	logger := s.state.lg()
-	xl, err := listenXHTTP(ctx, s.cfg.Listen, s.cfg.Path, s.cfg.PSK, s.cfg.CertFile, s.cfg.KeyFile, s.cfg.Fallback, s.state)
+	serveCtx, serveCancel := context.WithCancel(ctx)
+	xl, err := listenXHTTP(serveCtx, s.cfg.Listen, s.cfg.Path, s.cfg.PSK, s.cfg.CertFile, s.cfg.KeyFile, s.cfg.Fallback, s.state)
 	if err != nil {
+		serveCancel()
 		return err
 	}
 	s.xl.Store(xl)
 	logger.Info("🚀 Server started successfully", zap.String("listen", s.cfg.Listen))
+	stopDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
+		defer close(stopDone)
+		<-serveCtx.Done()
 		logger.Info("🛑 Shutdown signal received, closing listener...")
-		xl.Close()
+		_ = xl.Close()
+	}()
+	defer func() {
+		serveCancel()
+		<-stopDone
 	}()
 
 	for {
@@ -1036,10 +1080,12 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 func (s *Server) Close() error {
 	var err error
 	s.stopOnce.Do(func() {
+		// Stop sessions first so parked long-poll handlers exit immediately
+		// rather than delaying server.Shutdown until its 5s timeout.
+		s.state.stop()
 		if xl := s.xl.Load(); xl != nil {
 			err = xl.Close()
 		}
-		s.state.stop()
 		s.cleanupCertDir()
 	})
 	return err
@@ -1051,7 +1097,7 @@ func (s *Server) Close() error {
 // is returned.
 func (s *Server) Shutdown(ctx context.Context) error {
 	if xl := s.xl.Load(); xl != nil {
-		_ = xl.Close()
+		_ = xl.closeSockets()
 	}
 	done := make(chan struct{})
 	go func() {
