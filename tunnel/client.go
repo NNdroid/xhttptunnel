@@ -701,8 +701,8 @@ func buildTransport(protocol string, cfg *DialConfig, nextProtos []string, isTLS
 				// silently-dead one (server restarted on the same port — its
 				// socket close sends no QUIC closure frame) is trusted before
 				// the next request errors out and the transport re-dials.
-				KeepAlivePeriod: 10 * time.Second,
-				MaxIdleTimeout:  15 * time.Second,
+				KeepAlivePeriod: 12 * time.Second,
+				MaxIdleTimeout:  35 * time.Second,
 				// Flow control: quic-go's defaults start the receive windows
 				// small and grow them by auto-tuning, which spends the first
 				// seconds of every high-bandwidth transfer below the path's
@@ -731,7 +731,10 @@ func buildTransport(protocol string, cfg *DialConfig, nextProtos []string, isTLS
 	if protocol == "h2" {
 		logger.Debug("🚀 [Dialer] preparing HTTP/2 transport")
 		return &http2.Transport{
-			AllowHTTP: true,
+			AllowHTTP:        true,
+			ReadIdleTimeout:  15 * time.Second,
+			PingTimeout:      10 * time.Second,
+			WriteByteTimeout: 15 * time.Second,
 			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
 				return p.dial(ctx, network, addr)
 			},
