@@ -187,6 +187,23 @@ func pollRequestTimeout(serverWait time.Duration) time.Duration {
 	return deadline
 }
 
+// pollFailureThreshold converts the retry time budget into a bounded number
+// of consecutive failed Poll completions. A long request timeout must not
+// reduce the budget to one or two transient failures.
+func pollFailureThreshold(requestTimeout time.Duration) int {
+	if requestTimeout <= 0 {
+		requestTimeout = clientRequestTimeout
+	}
+	threshold := int((pollFailureBudget + requestTimeout - 1) / requestTimeout)
+	if threshold < pollFailureThresholdMin {
+		return pollFailureThresholdMin
+	}
+	if threshold > pollFailureThresholdMax {
+		return pollFailureThresholdMax
+	}
+	return threshold
+}
+
 var (
 	// transportCache shares transports per endpoint. Entries are retained while
 	// sessions hold leases and are reaped after a bounded idle period.
