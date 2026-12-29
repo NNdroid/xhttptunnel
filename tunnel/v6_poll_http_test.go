@@ -250,7 +250,7 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	// the virtual connection's downlink buffer yet (notably on Windows).
 	// Wait for that observable state instead of racing the first Poll against
 	// the bridge goroutine's scheduling.
-	for vConn.writeBuf.Len() == 0 {
+	for state.activeV6Sessions[id].vConn.writeBuf.Len() == 0 {
 		select {
 		case <-pollCtx.Done():
 			t.Fatalf("target downlink was not queued: %v", pollCtx.Err())
