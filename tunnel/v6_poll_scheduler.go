@@ -225,6 +225,14 @@ func v6PollFailureNeedsDownlinkReplay(job *v6ConcurrentPollJob, acked uint64) bo
 	return job != nil && (job.idle || job.end <= acked)
 }
 
+// v6PollFailureReducesConcurrency keeps explicit origin throttling (429)
+// separate from transport/congestion failures. A 429 asks the client to slow
+// down, not to halve its worker count on the first response.
+func v6PollFailureReducesConcurrency(err error) bool {
+	status, ok := v6PollHTTPStatus(err)
+	return !ok || status != 429
+}
+
 type v6ConcurrentPollDownlinkResult struct {
 	bytes int
 	err   error
@@ -330,7 +338,7 @@ func runV6ConcurrentPollPump(
 	recordPollFailure := func(err error) (time.Duration, bool) {
 		status, hasStatus := v6PollHTTPStatus(err)
 		throttled := hasStatus && status == 429
-		if !throttled {
+		if v6PollFailureReducesConcurrency(err) {
 			concurrency.observeFailure()
 			activeWorkers = concurrency.current
 		}
