@@ -378,3 +378,36 @@ func TestReliableBuffer_WaitDispatchableIgnoresDispatchedBytes(t *testing.T) {
 		t.Fatal("waitDispatchable did not wake for newly dispatchable bytes")
 	}
 }
+
+func TestReliableBuffer_WaitDispatchableIgnoresSpuriousBroadcast(t *testing.T) {
+	rb := newReliableBuffer(64)
+	if _, err := rb.Write([]byte("already-dispatched")); err != nil {
+		t.Fatal(err)
+	}
+	cursor := uint64(len("already-dispatched"))
+	done := make(chan struct{})
+	go func() {
+		rb.waitDispatchable(context.Background(), time.Second, cursor)
+		close(done)
+	}()
+
+	// Let the waiter enter Cond.Wait, then simulate an unrelated ACK / buffer
+	// notification. It must re-check the predicate rather than returning an
+	// empty Poll merely because Broadcast was called.
+	time.Sleep(25 * time.Millisecond)
+	rb.broadcast()
+	select {
+	case <-done:
+		t.Fatal("waitDispatchable returned after an unrelated broadcast")
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	if _, err := rb.Write([]byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("waitDispatchable did not wake for newly dispatchable bytes")
+	}
+}

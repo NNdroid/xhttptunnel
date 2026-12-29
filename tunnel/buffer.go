@@ -522,11 +522,23 @@ func (rb *reliableBuffer) waitDispatchableUntil(ctx context.Context, timeout tim
 	if rb.pendingBeyond(dispatchSeq) || rb.closed || ctx.Err() != nil || (shouldWake != nil && shouldWake()) {
 		return
 	}
+	if timeout <= 0 {
+		return
+	}
+	deadline := time.Now().Add(timeout)
 	stopCtx := context.AfterFunc(ctx, func() { rb.broadcast() })
 	timer := time.AfterFunc(timeout, func() { rb.broadcast() })
-	rb.cond.Wait()
-	timer.Stop()
-	stopCtx()
+	defer func() {
+		timer.Stop()
+		stopCtx()
+	}()
+	for !rb.pendingBeyond(dispatchSeq) &&
+		!rb.closed &&
+		ctx.Err() == nil &&
+		(shouldWake == nil || !shouldWake()) &&
+		time.Now().Before(deadline) {
+		rb.cond.Wait()
+	}
 }
 
 // pendingBeyond reports whether bytes exist beyond dispatchSeq. Caller must

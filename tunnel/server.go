@@ -505,6 +505,7 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 		// connection. The h2c path below carries the same settings through
 		// x/net/http2's own config type.
 		HTTP2: &http.HTTP2Config{
+			MaxConcurrentStreams:          2048,
 			MaxReceiveBufferPerStream:     h2UploadBufferPerStream,
 			MaxReceiveBufferPerConnection: h2UploadBufferPerConnection,
 		},
@@ -586,6 +587,9 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 				// of every high-bandwidth transfer. The client sets the same
 				// scale on its transport.
 				QUICConfig: &quic.Config{
+					MaxIncomingStreams:             2048,
+					MaxIdleTimeout:                 45 * time.Second,
+					KeepAlivePeriod:                15 * time.Second,
 					InitialStreamReceiveWindow:     quicInitialStreamReceiveWindow,
 					MaxStreamReceiveWindow:         quicMaxStreamReceiveWindow,
 					InitialConnectionReceiveWindow: quicInitialConnectionReceiveWindow,
@@ -636,7 +640,8 @@ func listenXHTTP(ctx context.Context, listenAddr, path, token, certFile, keyFile
 
 	} else {
 		server.Handler = h2c.NewHandler(handler, &http2.Server{
-			IdleTimeout: 1 * time.Hour,
+			IdleTimeout:          1 * time.Hour,
+			MaxConcurrentStreams: 2048,
 			// Same receive windows as the TLS path above: a poll session's
 			// concurrent request bodies share the connection-level window.
 			MaxUploadBufferPerStream:     h2UploadBufferPerStream,

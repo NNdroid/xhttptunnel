@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -925,5 +926,62 @@ func TestV6ConcurrentPollInterruptsParkedIdleAfterFillingWorkerSlot(t *testing.T
 	}
 	if err := conn.Close(); err != nil {
 		t.Fatalf("close v6 Poll conn: %v", err)
+	}
+}
+
+func TestPollFailureThresholdRespectsBudgetAndBounds(t *testing.T) {
+	cases := []struct {
+		name    string
+		timeout time.Duration
+		want    int
+	}{
+		{name: "short", timeout: time.Second, want: pollFailureThresholdMax},
+		{name: "normal", timeout: 45 * time.Second, want: 4},
+		{name: "long", timeout: 90 * time.Second, want: pollFailureThresholdMin},
+		{name: "unknown", timeout: 0, want: pollFailureThresholdMin},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pollFailureThreshold(tc.timeout); got != tc.want {
+				t.Fatalf("pollFailureThreshold(%s) = %d, want %d", tc.timeout, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestV6PollHTTPErrorClassification(t *testing.T) {
+	cases := []struct {
+		status int
+		want   error
+	}{
+		{http.StatusUnauthorized, errAuthRejected},
+		{http.StatusProxyAuthRequired, errAuthRejected},
+		{http.StatusForbidden, errTargetDenied},
+		{http.StatusNotFound, errServerSessionGone},
+		{http.StatusGone, errServerSessionGone},
+		{http.StatusBadRequest, errV6PollRejected},
+		{http.StatusMethodNotAllowed, errV6PollRejected},
+		{http.StatusUpgradeRequired, errV6PollRejected},
+	}
+	for _, tc := range cases {
+		err := classifyV6PollHTTPError(tc.status, errors.New("test response"))
+		if !errors.Is(err, tc.want) {
+			t.Errorf("status %d classified as %v, want errors.Is(_, %v)", tc.status, err, tc.want)
+		}
+		if got, ok := v6PollHTTPStatus(err); !ok || got != tc.status {
+			t.Errorf("status extraction = (%d, %t), want (%d, true)", got, ok, tc.status)
+		}
+	}
+}
+
+func TestV6Poll429DoesNotReduceConcurrency(t *testing.T) {
+	if v6PollFailureReducesConcurrency(classifyV6PollHTTPError(http.StatusTooManyRequests, errors.New("throttled"))) {
+		t.Fatal("HTTP 429 must back off without immediately reducing active workers")
+	}
+	if !v6PollFailureReducesConcurrency(classifyV6PollHTTPError(http.StatusServiceUnavailable, errors.New("unavailable"))) {
+		t.Fatal("HTTP 503 should remain eligible for congestion reduction")
+	}
+	if !v6PollFailureReducesConcurrency(errors.New("connection reset")) {
+		t.Fatal("transport failures should remain eligible for congestion reduction")
 	}
 }

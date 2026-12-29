@@ -225,6 +225,14 @@ func v6PollFailureNeedsDownlinkReplay(job *v6ConcurrentPollJob, acked uint64) bo
 	return job != nil && (job.idle || job.end <= acked)
 }
 
+// v6PollFailureReducesConcurrency keeps explicit origin throttling (429)
+// separate from transport/congestion failures. A 429 asks the client to slow
+// down, not to halve its worker count on the first response.
+func v6PollFailureReducesConcurrency(err error) bool {
+	status, ok := v6PollHTTPStatus(err)
+	return !ok || status != 429
+}
+
 type v6ConcurrentPollDownlinkResult struct {
 	bytes int
 	err   error
@@ -326,6 +334,25 @@ func runV6ConcurrentPollPump(
 	ackStarted := make(map[uint64]time.Time, workers*2)
 	var retryAt, idleRetryAt time.Time
 	failures := 0
+	failureThreshold := pollFailureThreshold(requestTimeout)
+	recordPollFailure := func(err error) (time.Duration, bool) {
+		status, hasStatus := v6PollHTTPStatus(err)
+		throttled := hasStatus && status == 429
+		if v6PollFailureReducesConcurrency(err) {
+			concurrency.observeFailure()
+			activeWorkers = concurrency.current
+		}
+		failures++
+		if failures >= failureThreshold {
+			vc.setCloseErr(fmt.Errorf("tunnel: v6 Poll failed %d consecutive times (budget %s): %w",
+				failures, pollFailureBudget, err))
+			return 0, true
+		}
+		if throttled || failures > 1 {
+			return pollRestartBackoff(failures), false
+		}
+		return pollFailureRetryInterval, false
+	}
 	// A terminal Close can race with other concurrent Poll responses that
 	// already carry downlink bytes. Stop dispatching new work, but drain every
 	// admitted response and its receive-buffer write before closing the stream.
@@ -639,7 +666,8 @@ func runV6ConcurrentPollPump(
 					releaseV6PollJobPayload(job)
 					continue
 				}
-				if errors.Is(completed.err, errServerSessionGone) || errors.Is(completed.err, errAuthRejected) || errors.Is(completed.err, errTargetDenied) {
+				if errors.Is(completed.err, errServerSessionGone) || errors.Is(completed.err, errAuthRejected) ||
+					errors.Is(completed.err, errTargetDenied) || errors.Is(completed.err, errV6PollRejected) {
 					releaseV6PollJobPayload(job)
 					vc.setCloseErr(completed.err)
 					return
@@ -654,21 +682,19 @@ func runV6ConcurrentPollPump(
 					if job.interruptedForUplink || job.interruptedForGap {
 						idleRetryAt = time.Time{}
 					} else {
-						failures++
-						delay := pollFailureRetryInterval
-						if failures > 1 {
-							delay = pollRestartBackoff(failures)
+						delay, terminal := recordPollFailure(completed.err)
+						if terminal {
+							releaseV6PollJobPayload(job)
+							return
 						}
 						idleRetryAt = time.Now().Add(delay)
 					}
 					continue
 				}
-				concurrency.observeFailure()
-				activeWorkers = concurrency.current
-				failures++
-				delay := pollFailureRetryInterval
-				if failures > 1 {
-					delay = pollRestartBackoff(failures)
+				delay, terminal := recordPollFailure(completed.err)
+				if terminal {
+					releaseV6PollJobPayload(job)
+					return
 				}
 				if job.end > acked {
 					job.retry = true

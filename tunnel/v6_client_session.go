@@ -16,6 +16,53 @@ import (
 	"time"
 )
 
+// v6PollHTTPStatusError preserves the origin's HTTP status for scheduler policy.
+type v6PollHTTPStatusError struct {
+	StatusCode int
+	Err        error
+}
+
+func (e *v6PollHTTPStatusError) Error() string {
+	if e == nil {
+		return "tunnel: v6 Poll HTTP error"
+	}
+	if e.Err == nil {
+		return fmt.Sprintf("tunnel: v6 Poll HTTP status %d", e.StatusCode)
+	}
+	return fmt.Sprintf("tunnel: v6 Poll HTTP status %d: %v", e.StatusCode, e.Err)
+}
+
+func (e *v6PollHTTPStatusError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func v6PollHTTPStatus(err error) (int, bool) {
+	var statusErr *v6PollHTTPStatusError
+	if !errors.As(err, &statusErr) || statusErr == nil {
+		return 0, false
+	}
+	return statusErr.StatusCode, true
+}
+
+func classifyV6PollHTTPError(status int, err error) error {
+	statusErr := &v6PollHTTPStatusError{StatusCode: status, Err: err}
+	switch status {
+	case http.StatusUnauthorized, http.StatusProxyAuthRequired:
+		return fmt.Errorf("%w: %w", errAuthRejected, statusErr)
+	case http.StatusForbidden:
+		return fmt.Errorf("%w: %w", errTargetDenied, statusErr)
+	case http.StatusNotFound, http.StatusGone:
+		return fmt.Errorf("%w: %w", errServerSessionGone, statusErr)
+	case http.StatusBadRequest, http.StatusMethodNotAllowed, http.StatusUpgradeRequired:
+		return fmt.Errorf("%w: %w", errV6PollRejected, statusErr)
+	default:
+		return statusErr
+	}
+}
+
 // V6RecordType identifies an authenticated record carried by a v6 session.
 type V6RecordType byte
 
@@ -440,10 +487,7 @@ func (s *V6Session) poll(ctx context.Context, seq, ack uint64, payload []byte, r
 		if observeStage != nil {
 			observeStage("response_body_read", time.Since(started))
 		}
-		if response.StatusCode == http.StatusNotFound && !errors.Is(err, errServerSessionGone) {
-			return V6PollEnvelope{}, fmt.Errorf("%w: %w: Poll HTTP status %d", errServerSessionGone, err, response.StatusCode)
-		}
-		return V6PollEnvelope{}, fmt.Errorf("%w: Poll HTTP status %d", err, response.StatusCode)
+		return V6PollEnvelope{}, classifyV6PollHTTPError(response.StatusCode, err)
 	}
 	if observeStage != nil {
 		observeStage("response_body_read", time.Since(started))

@@ -19,6 +19,7 @@ var (
 	errAuthRejected      = errors.New("tunnel: authentication rejected")
 	errTargetDenied      = errors.New("tunnel: target denied")
 	errServerSessionGone = errors.New("tunnel: server session is gone")
+	errV6PollRejected    = errors.New("tunnel: v6 Poll request rejected")
 )
 
 // performV6NoiseHandshakeHTTP performs the two-message Noise exchange and

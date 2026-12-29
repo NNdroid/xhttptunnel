@@ -187,6 +187,23 @@ func pollRequestTimeout(serverWait time.Duration) time.Duration {
 	return deadline
 }
 
+// pollFailureThreshold converts the retry time budget into a bounded number
+// of consecutive failed Poll completions. A long request timeout must not
+// reduce the budget to one or two transient failures.
+func pollFailureThreshold(requestTimeout time.Duration) int {
+	if requestTimeout <= 0 {
+		requestTimeout = clientRequestTimeout
+	}
+	threshold := int((pollFailureBudget + requestTimeout - 1) / requestTimeout)
+	if threshold < pollFailureThresholdMin {
+		return pollFailureThresholdMin
+	}
+	if threshold > pollFailureThresholdMax {
+		return pollFailureThresholdMax
+	}
+	return threshold
+}
+
 var (
 	// transportCache shares transports per endpoint. Entries are retained while
 	// sessions hold leases and are reaped after a bounded idle period.
@@ -701,8 +718,8 @@ func buildTransport(protocol string, cfg *DialConfig, nextProtos []string, isTLS
 				// silently-dead one (server restarted on the same port — its
 				// socket close sends no QUIC closure frame) is trusted before
 				// the next request errors out and the transport re-dials.
-				KeepAlivePeriod: 10 * time.Second,
-				MaxIdleTimeout:  15 * time.Second,
+				KeepAlivePeriod: 12 * time.Second,
+				MaxIdleTimeout:  35 * time.Second,
 				// Flow control: quic-go's defaults start the receive windows
 				// small and grow them by auto-tuning, which spends the first
 				// seconds of every high-bandwidth transfer below the path's
@@ -731,7 +748,10 @@ func buildTransport(protocol string, cfg *DialConfig, nextProtos []string, isTLS
 	if protocol == "h2" {
 		logger.Debug("🚀 [Dialer] preparing HTTP/2 transport")
 		return &http2.Transport{
-			AllowHTTP: true,
+			AllowHTTP:        true,
+			ReadIdleTimeout:  15 * time.Second,
+			PingTimeout:      10 * time.Second,
+			WriteByteTimeout: 15 * time.Second,
 			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
 				return p.dial(ctx, network, addr)
 			},

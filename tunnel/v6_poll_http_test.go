@@ -245,6 +245,18 @@ func TestV6PollHTTPBridgesAuthenticatedBytesBidirectionally(t *testing.T) {
 	case <-pollCtx.Done():
 		t.Fatalf("target bridge did not write downlink: %v", pollCtx.Err())
 	}
+	// net.Conn.Write only confirms that the target-side socket accepted the
+	// bytes. The bridge's asynchronous reader may not have copied them into
+	// the virtual connection's downlink buffer yet (notably on Windows).
+	// Wait for that observable state instead of racing the first Poll against
+	// the bridge goroutine's scheduling.
+	for state.activeV6Sessions[id].vConn.writeBuf.Len() == 0 {
+		select {
+		case <-pollCtx.Done():
+			t.Fatalf("target downlink was not queued: %v", pollCtx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
 	// Simulate a response that reached the server but was lost before the
 	// client could consume it. The retry keeps the stream Ack unchanged and
 	// must cause the server to redispatch the same downlink byte range.
